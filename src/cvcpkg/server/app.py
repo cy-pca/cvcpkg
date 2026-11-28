@@ -11977,7 +11977,16 @@ def create_app(
         org_slug: str = Query(""),
         actor: TokenRecord = Depends(require_role(TokenRole.publisher, TokenRole.admin)),
     ):
-        """Download a recipe bundle (tar.gz)."""
+        """Download a recipe bundle (tar.gz).
+
+        With ``org_slug``, the org's own recipe of that name, else the public
+        one: an org holds only the recipes it owns, and the rest of what they
+        depend on is public. ``X-Cvcpkg-Recipe-Org`` names the namespace that
+        answered ("" for public). A builder resolves a job's dependency closure
+        by fetching each dep's recipe in the job's org, and drops the deps of
+        any recipe it cannot fetch: before this fallback, a cvc-org job lost
+        everything freetype needs (brotli), and NetBSD's libcvc failed to link.
+        """
         _require_db_recipes()
         if org_slug and _db_orgs is not None and actor.role != TokenRole.admin:
             _o = await _db_orgs.get(org_slug)
@@ -11987,16 +11996,21 @@ def create_app(
                 and not await _db_orgs.is_member(org_slug, actor.name)
             ):
                 raise HTTPException(404, f"recipe '{name}' not found")
+        served_org = org_slug
         info = await _db_recipes.get(name, org_slug=org_slug)
+        if info is None and org_slug:
+            served_org = ""
+            info = await _db_recipes.get(name, org_slug="")
         if info is None:
             raise HTTPException(404, f"recipe '{name}' not found")
-        bundle_path = await _db_recipes.get_bundle_path(name, org_slug=org_slug)
+        bundle_path = await _db_recipes.get_bundle_path(name, org_slug=served_org)
         if bundle_path is None or not Path(bundle_path).is_file():
             raise HTTPException(404, f"recipe bundle for '{name}' not found on disk")
         return FileResponse(
             bundle_path,
             media_type="application/gzip",
             filename=f"{name}.tar.gz",
+            headers={"X-Cvcpkg-Recipe-Org": served_org},
         )
 
     @app.delete(

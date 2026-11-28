@@ -500,6 +500,68 @@ class TestRecipeEndpoints:
         )
         assert resp.status_code == 404
 
+    def _recipe_yaml(self, resp) -> str:
+        with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r:gz") as tar:
+            member = next(m for m in tar.getmembers() if m.name.endswith("recipe.yaml"))
+            return tar.extractfile(member).read().decode()
+
+    def _upload_text(self, client, token, name, text, org_slug=""):
+        bundle = _make_tar_gz({"recipe.yaml": text})
+        return client.post(
+            f"/v1/recipes/{name}",
+            files={"file": (f"{name}.tar.gz", bundle, "application/gzip")},
+            params={"org_slug": org_slug, "version": "1.0"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    def test_org_download_falls_back_to_public(self, db_server_env):
+        """An org without its own copy of a recipe is served the public one.
+
+        A builder fetches each dependency's recipe in the job's org to walk the
+        job's closure; a 404 there dropped the dependency's own deps (freetype's
+        brotli, for cvc-org jobs).
+        """
+        client, admin_tok, pub_tok, *_ = db_server_env
+        assert (
+            self._upload_text(client, admin_tok, "freetype", "name: freetype\n").status_code == 200
+        )
+
+        resp = client.get(
+            "/v1/recipes/freetype",
+            params={"org_slug": "myorg"},
+            headers={"Authorization": f"Bearer {pub_tok}"},
+        )
+        assert resp.status_code == 200
+        assert resp.headers["x-cvcpkg-recipe-org"] == ""
+        assert self._recipe_yaml(resp) == "name: freetype\n"
+
+    def test_org_download_prefers_the_orgs_own_recipe(self, db_server_env):
+        client, admin_tok, pub_tok, *_ = db_server_env
+        self._upload_text(client, admin_tok, "libcvc", "name: libcvc\n# public\n")
+        self._upload_text(client, admin_tok, "libcvc", "name: libcvc\n# myorg\n", org_slug="myorg")
+
+        resp = client.get(
+            "/v1/recipes/libcvc",
+            params={"org_slug": "myorg"},
+            headers={"Authorization": f"Bearer {pub_tok}"},
+        )
+        assert resp.status_code == 200
+        assert resp.headers["x-cvcpkg-recipe-org"] == "myorg"
+        assert self._recipe_yaml(resp) == "name: libcvc\n# myorg\n"
+
+        public = client.get("/v1/recipes/libcvc", headers={"Authorization": f"Bearer {pub_tok}"})
+        assert public.headers["x-cvcpkg-recipe-org"] == ""
+        assert self._recipe_yaml(public) == "name: libcvc\n# public\n"
+
+    def test_org_download_of_an_unknown_recipe_is_404(self, db_server_env):
+        client, _admin_tok, pub_tok, *_ = db_server_env
+        resp = client.get(
+            "/v1/recipes/nonexistent",
+            params={"org_slug": "myorg"},
+            headers={"Authorization": f"Bearer {pub_tok}"},
+        )
+        assert resp.status_code == 404
+
     def test_list_is_public(self, db_server_env):
         client, *_ = db_server_env
         resp = client.get("/v1/recipes")
