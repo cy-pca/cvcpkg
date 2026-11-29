@@ -24,7 +24,12 @@ recipe:
   # opt-in vtkOpenGLRenderer::UpdateLightingUniformsEveryRender (default off, so
   # VTK renders as before); libcvc turns it on for its viewports' renderers. The
   # headers and libraries change on every platform.
-  cvc_revision: 7
+  # Bumped 7 -> 8: vtk-gpu-volume-transfer-functions-per-property.patch adds the
+  # opt-in vtkGPUVolumeRayCastMapper::TransferFunctionsPerProperty (default off,
+  # so VTK renders as before) and vtkSmartVolumeMapper's; libcvc turns it on for
+  # a volume node a view restyles. The headers and libraries change on every
+  # platform.
+  cvc_revision: 8
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -73,6 +78,12 @@ patches:
   # the uniform cache is kept per program). Default off: VTK's behaviour is unchanged.
   # Written for upstream (see the patch header).
   - vtk-renderer-lighting-uniforms-every-render.patch
+  # vtkGPUVolumeRayCastMapper::TransferFunctionsPerProperty (and vtkSmartVolumeMapper's):
+  # opt-in, on lets one mapper be drawn by several vtkVolumes with properties of their own
+  # (one dataset in several views, each with its own transfer function), uploading its input
+  # once and keeping each property's transfer-function tables. Default off: VTK's behaviour is
+  # unchanged. Written for upstream (see the patch header).
+  - vtk-gpu-volume-transfer-functions-per-property.patch
 
 depends:
   build:
