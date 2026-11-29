@@ -277,6 +277,7 @@ SCRIPT_PACKAGES = {
     "jmespath": ["jp.py"],
     "mako": ["mako-render"],
     "pycodestyle": ["pycodestyle"],
+    "pydicom": ["pydicom"],
     "pydle": ["pydle", "pydle-irccat"],
     "rosbags": ["rosbags-convert"],
     "pygments": ["pygmentize"],
@@ -2134,6 +2135,36 @@ SEED_PACKAGES = {
             "assert OpenGL.__version__ == '3.1.10', OpenGL.__version__; "
             "d = os.path.join(os.path.dirname(OpenGL.__file__), 'DLLS'); "
             "assert not os.path.exists(d) or not os.listdir(d), os.listdir(d)"
+        ),
+    },
+    # ── DICOM reading for libcvc's tools/pedetection-goldens ─────────────────
+    # It reads public CT angiograms (DICOM series) into the volumes legacy
+    # PEDetection takes, with numpy, Pillow and scipy from their cvcpkg columns.
+    "pydicom": {
+        "version": "3.0.2",
+        # PyPI's license field is empty.  LICENSE is MIT, except the private
+        # dictionary generated from GDCM's, which is BSD-3-Clause.
+        "license": "MIT AND BSD-3-Clause",
+        # Every requirement is an extra (numpy for pixel_array, the codecs);
+        # the core reads and writes DICOM with the standard library alone.
+        "deps": [],
+        "files": ["pydicom/", "*.dist-info/"],
+        # Offline and numpy-free: write a dataset with file meta to memory and
+        # read it back.
+        "check": (
+            "import io, pydicom; "
+            "from pydicom.dataset import Dataset, FileMetaDataset; "
+            "from pydicom.uid import ExplicitVRLittleEndian, generate_uid; "
+            "assert pydicom.__version__ == '3.0.2', pydicom.__version__; "
+            "ds = Dataset(); ds.PatientName = 'Test^Name'; ds.Rows = 2; ds.Columns = 3; "
+            "ds.SOPClassUID = '1.2.840.10008.5.1.4.1.1.2'; ds.SOPInstanceUID = generate_uid(); "
+            "ds.file_meta = FileMetaDataset(); "
+            "ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian; "
+            "ds.file_meta.MediaStorageSOPClassUID = ds.SOPClassUID; "
+            "ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID; "
+            "b = io.BytesIO(); ds.save_as(b, enforce_file_format=True); b.seek(0); "
+            "r = pydicom.dcmread(b); "
+            "assert str(r.PatientName) == 'Test^Name' and (r.Rows, r.Columns) == (2, 3), r"
         ),
     },
 }
