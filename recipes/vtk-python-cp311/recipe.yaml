@@ -11,7 +11,10 @@ recipe:
   # cvc.3: vtk-renderer-lighting-uniforms-every-render.patch, as the base `vtk`
   # recipe (cvc.7), so the wrappers match the C++ libraries again and expose
   # vtkOpenGLRenderer's Set/GetUpdateLightingUniformsEveryRender.
-  cvc_revision: 3
+  # cvc.4: vtk-gpu-volume-transfer-functions-per-property.patch, as the base
+  # `vtk` recipe (cvc.8), so the wrappers match the C++ libraries again and expose
+  # Set/GetTransferFunctionsPerProperty.
+  cvc_revision: 4
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -52,6 +55,12 @@ patches:
   # lights of another renderer of the same window. Default off: VTK's behaviour is
   # unchanged. Written for upstream (see the patch header).
   - vtk-renderer-lighting-uniforms-every-render.patch
+  # vtkGPUVolumeRayCastMapper::TransferFunctionsPerProperty (and vtkSmartVolumeMapper's):
+  # opt-in, on lets one mapper be drawn by several vtkVolumes with properties of their own
+  # (one dataset in several views, each with its own transfer function), uploading its input
+  # once and keeping each property's transfer-function tables. Default off: VTK's behaviour is
+  # unchanged. Written for upstream (see the patch header).
+  - vtk-gpu-volume-transfer-functions-per-property.patch
 
 depends:
   build:
