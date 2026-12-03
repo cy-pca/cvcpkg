@@ -328,6 +328,11 @@ Two kinds of build-time tooling exist, and they are treated differently:
 - **`depends.host_tools`** — tools that must be on `PATH` during *this*
   recipe's build (e.g. `cmake`, `ninja`). They are resolved and made
   available for the build but are not part of the recipe's own output.
+  On a cross build they are resolved for the **build machine**, even when
+  the tool also builds for the target: the fleet builder installs them
+  into `CVC_HOST_PREFIX` (a cross toolchain such as `emsdk` excepted; it
+  installs as a toolchain), so `python312` there is a native interpreter,
+  not the target's wasm bundle.
 - **`cross_toolchain`** — declared by a recipe that *is itself* a cross
   toolchain (e.g. `emsdk`, a bazel-based toolchain). It lists the target
   platforms it enables and any env vars to export into dependent builds:
@@ -364,6 +369,7 @@ Build scripts run with these environment variables set:
 | `CVC_INSTALL_DIR` | Where to install (the staged prefix). |
 | `CVC_DEPS_PREFIX` | Install prefix — this recipe's **runtime** deps (headers/libs you link). |
 | `CVC_BUILD_PREFIX` | Build prefix — the **build** closure: host tools on `PATH`, staged source packages at `src/<name>`. |
+| `CVC_HOST_PREFIX` | Cross builds only: this recipe's `depends.host_tools` built for the **build machine** (a native `python3.12` beside the target's wasm `python312`), with the runtime deps they run with. Its `bin/` comes first on `PATH`. Unset on native builds. |
 | `CVC_JOBS` | Parallelism (`-j`). |
 | `CVC_PLATFORM` | `linux`, `macos`, `windows`, a BSD, `wasm`, … |
 

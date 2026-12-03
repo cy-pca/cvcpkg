@@ -1490,6 +1490,13 @@ class BuildContext:
     # dependency *edge* -- ``depends.build`` lands here, ``depends.runtime``
     # lands in ``prefix``.  None => no separation (same as prefix).
     build_prefix: Path | None = None
+    # A cross build's host tools: the recipe's ``depends.host_tools`` resolved
+    # for the BUILD machine (a native python3.12 for VTK's wasm wrapping, which
+    # the wasm python312 bundle in ``prefix`` cannot stand in for).  Kept apart
+    # from ``prefix``/``build_prefix``, which hold the target's closure: the
+    # native and target bundles of one recipe overlap (include/python3.12).
+    # Exported as CVC_HOST_PREFIX, its bin/ first on PATH.  None => none.
+    host_prefix: Path | None = None
     # The build's TMPDIR on POSIX hosts (see _build_env).  None => <work_dir>/tmp.
     # The fleet builder passes a short per-job directory instead, because its
     # nested work dirs are too long for a unix socket under them.
@@ -1742,11 +1749,21 @@ def _build_env(ctx: BuildContext, matrix: MatrixEntry) -> dict[str, str]:
     # CVC_BUILD_PREFIX holds the build closure -- host tools on PATH and
     # staged source packages at ``src/<name>`` (see _common/stage-source.sh).
     env["CVC_BUILD_PREFIX"] = str(build_prefix.resolve())
+    # A cross build's host tools (BuildContext.host_prefix).  Always set or
+    # removed, never inherited: a stale value from the builder's own
+    # environment must not point a native build at another job's tree.
+    if ctx.host_prefix is not None:
+        env["CVC_HOST_PREFIX"] = str(ctx.host_prefix.resolve())
+    else:
+        env.pop("CVC_HOST_PREFIX", None)
 
     # Ensure host tools (cmake, ninja, protoc, toolchains, ...) are found
-    # before system versions.  The build prefix's bin comes first.
+    # before system versions.  A cross build's host prefix comes first (its
+    # tools run on this machine; the build prefix may hold target binaries),
+    # then the build prefix.
     bin_dirs: list[str] = []
-    for _d in ((build_prefix / "bin"), (ctx.prefix / "bin"), (ctx.install_dir / "bin")):
+    _host_bin = () if ctx.host_prefix is None else (ctx.host_prefix / "bin",)
+    for _d in (*_host_bin, (build_prefix / "bin"), (ctx.prefix / "bin"), (ctx.install_dir / "bin")):
         _s = str(_d.resolve())
         if _s not in bin_dirs:
             bin_dirs.append(_s)
@@ -2489,7 +2506,7 @@ def _make_relocatable(ctx: BuildContext) -> None:
     Split out of :func:`run_build` because it has to run for DELEGATED builds
     too, and those return early.
     """
-    temp_prefixes = (ctx.prefix, ctx.build_prefix, ctx.install_dir)
+    temp_prefixes = (ctx.prefix, ctx.build_prefix, ctx.host_prefix, ctx.install_dir)
     shared = ctx.link == "shared"
     if ctx.platform == "macos":
         _patch_macos_install_names(ctx.install_dir, (ctx.prefix,), temp_prefixes)
@@ -2845,6 +2862,10 @@ def run_test(
     env["CVC_INSTALL_DIR"] = ctx.install_dir.as_posix()
     env["CVC_DEPS_PREFIX"] = ctx.prefix.as_posix()
     env["CVC_BUILD_PREFIX"] = test_build_prefix.as_posix()
+    if ctx.host_prefix is not None:
+        env["CVC_HOST_PREFIX"] = ctx.host_prefix.as_posix()
+    else:
+        env.pop("CVC_HOST_PREFIX", None)
     env["CVC_PLATFORM"] = ctx.platform
 
     # Mark host-delegated Windows cross builds so test scripts can
@@ -2877,6 +2898,7 @@ def run_test(
     # A test that passes only because the machine happens to have a tool is
     # not testing the bundle, so this is worth keeping in lockstep.
     bin_dirs = [
+        *(() if ctx.host_prefix is None else ((ctx.host_prefix / "bin").as_posix(),)),
         (test_build_prefix / "bin").as_posix(),
         (ctx.prefix / "bin").as_posix(),
         (ctx.install_dir / "bin").as_posix(),
@@ -4549,6 +4571,7 @@ def build_recipe(
     incremental: bool = False,
     log_callback: Callable[[str], None] | None = None,
     tmp_dir: Path | None = None,
+    host_prefix: Path | None = None,
 ) -> BuildContext:
     """Build a single recipe. Returns the BuildContext.
 
@@ -4573,6 +4596,10 @@ def build_recipe(
     deliverable *prefix* ships only the runtime closure.  *host_tools_prefix*
     is a deprecated alias retained for callers written against the earlier
     host-tools-only separation.
+
+    *host_prefix* is a cross build's host tools, resolved for the build machine
+    (:attr:`BuildContext.host_prefix`); unlike *build_prefix* it never holds the
+    target's closure.
     """
     if build_prefix is None:
         build_prefix = host_tools_prefix
@@ -4648,6 +4675,7 @@ def build_recipe(
             host_platform=host_platform,
             cross_toolchain_env=cross_toolchain_env or {},
             build_prefix=build_prefix,
+            host_prefix=host_prefix,
             tmp_dir=tmp_dir,
         )
 
@@ -4704,6 +4732,7 @@ def pack_recipe(
     cvc_revision: int | None = None,
     strict_globs: bool = True,
     tmp_dir: Path | None = None,
+    host_prefix: Path | None = None,
 ) -> tuple[Path, str, int]:
     """Build + package a recipe. Returns (archive_path, sha256, size).
 
@@ -4711,7 +4740,8 @@ def pack_recipe(
     this bundle's manifest and archive name (``cvcpkg pack --bump``).  The
     recipe on disk is not modified.
 
-    *tmp_dir* is the build's TMPDIR, as for :func:`build_recipe`.
+    *tmp_dir* is the build's TMPDIR, as for :func:`build_recipe`; so is
+    *host_prefix*, a cross build's host tools.
 
     A platform-independent recipe (all matrix entries ``platform: any``) is
     always packaged as a single ``any``/``noarch`` bundle, regardless of the
@@ -4770,6 +4800,7 @@ def pack_recipe(
         host_platform=host_platform,
         cross_toolchain_env=cross_toolchain_env,
         tmp_dir=tmp_dir,
+        host_prefix=host_prefix,
     )
 
     # Stamp the bundle at the caller-chosen revision (``--bump``).  Recipe is a
@@ -4855,7 +4886,7 @@ def pack_recipe(
         manifest,
         staging,
         recipe_dir=ctx.recipe.recipe_dir,
-        temp_prefixes=(ctx.prefix, ctx.build_prefix, ctx.install_dir),
+        temp_prefixes=(ctx.prefix, ctx.build_prefix, ctx.host_prefix, ctx.install_dir),
         linkage_allow=ctx.recipe.linkage_allow,
         dep_prefixes=(ctx.prefix,),
     )
