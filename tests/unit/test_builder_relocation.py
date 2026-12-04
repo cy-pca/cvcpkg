@@ -321,6 +321,7 @@ def _ctx(tmp_path, platform, link, depends=None):
         install_dir=inst,
         prefix=tmp_path / "deps",
         build_prefix=tmp_path / "build-prefix",
+        host_prefix=tmp_path / "host-prefix",
         recipe=SimpleNamespace(raw={"depends": depends or {}}),
     )
 
@@ -412,8 +413,11 @@ def test_make_relocatable_macos_passes_deps_prefix(tmp_path):
     ctx = _ctx(tmp_path, "macos", "static")
     with mock.patch.object(builder, "_patch_macos_install_names") as mac:
         builder._make_relocatable(ctx)
+    # A cross build's host prefix is scratch too: nothing may point into it.
     mac.assert_called_once_with(
-        ctx.install_dir, (ctx.prefix,), (ctx.prefix, ctx.build_prefix, ctx.install_dir)
+        ctx.install_dir,
+        (ctx.prefix,),
+        (ctx.prefix, ctx.build_prefix, ctx.host_prefix, ctx.install_dir),
     )
 
 

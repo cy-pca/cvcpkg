@@ -183,6 +183,29 @@ def _dep_version_specs(depends: dict | None, platform: str) -> dict[str, list[st
     return specs
 
 
+def _host_tool_names(depends: dict | None, platform: str) -> list[str]:
+    """The ``depends.host_tools`` names a job for *platform* declares, in order.
+
+    Entries scoped to other platforms are skipped, as ``_extract_dep_names``
+    skips them: a dep's ``platforms`` names the jobs it serves, so a cross job
+    picks its host tools by its TARGET even though they install for the host.
+    """
+    names: list[str] = []
+    for dep in (depends or {}).get("host_tools", []) or []:
+        if isinstance(dep, str):
+            name = dep
+        elif isinstance(dep, dict):
+            plats = dep.get("platforms")
+            if plats and platform not in plats:
+                continue
+            name = dep.get("name") or ""
+        else:
+            continue
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def _rows_satisfying(pkgs: list[dict], specs: list[str]) -> list[dict]:
     """The catalog rows (order kept) whose version meets every constraint in *specs*.
 
@@ -3389,15 +3412,18 @@ def builder_run(
             except Exception:
                 pass  # best-effort log streaming
 
-    def _recipe_depends(recipe_dir: Path) -> dict:
-        """The ``depends`` block of the recipe in *recipe_dir* ({} if none)."""
+    def _recipe_doc(recipe_dir: Path) -> dict:
+        """The parsed recipe.yaml in *recipe_dir* ({} if none)."""
         import yaml as _yaml
 
         recipe_yaml = recipe_dir / "recipe.yaml"
         if not recipe_yaml.is_file():
             return {}
-        data = _yaml.safe_load(recipe_yaml.read_text()) or {}
-        return data.get("depends") or {}
+        return _yaml.safe_load(recipe_yaml.read_text()) or {}
+
+    def _recipe_depends(recipe_dir: Path) -> dict:
+        """The ``depends`` block of the recipe in *recipe_dir* ({} if none)."""
+        return _recipe_doc(recipe_dir).get("depends") or {}
 
     def _extract_dep_names(
         recipe_dir: Path,
@@ -3419,11 +3445,32 @@ def builder_run(
                     names.append(dep["name"])
         return names
 
+    def _host_tools_for_host(
+        recipe_dir: Path, target_platform: str, log_cb: Callable[[str], None]
+    ) -> list[str]:
+        """The host tools a cross job for *target_platform* installs for this host.
+
+        The recipe's ``depends.host_tools`` (:func:`_host_tool_names`), less any
+        cross toolchain (a recipe with a ``cross_toolchain`` block, emsdk):
+        :func:`_install_cross_toolchains` installs those, with their own env.
+        """
+        names: list[str] = []
+        for name in _host_tool_names(_recipe_depends(recipe_dir), target_platform):
+            try:
+                if _recipe_doc(_fetch_recipe(name)).get("cross_toolchain"):
+                    continue
+            except Exception:
+                # No recipe to read: the catalog lookup decides, as for any dep.
+                pass
+            names.append(name)
+        return names
+
     def _resolve_transitive_deps(
         recipe_dir: Path,
         job_platform: str,
         log_cb: Callable[[str], None],
         pins: dict[str, list[tuple[str, str]]] | None = None,
+        host_tools_of: str = "",
     ) -> list[str]:
         """The dependencies to install for building the recipe in *recipe_dir*.
 
@@ -3445,18 +3492,31 @@ def builder_run(
         When *pins* is given, it is filled with every version constraint the
         recipes put on the deps followed: name -> [(constraint, recipe that
         set it)].  _install_deps installs only versions that meet all of them.
+
+        *host_tools_of*, when set, is a cross job's target platform, and the
+        result is instead the closure of the recipe's ``depends.host_tools``
+        for *job_platform*, the build machine (:func:`_host_tool_names`): the
+        tools the build runs here, with the runtime deps they run with.
         """
         all_roles = ("runtime", "build", "host_tools")
 
-        def add_pins(rdir: Path, owner: str, roles: tuple[str, ...]) -> None:
+        def add_pins(
+            rdir: Path, owner: str, roles: tuple[str, ...], plat: str = job_platform
+        ) -> None:
             if pins is None:
                 return
             depends = {k: v for k, v in _recipe_depends(rdir).items() if k in roles}
-            for dep, specs in _dep_version_specs(depends, job_platform).items():
+            for dep, specs in _dep_version_specs(depends, plat).items():
                 pins.setdefault(dep, []).extend((spec, owner) for spec in specs)
 
-        add_pins(recipe_dir, recipe_dir.name, all_roles)
-        direct = _extract_dep_names(recipe_dir, job_platform)
+        if host_tools_of:
+            # Entries are scoped to the job they serve, so the target picks
+            # them (and their pins); what lies beneath resolves for this host.
+            add_pins(recipe_dir, recipe_dir.name, ("host_tools",), host_tools_of)
+            direct = _host_tools_for_host(recipe_dir, host_tools_of, log_cb)
+        else:
+            add_pins(recipe_dir, recipe_dir.name, all_roles)
+            direct = _extract_dep_names(recipe_dir, job_platform)
         if not direct:
             return []
 
@@ -3531,12 +3591,16 @@ def builder_run(
         log_cb: Callable[[str], None],
         implicit: tuple[str, ...] = (),
         tmp_dir: Path | None = None,
+        host_tools_of: str = "",
     ) -> None:
         """Download and install runtime dependencies into *prefix*.
 
         *implicit* names packages the builder itself needs in *prefix*
         whatever the recipe declares (cvcpkg's patchelf); they install first.
         *tmp_dir* is the TMPDIR of any dep built here (the job's own).
+        *host_tools_of*, a cross job's target platform, installs the recipe's
+        host tools for *job_platform* (this host) instead of its deps
+        (:func:`_resolve_transitive_deps`).
 
         Resolves the full transitive dependency closure, then queries
         the server catalog for each dep, downloads the matching
@@ -3551,7 +3615,9 @@ def builder_run(
         plausibly do without.
         """
         pins: dict[str, list[tuple[str, str]]] = {}
-        dep_names = _resolve_transitive_deps(recipe_dir, job_platform, log_cb, pins)
+        dep_names = _resolve_transitive_deps(
+            recipe_dir, job_platform, log_cb, pins, host_tools_of=host_tools_of
+        )
         dep_names = [n for n in implicit if n not in dep_names] + dep_names
         if not dep_names:
             return
@@ -4358,6 +4424,42 @@ def builder_run(
                     cache_dir=work_root,
                 )
 
+            # 3a-3. A cross build's host tools, for THIS machine.  The deps
+            # above resolve depends.host_tools for the target like any dep, so
+            # vtk-python-cp312's python312 arrives as its wasm bundle (the target
+            # libpython) and cmake/ninja not at all: nothing native, which VTK's
+            # wrapping configure needs (a native python3.12).  Install them for
+            # the host into their own prefix (CVC_HOST_PREFIX, bin/ first on
+            # PATH), as a local `cvcpkg build` does (builder._collect_host_tools),
+            # not into dep_prefix: one recipe's native and target bundles overlap
+            # (include/python3.12/pyconfig.h).  Not for a build delegated to
+            # another machine (winhost, haikuhost): these tools run here only.
+            from cvcpkg import haikuhost as _haikuhost
+            from cvcpkg import winhost as _winhost
+
+            host_prefix: Path | None = None
+            if (
+                host_plat
+                and not _winhost.should_delegate(job_platform, host_plat)
+                and not _haikuhost.should_delegate(job_platform, host_plat)
+                and _host_tool_names(_recipe_depends(recipe_dir), job_platform)
+            ):
+                host_prefix = Path(
+                    tempfile.mkdtemp(prefix=f"cvcpkg-host-{recipe_name}-", dir=job_root)
+                )
+                log_cb(f"  Host tools for {host_plat}/{arch} (CVC_HOST_PREFIX={host_prefix}):\n")
+                _install_deps(
+                    recipe_dir,
+                    host_prefix,
+                    host_plat,
+                    arch,
+                    "release",
+                    "shared",
+                    log_cb,
+                    tmp_dir=job_tmp,
+                    host_tools_of=job_platform,
+                )
+
             # 3b. Build + package (output dir under the per-job root)
             _check_abandoned(job_id)
             output_dir = Path(tempfile.mkdtemp(prefix=f"cvcpkg-out-{recipe_name}-", dir=job_root))
@@ -4375,6 +4477,7 @@ def builder_run(
                     host_platform=host_plat,
                     cross_toolchain_env=cross_env or None,
                     tmp_dir=job_tmp,
+                    host_prefix=host_prefix,
                 )
                 _stream_log(
                     job_id,
