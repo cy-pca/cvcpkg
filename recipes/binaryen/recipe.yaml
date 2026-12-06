@@ -2,7 +2,15 @@ schema_version: 1
 recipe:
   name: binaryen
   upstream_version: "129"
-  cvc_revision: 1
+  # cvc.2: built with RTTI (rtti.patch). Without it every object in the archive
+  # carries its own weak copy of the type_info of the std exceptions it throws
+  # (std::exception, std::runtime_error, std::logic_error, ...), and a program
+  # that links the archive binds to those copies while its shared libraries
+  # bind to libc++'s and libcxxrt's. libcxxrt (FreeBSD) matches handlers by
+  # type_info address, so arix 4.0.12, which links this archive, could not catch
+  # in libcvc an error it or a Python module threw: wasm and Python documents
+  # terminated with an uncaught cvc::state_exec::dsl_error.
+  cvc_revision: 2
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -42,7 +50,9 @@ source:
   sha256: "0bbfc0f414a18235f47a3e13a333cc14f702ab3324fb10653ab08865680fcbb8"
   strip_components: 1
 
-patches: []
+# Upstream adds -fno-rtti unless BUILD_FUZZTEST is on; the archive keeps RTTI.
+patches:
+  - rtti.patch
 
 depends:
   build:

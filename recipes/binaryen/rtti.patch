@@ -1,0 +1,13 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -289,10 +289,6 @@
+ else() # MSVC
+ 
+   add_compile_flag("-fno-omit-frame-pointer")
+-  if(NOT BUILD_FUZZTEST)
+-    # fuzztest depends on RTTIs.
+-    add_compile_flag("-fno-rtti" "CXX_ONLY")
+-  endif()
+   if(WIN32)
+     add_compile_flag("-D_GNU_SOURCE")
+     add_compile_flag("-D__STDC_FORMAT_MACROS")
