@@ -1,0 +1,49 @@
+schema_version: 1
+recipe:
+  name: rhash
+  upstream_version: "1.4.5"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  description: >-
+    LibRHash -- the hash library of RHash (librhash only, no rhash program): CRC32, MD5, SHA-1,
+    SHA-2/3, BLAKE2/3, Tiger and the Tiger Tree Hash (TTH) Direct Connect names files by, and
+    more, with a small C API. Built without OpenSSL and gettext.
+  homepage: https://github.com/rhash/RHash
+  license: 0BSD
+  tags: [crypto, hashing, libraries]
+
+source:
+  type: tarball
+  url: https://github.com/rhash/RHash/archive/refs/tags/v1.4.5.tar.gz
+  sha256: "6db837e7bbaa7c72c5fd43ca5af04b1d370c5ce32367b9f6a1f7b49b2338c09a"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+      env:
+        CFLAGS: "-O2 -fPIC"
+    - platform: macos
+      script: build.sh
+      env:
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+package:
+  files:
+    - include/rhash.h
+    - include/rhash_torrent.h
+    - lib/librhash*
+    - share/licenses/rhash/
+
+test:
+  script: test.sh
