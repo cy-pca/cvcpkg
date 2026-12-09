@@ -117,6 +117,7 @@ notes:
       with cvcpkg's rust recipe is possible later.
   - title: "Verified platforms"
     description: >-
-      windows-x86_64 is built and tested (test.sh). linux-x86_64,
-      linux-arm64, macos (universal) and windows-arm64 stage Mozilla's
-      binaries through the same scripts but have not been built yet.
+      windows-x86_64 is built and tested (test.sh) on Windows 11, and
+      linux-x86_64 on the dev cluster's Linux builder. linux-arm64, macos
+      (universal) and windows-arm64 stage Mozilla's binaries through the
+      same scripts but have not been built yet.

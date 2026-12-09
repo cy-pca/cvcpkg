@@ -28,7 +28,8 @@ cover all of them:
 | linux-arm64 | `linux-aarch64/en-US/firefox-<v>.tar.xz` | written, not built |
 
 geckodriver's releases cover the same platforms (macOS as one universal
-binary); the same platforms are verified as for Firefox.
+binary). geckodriver is built and tested on windows-x86_64 and also on
+linux-x86_64 (the dev cluster's Linux builder).
 
 Not covered:
 
