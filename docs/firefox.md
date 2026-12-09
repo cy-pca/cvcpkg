@@ -21,15 +21,21 @@ cover all of them:
 
 | cvcpkg platform | Mozilla archive | Recipe status |
 |---|---|---|
-| windows-x86_64 | `win64/en-US/Firefox Setup <v>.exe` | built and tested on Windows 11 |
-| windows-arm64 | `win64-aarch64/en-US/Firefox Setup <v>.exe` | written, not built |
-| macos-arm64, macos-x86_64 | `mac/en-US/Firefox <v>.dmg` (universal) | written, not built |
-| linux-x86_64 | `linux-x86_64/en-US/firefox-<v>.tar.xz` | written, not built |
-| linux-arm64 | `linux-aarch64/en-US/firefox-<v>.tar.xz` | written, not built |
+| windows-x86_64 | `win64/en-US/Firefox Setup <v>.exe` | built and tested: Windows 11, and GitHub's windows-latest (pwsh 7) |
+| windows-arm64 | `win64-aarch64/en-US/Firefox Setup <v>.exe` | written, not built: no cvcpkg workflow has a Windows arm64 runner |
+| macos-arm64, macos-x86_64 | `mac/en-US/Firefox <v>.dmg` (universal) | built and tested: GitHub's macos-latest (arm64) and macos-15-intel |
+| linux-x86_64 | `linux-x86_64/en-US/firefox-<v>.tar.xz` | built and tested: GitHub's ubuntu-22.04 |
+| linux-arm64 | `linux-aarch64/en-US/firefox-<v>.tar.xz` | built and tested: GitHub's ubuntu-22.04-arm |
+
+"Built and tested" means a `cvcpkg build firefox-esr --with-deps` that ran the
+whole test: `--headless --version` from libexec and from `bin/`, a headless
+WebDriver session through geckodriver, and a relocated copy. The GitHub runs
+are the check-only `macos-recipe-check`, `linux-arm-recipe-check` and
+`windows-recipe-check` workflows (deps built from source, nothing published).
 
 geckodriver's releases cover the same platforms (macOS as one universal
-binary). geckodriver is built and tested on windows-x86_64 and also on
-linux-x86_64 (the dev cluster's Linux builder).
+binary). It is built and tested on the same platforms as Firefox, and on the
+dev cluster's Linux and Windows builders.
 
 Not covered:
 

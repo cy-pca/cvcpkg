@@ -171,7 +171,9 @@ notes:
       docs/firefox.md).
   - title: "Verified platforms"
     description: >-
-      windows-x86_64 is built and tested (test.sh, including the WebDriver
-      session). linux-x86_64, linux-arm64, macos and windows-arm64 stage
-      Mozilla's archives through the same scripts but have not been built
-      yet.
+      Built and tested (test.sh, including the headless WebDriver session):
+      windows-x86_64 (Windows 11, GitHub windows-latest), macos arm64 and
+      x86_64 (GitHub macos-latest, macos-15-intel), linux x86_64 and arm64
+      (GitHub ubuntu-22.04, ubuntu-22.04-arm). windows-arm64 stages Mozilla's
+      installer through the same script but has not been built: no cvcpkg
+      workflow has a Windows arm64 runner.
