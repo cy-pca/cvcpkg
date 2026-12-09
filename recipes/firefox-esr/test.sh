@@ -70,11 +70,22 @@ fi
 if [ "${OS}" = "linux" ] && command -v ldd >/dev/null 2>&1; then
     missing=""
     for obj in "${D}/libxul.so" "${D}/firefox-bin"; do
-        for lib in $(ldd "${obj}" 2>/dev/null | awk '/not found/ { print $1 }'); do
-            # Firefox's own libraries are preloaded from its directory.
-            [ -e "${D}/${lib}" ] && continue
+        # Firefox loads its own libraries by absolute path (dependentlibs.list)
+        # before libxul, and they carry no RUNPATH, so ldd is pointed at its
+        # directory first. Otherwise a host NSS older than Mozilla's answers for
+        # libnss3.so and ldd reports the NSS versions libxul.so needs as missing
+        # (GitHub's ubuntu-22.04 runners), though Firefox never loads that copy.
+        out="$(LD_LIBRARY_PATH="${D}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ldd "${obj}" 2>&1 || true)"
+        # "libfoo.so.1 => not found": a library the host does not have.
+        for lib in $(printf '%s\n' "${out}" | awk '$2 == "=>" && $3 == "not" { print $1 }'); do
             case " ${missing} " in *" ${lib} "*) ;; *) missing="${missing} ${lib}" ;; esac
         done
+        # "<obj>: <lib>: version `X' not found": a host library too old.
+        old="$(printf '%s\n' "${out}" | grep "version .* not found" || true)"
+        if [ -n "${old}" ]; then
+            printf '%s\n' "${old}" | sed 's/^/  /'
+            missing="${missing} (host library versions above)"
+        fi
     done
     if [ -n "${missing}" ]; then
         echo "  Host is missing shared libraries Firefox needs:${missing}"
