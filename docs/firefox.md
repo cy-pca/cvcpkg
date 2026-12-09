@@ -89,10 +89,11 @@ How each platform is unpacked, without running an installer:
 - **Windows.** Mozilla ships Windows Firefox only as an installer. The full
   installer is a 7-Zip self-extracting archive, and Windows' own `tar.exe`
   (bsdtar, in `System32` since Windows 10 1803) reads its 7z payload
-  directly. The build unpacks the payload's `core\` folder into
-  `libexec\firefox-esr` and never runs the installer: no window opens, and
-  nothing is registered (no registry entries, shortcuts, maintenance service
-  or scheduled task). The installer's own `/ExtractDir=` option gives the same
+  directly. The build unpacks the payload's `core\` folder in its build
+  directory, moves it to `libexec\firefox-esr`, and cvcpkg installs it under
+  the prefix like any other package. The installer never runs: no window
+  opens, nothing goes to `Program Files`, and nothing is registered (no
+  registry entries, shortcuts, maintenance service or scheduled task). The installer's own `/ExtractDir=` option gives the same
   72 files, byte for byte, but it shows an extraction window, so the build
   does not use it. `bin\firefox.cmd` is a shim for people.
 
