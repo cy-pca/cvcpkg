@@ -430,8 +430,9 @@ def install(
     # built here from its recipe, whose script downloads the payload from the
     # vendor under the vendor's license.  The resolver treats such a name as
     # satisfied (requested directly or as a catalog bundle's dependency, with
-    # or without --fallback-to-source) and resolves its own deps from the
-    # catalog; local_built lists them, dependencies first.
+    # or without --fallback-to-source) and resolves its build and runtime deps
+    # from the catalog (firefox-esr's build dep geckodriver, which its test
+    # drives); local_built lists them, dependencies first.
     _local_rdirs = (
         _resolve_recipes_dirs(recipes_dirs, no_default=no_default_recipes) if recipes_dirs else None
     )

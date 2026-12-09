@@ -28,11 +28,28 @@ from cvcpkg.builder import NotRedistributableError, Recipe
 REPO = Path(__file__).resolve().parents[2]
 
 
-def _write_recipe(root: Path, name: str, *, redistributable=None, deps=(), platforms=("linux",)):
+def _dep_items(deps) -> str:
+    # A dep is a name, or (name, platforms) for one limited by `platforms:`.
+    items = ""
+    for d in deps:
+        if isinstance(d, tuple):
+            items += f"\n    - name: {d[0]}\n      platforms: [{', '.join(d[1])}]"
+        else:
+            items += f"\n    - name: {d}"
+    return items or " []"
+
+
+def _write_recipe(
+    root: Path, name: str, *, redistributable=None, deps=(), runtime=None, platforms=("linux",)
+):
+    # *deps* is depends.build; *runtime* None leaves depends.runtime out, so
+    # runtime_dependencies falls back to the build deps.
     rdir = root / name
     rdir.mkdir(parents=True)
     flag = "" if redistributable is None else f"redistributable: {str(redistributable).lower()}\n"
-    build_deps = "".join(f"\n    - name: {d}" for d in deps) or " []"
+    build_deps = _dep_items(deps)
+    if runtime is not None:
+        build_deps += f"\n  runtime:{_dep_items(runtime)}"
     matrix = "".join(f"    - platform: {p}\n      script: build.sh\n" for p in platforms)
     (rdir / "recipe.yaml").write_text(
         f"""schema_version: 1
@@ -545,6 +562,31 @@ class TestInstall:
         assert not_redistributable_deps("zlib", [root], "linux") is None
         assert not_redistributable_deps("missing", [root], "linux") is None
 
+    def test_not_redistributable_deps_include_its_build_deps(self, tmp_path):
+        # firefox-esr: `runtime: []`, and geckodriver only in depends.build
+        # (its test drives the browser through it). The local build needs it
+        # in the prefix all the same.
+        from cvcpkg.installer import not_redistributable_deps
+
+        root = tmp_path / "recipes"
+        _write_recipe(
+            root,
+            "browser",
+            redistributable=False,
+            deps=("driver", ("winsdk", ["windows"]), "libfoo"),
+            runtime=("libfoo", ("winrt", ["windows"])),
+            platforms=("linux", "windows"),
+        )
+        assert not_redistributable_deps("browser", [root], "linux") == ["driver", "libfoo"]
+        assert not_redistributable_deps("browser", [root], "windows") == [
+            "driver",
+            "winsdk",
+            "libfoo",
+            "winrt",
+        ]
+        _write_recipe(root, "kit", redistributable=False, deps=(), runtime=())
+        assert not_redistributable_deps("kit", [root], "linux") == []
+
     def test_a_dependency_of_a_catalog_bundle_is_built_after_the_catalog_installs(
         self, tmp_path, monkeypatch
     ):
@@ -664,6 +706,54 @@ class TestInstall:
         assert [(b["name"], b["source_release"]) for b in lock["bundles"]] == [
             ("vendorkit", "source-build")
         ]
+
+    def test_install_puts_its_published_build_dep_in_the_prefix_first(self, tmp_path, monkeypatch):
+        # `cvcpkg install firefox-esr` alone, no --fallback-to-source:
+        # geckodriver (published, a build dep only) is installed from the
+        # catalog, then Firefox is built against the prefix that holds it.
+        from click.testing import CliRunner
+
+        from cvcpkg import installer
+        from cvcpkg.cli import cli
+
+        root = tmp_path / "recipes"
+        _write_recipe(root, "browser", redistributable=False, deps=("driver",), runtime=())
+        catalog = tmp_path / "catalog.yaml"
+        catalog.write_text(
+            yaml.safe_dump({"schema_version": 1, "revision": 1, "bundles": [_bundle("driver")]})
+        )
+        events: list[str] = []
+        monkeypatch.setattr(
+            installer,
+            "install_entry",
+            lambda entry, *a, **kw: events.append(f"install {entry.name}"),
+        )
+        monkeypatch.setattr(
+            installer,
+            "build_from_source_fallback",
+            lambda name, *a, **kw: events.append(f"build {name}"),
+        )
+        res = CliRunner().invoke(
+            cli,
+            [
+                "install",
+                "browser",
+                "--catalog",
+                str(catalog),
+                "--platform",
+                "linux",
+                "--arch",
+                "x86_64",
+                "--recipes-dir",
+                str(root),
+                "--no-default-recipes",
+                "--prefix",
+                str(tmp_path / "prefix"),
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        assert events == ["install driver", "build browser"]
+        assert "2 component(s) installed" in res.output
 
 
 # ── the cuda-toolkit recipe itself ──────────────────────────────
