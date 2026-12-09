@@ -247,6 +247,15 @@ its own recipes with `cvcpkg validate ./cvcpkg/recipes/<name>` or
   one the consumer supplies, list the value the gate reports
   (`@rpath/libvulkan.1.dylib`, `libX11.so.6`) or a prefix of it. Neither ever
   excuses a build-machine path.
+- **`package.keep_unmodified`** — globs, relative to the install tree, for
+  vendor binaries that the post-build relocation passes must not edit: no
+  RPATH/RUNPATH, NEEDED or install-name rewrite, no ad hoc re-signing. A glob
+  naming a directory keeps its whole tree, and one that matches nothing fails
+  the build. Mozilla's Linux Firefox libraries are the example
+  (`recipes/firefox-esr`): they apply their own packed relocations from
+  dynamic tags patchelf does not know, and once the `$ORIGIN` pass had grown
+  libxul.so, Firefox exited without a word. Only use it for a tree that already
+  finds its own libraries; the pack-time gate still checks it.
 - **`redistributable: false`** — for a vendor payload whose license forbids
   publishing the built tree. The NVIDIA CUDA toolkit is the example
   (`recipes/cuda-toolkit`): its EULA lets a developer ship a few runtime

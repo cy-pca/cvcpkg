@@ -322,7 +322,7 @@ def _ctx(tmp_path, platform, link, depends=None):
         prefix=tmp_path / "deps",
         build_prefix=tmp_path / "build-prefix",
         host_prefix=tmp_path / "host-prefix",
-        recipe=SimpleNamespace(raw={"depends": depends or {}}),
+        recipe=SimpleNamespace(raw={"depends": depends or {}}, keep_unmodified=[]),
     )
 
 
@@ -419,6 +419,84 @@ def test_make_relocatable_macos_passes_deps_prefix(tmp_path):
         (ctx.prefix,),
         (ctx.prefix, ctx.build_prefix, ctx.host_prefix, ctx.install_dir),
     )
+
+
+# ── package.keep_unmodified ─────────────────────────────────────
+
+
+def test_keep_unmodified_objects_are_left_byte_for_byte(tmp_path):
+    """firefox-esr: Mozilla's Linux libraries apply their own packed relocations
+    from tags patchelf does not know, and Firefox exited without a word once the
+    $ORIGIN pass had grown libxul.so.  Kept objects are not touched; the rest of
+    the tree is relocated as before, and may still find libraries in kept dirs."""
+    ctx = _ctx(tmp_path, "linux", "shared")
+    ctx.recipe.keep_unmodified = ["libexec/firefox-esr/**"]
+    fx = ctx.install_dir / "libexec" / "firefox-esr"
+    xul = elf(fx / "libxul.so", kind="dyn", needed=["libnss3.so"], runpath=f"{DEPS}/lib")
+    nss = elf(fx / "gmp" / "libnss3.so", kind="dyn")
+    tool = elf(ctx.install_dir / "bin" / "tool", needed=["libnss3.so"], runpath=f"{DEPS}/lib")
+    kept_before = {p: p.read_bytes() for p in (xul, nss)}
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    with (
+        mock.patch.object(builder, "_find_patchelf", return_value="/x/patchelf"),
+        mock.patch("cvcpkg.builder.subprocess.run", side_effect=fake_run),
+    ):
+        builder._make_relocatable(ctx)
+    assert {p: p.read_bytes() for p in (xul, nss)} == kept_before
+    assert not [c for c in calls if "firefox-esr" in c[-1].replace("\\", "/")]
+    # bin/tool: its builder RUNPATH scrubbed in place, then $ORIGIN added for
+    # the libnss3.so that only a kept directory ships.
+    assert DEPS not in ":".join(_rpaths(tool))
+    tool_calls = [c for c in calls if c[-1] == str(tool)]
+    assert len(tool_calls) == 1
+    assert "$ORIGIN/../libexec/firefox-esr/gmp" in tool_calls[0][2]
+
+
+def test_keep_unmodified_reaches_every_pass(tmp_path):
+    ctx = _ctx(tmp_path, "linux", "shared", {"runtime": []})
+    ctx.recipe.keep_unmodified = ["libexec/firefox-esr"]  # a directory keeps its tree
+    kept = ctx.install_dir / "libexec" / "firefox-esr" / "libxul.so"
+    other = ctx.install_dir / "lib" / "libfoo.so.1"
+    elf(kept, kind="dyn")
+    elf(other, kind="dyn")
+    with (
+        mock.patch.object(builder, "_find_patchelf", return_value="/x/patchelf"),
+        mock.patch.object(builder, "_patch_elf_rpath") as lib_pass,
+        mock.patch.object(builder, "_relativize_elf_needed") as needed,
+        mock.patch.object(builder, "_scrub_elf_rpaths") as scrub,
+        mock.patch.object(builder, "_complete_elf_rpaths") as complete,
+    ):
+        builder._make_relocatable(ctx)
+    for pass_ in (lib_pass, needed, complete):
+        keep = pass_.call_args.kwargs["keep"]
+        assert keep(kept) is True and keep(other) is False
+    skip = scrub.call_args.kwargs["skip"]
+    assert skip(kept) is True
+    assert skip(ctx.install_dir / "bin" / "foo") is False
+
+
+def test_keep_unmodified_reaches_the_macos_pass(tmp_path):
+    ctx = _ctx(tmp_path, "macos", "shared")
+    ctx.recipe.keep_unmodified = ["libexec/firefox-esr/**"]
+    app = ctx.install_dir / "libexec" / "firefox-esr" / "Firefox.app" / "Contents" / "MacOS"
+    macho(app / "XUL", filetype="dylib")
+    with mock.patch.object(builder, "_patch_macos_install_names") as mac:
+        builder._make_relocatable(ctx)
+    keep = mac.call_args.kwargs["keep"]
+    assert keep(app / "XUL") is True
+    assert keep(ctx.install_dir / "lib" / "libz.1.dylib") is False
+
+
+def test_keep_unmodified_glob_that_matches_nothing_fails_the_build(tmp_path):
+    (tmp_path / "libexec" / "firefox-esr").mkdir(parents=True)
+    with pytest.raises(builder.BuildError, match="libexec/firefox/\\*\\*' matches nothing"):
+        builder._kept_unmodified(tmp_path, ["libexec/firefox/**"])
+    assert builder._kept_unmodified(tmp_path, []) is None
 
 
 # ── the gate ────────────────────────────────────────────────────
