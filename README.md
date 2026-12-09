@@ -119,6 +119,7 @@ All documentation lives under [`docs/`](docs/).
 - [Image packages](docs/image-packages.md) — VM/OS images as packages, `cvcpkg image`, `test.vm`
 - [Mutual exclusion](docs/mutual-exclusion.md) — `provides:` slots, `conflicts:`, file-overlap detection
 - [HaikuPorts integration](docs/haikuports-integration.md) — running cvcpkg on Haiku, `cvcpkg haiku draft-recipe`
+- [Firefox and geckodriver](docs/firefox.md) — `firefox-esr` (never published) and `geckodriver` for browser tests
 - [Contributing](docs/CONTRIBUTING.md)
 
 **Running a server / fleet**

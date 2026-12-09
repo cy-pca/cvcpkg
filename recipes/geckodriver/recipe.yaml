@@ -1,0 +1,122 @@
+schema_version: 1
+recipe:
+  name: geckodriver
+  upstream_version: "0.37.1"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/mozilla/geckodriver
+  license: "MPL-2.0"
+  tags: [testing, browser, webdriver, tools]
+  description: >-
+    geckodriver 0.37.1, Mozilla's W3C WebDriver server for Firefox: it starts
+    a Firefox, usually headless, and drives it through Firefox's remote agent,
+    for Selenium, WebdriverIO or plain HTTP clients. Repackaged from Mozilla's
+    signed release binaries. Install it beside firefox-esr (or point it at
+    any Firefox with --binary).
+
+# The payload is Mozilla's prebuilt binary; nothing is compiled here.
+prebuilt_payload: true
+
+# `prebuilt` sources are fetched by the build scripts, not by cvcpkg core, so
+# this map DOCUMENTS what build.sh / build.ps1 download. The enforced sha256
+# values are in build.sh and build.ps1: keep the three in sync when bumping.
+#
+# geckodriver's only binary distribution is the release page of Mozilla's
+# mozilla/geckodriver repository (it is not on archive.mozilla.org). The
+# sha256 values were computed from the downloads and match the digests GitHub
+# lists for the release assets. Checked when pinning (2026-12-09):
+#   linux tarballs: gpg --verify <tarball>.asc <tarball>
+#     -> Good signature from "Mozilla Software Releases <release@mozilla.com>",
+#        primary key 14F26682D0916CDD81E37B6D61B7B526D98F0353
+#   win64 zip: geckodriver.exe has a valid Authenticode signature from
+#     "O=Mozilla Corporation" (build.ps1 checks this on every build)
+#   macos: one universal (x86_64 + arm64) binary; the -macos and
+#     -macos-aarch64 assets are the same file
+source:
+  type: prebuilt
+  base_url: https://github.com/mozilla/geckodriver/releases/download/v0.37.1
+  artifacts:
+    linux-x86_64:
+      file: geckodriver-v0.37.1-linux64.tar.gz
+      sha256: "e815130ea95983e162ae91843b48d3a3ce991735635fce83a647afde21e09f7e"
+    linux-arm64:
+      file: geckodriver-v0.37.1-linux-aarch64.tar.gz
+      sha256: "8fd90b951422fbad5b56539fb344dff66eb3f986d615d8d6fde9f1f62dad610c"
+    macos-x86_64:
+      file: geckodriver-v0.37.1-macos.tar.gz
+      sha256: "d02b3f7003f999caf90974a2ef5da0286c05d01cee19112c86846d759fdba4f5"
+    macos-arm64:
+      file: geckodriver-v0.37.1-macos.tar.gz
+      sha256: "d02b3f7003f999caf90974a2ef5da0286c05d01cee19112c86846d759fdba4f5"
+    windows-x86_64:
+      file: geckodriver-v0.37.1-win64.zip
+      sha256: "dfed9315abe8d2fbc1b6161a2ee8002452e79cf05ee92fdc653a4e26bc35edd8"
+    windows-arm64:
+      file: geckodriver-v0.37.1-win-aarch64.zip
+      sha256: "30889cca635b794b327a59664ac9657bc338e62e1c66d01e40a8c422ff524057"
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: linux
+      script: build.sh
+    - platform: macos
+      script: build.sh
+    - platform: windows
+      script: build.ps1
+
+package:
+  files:
+    - { glob: bin/geckodriver, platforms: [linux, macos] }
+    - { glob: bin/geckodriver.exe, platforms: [windows] }
+    - share/licenses/geckodriver/LICENSE
+    - share/doc/geckodriver/SOURCE
+
+test:
+  script: test.sh
+
+toolchain:
+  note: >-
+    Mozilla's release binary, unchanged: bin/geckodriver is the file from the
+    release archive. Nothing is compiled.
+
+notes:
+  - title: "Driving firefox-esr"
+    description: >-
+      geckodriver needs a Firefox. With firefox-esr in the same prefix, pass
+      its real executable, not a launcher script, as --binary (or as
+      moz:firefoxOptions.binary in the new-session capabilities):
+      <prefix>/libexec/firefox-esr/firefox on Linux,
+      <prefix>/libexec/firefox-esr/Firefox.app/Contents/MacOS/firefox on
+      macOS, <prefix>\libexec\firefox-esr\firefox.exe on Windows. Add
+      "args": ["-headless"] for a run without a display. geckodriver makes a
+      fresh profile per session with Mozilla's automation prefs, which also
+      turn off Firefox's own update checks for that session. firefox-esr's
+      test runs a headless session of ESR 153 through this geckodriver.
+  - title: "Source code (MPL-2.0)"
+    description: >-
+      Mozilla builds the binaries from testing/geckodriver in mozilla-central;
+      the 0.37.1 release notes name changeset 300705c65d1b.
+      share/doc/geckodriver/SOURCE points there, as MPL-2.0 section 3.2 asks
+      of anyone who distributes the executable. The licence text, from
+      mozilla.org, is in share/licenses/geckodriver/LICENSE.
+  - title: "Not covered: the BSDs"
+    description: >-
+      Mozilla publishes no BSD binaries. FreeBSD and OpenBSD package
+      geckodriver themselves (`pkg install geckodriver`,
+      `pkg_add geckodriver`); geckodriver is plain Rust, so a source build
+      with cvcpkg's rust recipe is possible later.
+  - title: "Verified platforms"
+    description: >-
+      windows-x86_64 is built and tested (test.sh). linux-x86_64,
+      linux-arm64, macos (universal) and windows-arm64 stage Mozilla's
+      binaries through the same scripts but have not been built yet.

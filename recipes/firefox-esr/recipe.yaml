@@ -1,0 +1,170 @@
+schema_version: 1
+recipe:
+  name: firefox-esr
+  # Firefox ESR 153.9.0esr (2026-12-08). cvcpkg versions are SemVer, so the
+  # "esr" suffix is dropped here and kept in release.lock and the file names.
+  # Bumping the release (a new ESR dot release ships every four weeks):
+  #   1. python scripts/firefox_esr_lock.py <version>esr   (rewrites release.lock
+  #      after checking SHA256SUMS.asc against Mozilla's release key)
+  #   2. set upstream_version to <version>, cvc_revision back to 1, and the
+  #      sha256 below to the SHA256SUMS sha256 the script prints
+  #   tests/unit/test_firefox_esr_lock.py fails until all three agree.
+  upstream_version: "153.9.0"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://www.mozilla.org/firefox/enterprise/
+  # Firefox's own code is MPL-2.0; the third-party components it includes, and
+  # their licences, are listed in about:license of the installed browser.
+  license: "MPL-2.0"
+  tags: [browser, testing, tools]
+  description: >-
+    Mozilla Firefox ESR 153.9.0 (Extended Support Release) for headless
+    browser testing: `firefox --headless`, or WebDriver sessions through
+    geckodriver. Mozilla's official release build for Linux (x86_64, arm64),
+    macOS (universal) and Windows (x64, arm64), downloaded from
+    archive.mozilla.org and checked against Mozilla's signed SHA256SUMS. NOT
+    published as a bundle: Mozilla's distribution policy covers only
+    unaltered copies of the current release, so `cvcpkg install firefox-esr`
+    downloads it from Mozilla on the installing machine (see docs/firefox.md).
+
+# Mozilla's Distribution Policy
+# (https://www.mozilla.org/en-US/foundation/trademarks/distribution-policy/)
+# lets anyone hand out unaltered copies of the current Firefox release without
+# asking; moving files, changing the installation process or shipping an
+# older release makes it a modified version, which needs Mozilla's prior
+# written consent to carry the Firefox name. A cvcpkg bundle is a relocated
+# tree taken out of Mozilla's installer or disk image and pinned to one
+# release, so cvcpkg never makes one: pack, pack-all, builds submit[-dag] and
+# the server's /v1/publish all refuse a `redistributable: false` recipe, and
+# `cvcpkg install firefox-esr` builds it on the installing machine, where the
+# user downloads Firefox from Mozilla directly, as from mozilla.org. The
+# recipe itself (URLs and checksums only) can still be pushed and browsed.
+redistributable: false
+
+# The payload is Mozilla's prebuilt release; nothing is compiled here.
+prebuilt_payload: true
+
+# `prebuilt` sources are fetched by the build scripts, not by cvcpkg core, so
+# this map documents the platforms covered and the checksum file the pins come
+# from. The archives and the sha256 values build.sh/build.ps1 enforce are in
+# release.lock, written by scripts/firefox_esr_lock.py from this SHA256SUMS
+# after it checked SHA256SUMS.asc: good signature by subkey
+# 827E658608679618CD349F93678E455D76767AA3 of "Mozilla Software Releases
+# <release@mozilla.com>", primary key 14F26682D0916CDD81E37B6D61B7B526D98F0353.
+# Edit neither by hand.
+source:
+  type: prebuilt
+  base_url: https://archive.mozilla.org/pub/firefox/releases/153.9.0esr
+  artifacts:
+    linux-x86_64:
+      url: https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/SHA256SUMS
+      sha256: "ae600791bb04def3f25485952741e3a63300a3456dda029fff7b8fe10a62240a"
+    linux-arm64:
+      url: https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/SHA256SUMS
+      sha256: "ae600791bb04def3f25485952741e3a63300a3456dda029fff7b8fe10a62240a"
+    macos-x86_64:
+      url: https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/SHA256SUMS
+      sha256: "ae600791bb04def3f25485952741e3a63300a3456dda029fff7b8fe10a62240a"
+    macos-arm64:
+      url: https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/SHA256SUMS
+      sha256: "ae600791bb04def3f25485952741e3a63300a3456dda029fff7b8fe10a62240a"
+    windows-x86_64:
+      url: https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/SHA256SUMS
+      sha256: "ae600791bb04def3f25485952741e3a63300a3456dda029fff7b8fe10a62240a"
+    windows-arm64:
+      url: https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/SHA256SUMS
+      sha256: "ae600791bb04def3f25485952741e3a63300a3456dda029fff7b8fe10a62240a"
+
+# Firefox's and geckodriver's update channels are independent, so they are two
+# packages; install both for WebDriver (`cvcpkg install firefox-esr
+# geckodriver`).
+provides: [firefox-browser]
+
+patches: []
+
+depends:
+  build:
+    # Only for test.sh, which runs a headless WebDriver session against the
+    # staged browser. Firefox itself does not need it.
+    - name: geckodriver
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: linux
+      script: build.sh
+    - platform: macos
+      script: build.sh
+    - platform: windows
+      script: build.ps1
+
+package:
+  files:
+    - libexec/firefox-esr/
+    - share/licenses/firefox-esr/
+    - { glob: bin/firefox, platforms: [linux, macos] }
+    - { glob: bin/firefox.cmd, platforms: [windows] }
+
+test:
+  script: test.sh
+
+toolchain:
+  note: >-
+    Mozilla's release build, nothing compiled: Linux from the .tar.xz, macOS
+    the signed Firefox.app from the .dmg, Windows the core\ folder of the
+    full installer's 7z payload, unpacked with Windows' own tar.exe (the
+    installer never runs; nothing is installed and no window opens).
+
+notes:
+  - title: "Locating the browser from a test"
+    description: >-
+      The real executable is <prefix>/libexec/firefox-esr/firefox on Linux,
+      <prefix>/libexec/firefox-esr/Firefox.app/Contents/MacOS/firefox on
+      macOS and <prefix>\libexec\firefox-esr\firefox.exe on Windows; give
+      that path to geckodriver (--binary, or moz:firefoxOptions.binary) or
+      Selenium. bin/firefox (Linux: a symlink, macOS: an exec launcher) also
+      works as a WebDriver binary; Windows' bin\firefox.cmd is for people
+      only, since a WebDriver client cannot manage a browser started through
+      cmd.exe. `firefox --headless` needs no display.
+  - title: "Updates stay off"
+    description: >-
+      Linux and Windows: libexec/firefox-esr/distribution/policies.json sets
+      the DisableAppUpdate enterprise policy, so Firefox never replaces the
+      pinned release in the prefix; cvcpkg does that with a new revision of
+      this recipe. macOS: the policy file would have to go inside the signed
+      app, which would break its seal, so the app's updater stays as Mozilla
+      ships it. WebDriver sessions do not update (the automation prefs
+      geckodriver and Firefox's remote agent apply turn it off); other runs
+      from a writable prefix may let Firefox update the app in place.
+  - title: "Linux: host libraries, and RUNPATHs"
+    platforms: [linux]
+    description: >-
+      Mozilla's build links the host's GTK 3, ALSA, X11 client and D-Bus
+      libraries, which cvcpkg does not package; headless mode still loads
+      them. Debian/Ubuntu: libgtk-3-0 libasound2 libx11-xcb1 libdbus-1-3
+      (libgtk-3-0t64 and libasound2t64 on Ubuntu 24.04). test.sh lists what
+      is missing and skips the launch (CVC_FIREFOX_REQUIRE_LAUNCH=1 makes it
+      fail). Mozilla's libraries carry no RUNPATH (firefox preloads them from
+      dependentlibs.list), so cvcpkg's linux relocation pass adds $ORIGIN to
+      the ones that load a sibling, and drops libonnxruntime.so's RUNPATH
+      "$", a mangled $ORIGIN in Mozilla's build. Those files then differ from
+      Mozilla's (and from libxul.so.sig); nothing else is changed.
+  - title: "Not covered: the BSDs, Haiku, 32-bit"
+    description: >-
+      Mozilla publishes Firefox for Windows, macOS and Linux only; its last
+      32-bit Linux build is ESR 140. On FreeBSD and OpenBSD use the system's
+      packages (firefox-esr and geckodriver); NetBSD has Firefox in pkgsrc.
+      A cvcpkg source build of Firefox is possible in
+      principle but needs rust, clang, nodejs, cbindgen, nasm and GTK 3 and
+      hours per platform; it would have to be unbranded (see
+      docs/firefox.md).
+  - title: "Verified platforms"
+    description: >-
+      windows-x86_64 is built and tested (test.sh, including the WebDriver
+      session). linux-x86_64, linux-arm64, macos and windows-arm64 stage
+      Mozilla's archives through the same scripts but have not been built
+      yet.
