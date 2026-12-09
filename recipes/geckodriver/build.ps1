@@ -76,5 +76,10 @@ Its source is testing/geckodriver in mozilla-central, changeset ${srcRev}:
 "@
 [System.IO.File]::WriteAllText((Join-Path $doc 'SOURCE'), $source.Replace("`r`n", "`n"))
 
-& (Join-Path $bin 'geckodriver.exe') --version | Select-Object -First 1
-if ($LASTEXITCODE -ne 0) { throw "staged geckodriver.exe failed to run" }
+# Collect all of the output before looking at it: piping a native command
+# into Select-Object -First stops it early under pwsh 7, which then reports a
+# non-zero $LASTEXITCODE although geckodriver itself succeeded.
+$versionOut = @(& (Join-Path $bin 'geckodriver.exe') --version)
+if ($LASTEXITCODE -ne 0) { throw "staged geckodriver.exe failed to run (exit code $LASTEXITCODE)" }
+$versionOut[0]
+if ($versionOut[0] -notlike "geckodriver $ver *") { throw "staged geckodriver.exe reports '$($versionOut[0])', expected $ver" }
