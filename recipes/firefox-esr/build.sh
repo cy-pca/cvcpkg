@@ -106,11 +106,13 @@ if [ "${KEY}" = "macos" ]; then
     INI="${DEST}/Firefox.app/Contents/Resources/application.ini"
 
     # A launcher, not a symlink: the app finds its bundle from its own path.
+    # That path must not hold a "..": started as bin/../libexec/..., Firefox
+    # cannot find its bundle and stops with "Couldn't load XPCOM".
     cat > "${CVC_INSTALL_DIR}/bin/firefox" <<'EOF'
 #!/bin/sh
 # cvcpkg firefox-esr: run the Firefox ESR in this prefix.
-here="$(cd "$(dirname "$0")" && pwd -P)"
-exec "${here}/../libexec/firefox-esr/Firefox.app/Contents/MacOS/firefox" "$@"
+prefix="$(cd "$(dirname "$0")/.." && pwd -P)"
+exec "${prefix}/libexec/firefox-esr/Firefox.app/Contents/MacOS/firefox" "$@"
 EOF
     chmod 0755 "${CVC_INSTALL_DIR}/bin/firefox"
 else

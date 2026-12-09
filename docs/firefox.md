@@ -55,8 +55,10 @@ The recipes repackage Mozilla's own release builds; nothing is compiled.
   GTK 3 development stack, and an hour or more per platform on a large
   machine. It would also have to be unbranded, because a build that is not
   Mozilla's may not use the Firefox name without Mozilla's permission.
-  The only reason to do it is a platform Mozilla does not build for (the
-  BSDs), where the OS's own packages are a better answer.
+  An unbranded build is still worth doing later for one reason: unlike these
+  recipes, it could be published (see "Licensing and redistribution"). For
+  a platform Mozilla does not build for (the BSDs), the OS's own packages
+  remain the better answer.
 
 Every download is checked before use:
 
@@ -84,9 +86,17 @@ How each platform is unpacked, without running an installer:
   instructions.
 - **macOS.** The `.dmg` is attached read-only, and `Firefox.app` is copied with
   `ditto` to `libexec/firefox-esr/Firefox.app`. `bin/firefox` is a launcher
-  script. The app is not put under `lib/`: cvcpkg's relocation pass rewrites the
-  install names of every `lib/**/*.dylib` and re-signs it ad hoc, which would
-  break Mozilla's signature.
+  script that resolves the prefix first. Started through a path with `..` in
+  it, Firefox cannot find its bundle and stops with "Couldn't load XPCOM".
+- **Every platform.** The recipe lists `libexec/firefox-esr/**` under
+  `package.keep_unmodified`, so cvcpkg's post-build relocation passes leave
+  Mozilla's tree byte for byte as shipped. On Linux this matters: Mozilla's
+  libraries apply their own packed relocations from dynamic tags that patchelf
+  does not know (`DT_RELR` and its size and entry-size tags, moved to
+  0x8000023-0x8000025). When the `$ORIGIN` pass grew libxul.so, Firefox exited
+  at once with no message. The libraries need no RUNPATH, because `firefox`
+  loads them by absolute path before libxul. On macOS, the option keeps the
+  install-name pass from rewriting and ad hoc re-signing Mozilla's signed app.
 - **Windows.** Mozilla ships Windows Firefox only as an installer. The full
   installer is a 7-Zip self-extracting archive, and Windows' own `tar.exe`
   (bsdtar, in `System32` since Windows 10 1803) reads its 7z payload
@@ -185,14 +195,16 @@ consuming test harness to define.
   the server refuses it. The recipe itself (URLs and checksums, no Mozilla
   files) can still be pushed and shown on the package page. `cvcpkg install
   firefox-esr` downloads Firefox from Mozilla on the user's machine, the way
-  a user downloads it from mozilla.org. The two changes made to it stay on
-  that machine: the update policy file, and the `$ORIGIN` RUNPATHs cvcpkg's
-  Linux relocation pass adds to Mozilla's libraries that load a sibling.
-  Mozilla's Linux libraries carry no RUNPATH; `libonnxruntime.so` has a
-  mangled `$` one, which the pass drops.
+  a user downloads it from mozilla.org. The one change made to it, the update
+  policy file on Linux and Windows, stays on that machine; every file Mozilla
+  shipped is left as it was (`package.keep_unmodified`).
 - **Publishing a Firefox bundle would need one of two things**: written
   permission from Mozilla (trademark-permissions@mozilla.com) for this
-  repackaging, or an unbranded source build. Neither is planned.
+  repackaging, or an unbranded source build. The unbranded build is the
+  planned route, as a later, separate recipe: Firefox's own source, built
+  with `--disable-official-branding` and shipped under another name, so it
+  can be published. It has not been started. Until it exists, `firefox-esr`
+  stays install-only.
 - **geckodriver can be published.** The binaries are unchanged, its name is
   not the Firefox mark, and MPL-2.0 allows redistribution as long as
   recipients are told where the source is. The package ships
