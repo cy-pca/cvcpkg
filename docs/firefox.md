@@ -216,8 +216,14 @@ consuming test harness to define.
   recipients are told where the source is. The package ships
   `share/doc/geckodriver/SOURCE`, pointing at the mozilla-central changeset
   the release notes name, and the MPL text in
-  `share/licenses/geckodriver/LICENSE`. Publishing it is a separate decision.
-  `cvcpkg install firefox-esr` resolves its build dependency from the
-  catalog, so until a geckodriver bundle is published, geckodriver has to be
-  built from its recipe as well (`--fallback-to-source`, or `cvcpkg build
-  firefox-esr --with-deps`, which is what was run here).
+  `share/licenses/geckodriver/LICENSE`. geckodriver 0.37.1 is published for
+  Linux x86_64 and arm64, macOS arm64 and x86_64, and Windows x86_64 (not
+  Windows arm64: no build runner).
+- **`cvcpkg install firefox-esr` installs geckodriver first.** A recipe that
+  is never published is built on the installing machine, and cvcpkg puts its
+  build and runtime dependencies in the prefix before that build. geckodriver
+  is a build dependency (the test drives Firefox through it), so it comes
+  from the catalog without `--fallback-to-source`. cvcpkg 2.5.15 and older
+  added only runtime dependencies, so `cvcpkg install firefox-esr` alone
+  failed its test with "geckodriver (a build dependency) not found". With
+  those clients, install both: `cvcpkg install geckodriver firefox-esr`.

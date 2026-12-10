@@ -22,7 +22,7 @@ from cvcpkg.manifest import CatalogEntry
 from cvcpkg.retry import backoff_delay, with_retry
 
 if TYPE_CHECKING:
-    from cvcpkg.builder import LicenseAcceptance
+    from cvcpkg.builder import LicenseAcceptance, Recipe
 
 
 def _safe_extractall(tf: tarfile.TarFile, path: Path) -> None:
@@ -651,19 +651,23 @@ def _find_recipe_dir(name: str, recipes_dirs: list[Path] | None) -> Path | None:
 def not_redistributable_deps(
     name: str, recipes_dirs: list[Path] | None, platform: str
 ) -> list[str] | None:
-    """The runtime deps of *name* if its recipe is ``redistributable: false``.
+    """What *name* needs installed first if its recipe is ``redistributable: false``.
 
     ``None`` otherwise (no such recipe, or an ordinary one).  Such a component
     is never in the catalog, so building it from its recipe is the only way to
     install it -- ``cvcpkg install`` does that whether it was requested or is
     a dependency of a catalog bundle, and whether or not
     ``--fallback-to-source`` was passed.  The deps are what that local build
-    needs in the prefix first (the python interpreter, for a wheel); this is
-    the resolver's ``local_only`` hook.
+    needs in the prefix first: the recipe's ``depends.build`` followed by its
+    runtime deps, filtered to *platform* (:func:`_build_then_runtime_deps`).
+    This is the resolver's ``local_only`` hook.  With only the runtime deps,
+    a build dep that is not also a runtime dep was never installed:
+    ``cvcpkg install firefox-esr`` (``runtime: []``) built Firefox without
+    geckodriver, and the recipe's WebDriver test failed.
     """
     import yaml
 
-    from cvcpkg.builder import Recipe, RecipeError, runtime_dependencies
+    from cvcpkg.builder import Recipe, RecipeError
 
     recipe_dir = _find_recipe_dir(name, recipes_dirs)
     if recipe_dir is None:
@@ -674,7 +678,7 @@ def not_redistributable_deps(
         return None
     if recipe.redistributable:
         return None
-    return [d["name"] for d in runtime_dependencies(recipe, platform)]
+    return _build_then_runtime_deps(recipe, name, platform)
 
 
 def source_build_deps(
@@ -696,7 +700,7 @@ def source_build_deps(
     """
     import yaml
 
-    from cvcpkg.builder import Recipe, RecipeError, runtime_dependencies
+    from cvcpkg.builder import Recipe, RecipeError
 
     recipe_dir = _find_recipe_dir(name, recipes_dirs)
     if recipe_dir is None:
@@ -709,6 +713,17 @@ def source_build_deps(
     # resolver report the name unsatisfiable instead of starting a doomed build.
     if not any(m.platform in (platform, "any") for m in recipe.build_matrix):
         return None
+    return _build_then_runtime_deps(recipe, name, platform)
+
+
+def _build_then_runtime_deps(recipe: Recipe, name: str, platform: str) -> list[str]:
+    """*recipe*'s ``depends.build`` then its runtime deps, for *platform*.
+
+    Names only, each once, without *name* itself; a dep whose ``platforms:``
+    list leaves out *platform* is dropped.  What a local build of *name*
+    needs in the prefix before it runs (single-prefix model).
+    """
+    from cvcpkg.builder import runtime_dependencies
 
     names: list[str] = []
     for d in (recipe.raw.get("depends") or {}).get("build") or []:

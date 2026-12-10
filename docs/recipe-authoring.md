@@ -262,8 +262,10 @@ its own recipes with `cvcpkg validate ./cvcpkg/recipes/<name>` or
   libraries inside an application, never nvcc or the SDK as a stand-alone
   product. Such a recipe is built only on the machine that installs it:
   `cvcpkg install <name>` builds it from the recipe (no `--fallback-to-source`
-  needed), its build script downloads the payload from the vendor and checks
-  pinned sha256s, and nothing is ever published. Every path that would make a
+  needed), after putting its `depends.build` and runtime deps in the prefix
+  (firefox-esr's geckodriver, used only by its test), its build script
+  downloads the payload from the vendor and checks pinned sha256s, and
+  nothing is ever published. Every path that would make a
   bundle or a fleet job refuses it: `cvcpkg pack` (before building), `pack
   --from-prefix`, `pack-all` (builds it, does not pack it), build-all's
   `--server-cache-push`, `builds submit-dag` (skips it, and never auto-adds it
