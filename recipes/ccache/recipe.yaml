@@ -1,0 +1,119 @@
+schema_version: 1
+recipe:
+  name: ccache
+  upstream_version: "4.14.4"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://ccache.dev/
+  license: "GPL-3.0-or-later"
+  tags: [tools, build-system, compiler-cache]
+  description: >-
+    ccache 4.14.4, a compiler cache for GCC, Clang and MSVC (cl.exe): it
+    keeps the object file of each compilation under a hash of its inputs, so
+    a rebuild of an unchanged translation unit is a copy out of the cache.
+    For a CMake build, set CMAKE_C_COMPILER_LAUNCHER and
+    CMAKE_CXX_COMPILER_LAUNCHER to ccache. Repackaged from upstream's signed
+    release binaries; one self-contained executable with no runtime
+    dependency.
+
+# The payload is upstream's prebuilt binary; nothing is compiled here. The
+# linux binaries are upstream's musl-static builds, so no builder's glibc
+# floor applies to them.
+prebuilt_payload: true
+
+# `prebuilt` sources are fetched by the build scripts, not by cvcpkg core, so
+# this map DOCUMENTS what build.sh / build.ps1 download. The enforced sha256
+# values are in build.sh and build.ps1: keep the three in sync when bumping.
+#
+# The sha256 values were computed from the downloads and match the digests
+# GitHub lists for the v4.14.4 release assets (checked 2026-12-10). Upstream
+# also signs every asset with minisign (<asset>.minisig, key on
+# https://ccache.dev/download.html).
+#   linux: the musl-static builds (static executables, any glibc or none).
+#   macos: one universal (x86_64 + arm64) binary for both architectures.
+source:
+  type: prebuilt
+  base_url: https://github.com/ccache/ccache/releases/download/v4.14.4
+  artifacts:
+    linux-x86_64:
+      file: ccache-4.14.4-linux-x86_64-musl-static.tar.gz
+      sha256: "0bc8e7d2f7f23a9c31d824955d51e6b61eb4ffbe32ae2615696769d87c3a07a2"
+    linux-arm64:
+      file: ccache-4.14.4-linux-aarch64-musl-static.tar.gz
+      sha256: "9d0232495e07dc10ba498b33a3650db339b8970ed022f254af6d8270250be490"
+    macos-x86_64:
+      file: ccache-4.14.4-darwin.tar.gz
+      sha256: "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
+    macos-arm64:
+      file: ccache-4.14.4-darwin.tar.gz
+      sha256: "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
+    windows-x86_64:
+      file: ccache-4.14.4-windows-x86_64.zip
+      sha256: "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e"
+    windows-arm64:
+      file: ccache-4.14.4-windows-aarch64.zip
+      sha256: "e69a95ddc9772eb14dda60fd1e0cbb7b4b16f8a92f130654139f7f3edebc2b15"
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: linux
+      script: build.sh
+    - platform: macos
+      script: build.sh
+    - platform: windows
+      script: build.ps1
+
+package:
+  files:
+    - { glob: bin/ccache, platforms: [linux, macos] }
+    - { glob: bin/ccache.exe, platforms: [windows] }
+    - { glob: share/man/man1/ccache.1, platforms: [linux, macos] }
+    - share/licenses/ccache/
+    - share/doc/ccache/
+
+test:
+  script: test.sh
+
+toolchain:
+  note: >-
+    Upstream's release binary, unchanged: bin/ccache is the file from the
+    release archive. Nothing is compiled. A source build would need a C++20
+    compiler, CMake, zstd and xxhash (cvcpkg has no xxhash recipe yet).
+
+notes:
+  - title: "Using it from CMake"
+    description: >-
+      Export CMAKE_C_COMPILER_LAUNCHER=ccache and
+      CMAKE_CXX_COMPILER_LAUNCHER=ccache before the first configure (CMake
+      3.17+ reads them from the environment), or pass them as -D cache
+      variables. Builds that run in a different directory each time (a
+      fresh temporary build tree) need CCACHE_BASEDIR set to a directory
+      above it, and Debug builds (-g records the working directory) also
+      need CCACHE_NOHASHDIR=1, or nothing hits.
+  - title: "MSVC"
+    platforms: [windows]
+    description: >-
+      ccache caches cl.exe compilations (officially supported since 4.13),
+      including under CMake's Ninja generator. `ccache -s` counts the
+      compilations it could not cache as uncacheable; they still run.
+  - title: "Source code (GPL-3.0-or-later)"
+    description: >-
+      The source of this release is
+      https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4.tar.gz
+      (tag v4.14.4). share/doc/ccache/SOURCE points there, and
+      share/licenses/ccache/ holds upstream's license files, as the GPL asks
+      of anyone who distributes the executable.
+  - title: "Not covered: the BSDs"
+    description: >-
+      Upstream publishes no BSD binaries. The BSDs package ccache themselves
+      (`pkg install ccache`, `pkg_add ccache`, pkgsrc devel/ccache).
