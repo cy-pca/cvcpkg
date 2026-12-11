@@ -5238,17 +5238,30 @@ def _dep_names_for_role(recipe: Recipe, role: str, platform: str = "") -> set[st
     entries (``platforms: [...]``) that exclude *platform* are skipped, matching
     :func:`_dep_names`.
     """
+    return set(_dep_specs_for_role(recipe, role, platform))
+
+
+def _dep_specs_for_role(recipe: Recipe, role: str, platform: str = "") -> dict[str, list[str]]:
+    """Dependency names of *recipe* for a single role, with their version constraints.
+
+    Maps each name :func:`_dep_names_for_role` returns to the ``version:``
+    strings its entries carry (``"==4.0.14+cvc.2"``, ``"^3.0"``), in recipe
+    order and without repeats; an unpinned dependency maps to ``[]``.
+    """
     entries = recipe.raw.get("depends", {}).get(role, []) or []
-    names: set[str] = set()
+    specs: dict[str, list[str]] = {}
     for d in entries:
         if isinstance(d, str):
-            names.add(d)
+            specs.setdefault(d, [])
         elif isinstance(d, dict):
             plats = d.get("platforms")
             if plats and platform and platform not in plats and "any" not in plats:
                 continue
-            names.add(_dep_qualified_name(d))
-    return names
+            have = specs.setdefault(_dep_qualified_name(d), [])
+            spec = str(d.get("version") or "").strip()
+            if spec and spec not in have:
+                have.append(spec)
+    return specs
 
 
 def resolve_dep_closures(
