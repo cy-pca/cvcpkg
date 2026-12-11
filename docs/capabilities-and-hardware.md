@@ -34,6 +34,23 @@ requires_capabilities: ["cuda"]
   So on a CUDA host, `torch-cp311-cuda` beats the plain build; elsewhere the
   CPU build wins by default.
 
+`cvcpkg install` adds one rule ahead of the rank: a variant already in the
+target prefix (by its lockfile) comes first. A prefix that holds the CPU
+`libcvc` keeps it when a later install depends on `libcvc`, even on a CUDA
+host, and the install says so:
+
+```
+cvcpkg: libcvc: using libcvc, already in the prefix, over libcvc-cuda (uninstall libcvc first to switch)
+```
+
+Versions keep their order within that variant, so it still upgrades in place.
+Only when no version of it fits the request is the next variant picked, and
+then the conflict check refuses it, because two providers of a slot cannot
+share a prefix (see [mutual-exclusion.md](mutual-exclusion.md)). To switch
+variants, uninstall the one in the prefix first, or use a fresh prefix. Before
+this rule, a CUDA host put `libcvc-cuda` over the CPU `libcvc` and the
+lockfile listed both.
+
 If a name is requested and *every* candidate was filtered out, the resolver
 fails with the missing capabilities spelled out:
 

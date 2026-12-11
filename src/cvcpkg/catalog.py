@@ -425,6 +425,10 @@ def exclusive_with(
     an installed manifest records them.  A conflict declared by either side
     counts for both, so a one-sided declaration still fires whichever package
     is installed first; two packages filling the same slot exclude each other.
+    A package fills the slot of its own name as well, as the resolver has it:
+    a need for ``torch-cp311`` is met by ``torch-cp311`` or by
+    ``torch-cp311-cuda`` (``provides: [torch-cp311]``), so those two exclude
+    each other though ``torch-cp311`` does not list its own name.
     Returns ``{name: {names it excludes}}`` over the names in *relations* only.
     """
     names = set(relations)
@@ -435,7 +439,7 @@ def exclusive_with(
             if other in names and other != name:
                 out.setdefault(name, set()).add(other)
                 out.setdefault(other, set()).add(name)
-        for slot in provides or ():
+        for slot in {name, *(provides or ())}:
             by_slot.setdefault(slot, set()).add(name)
     for providers in by_slot.values():
         for a in providers:
