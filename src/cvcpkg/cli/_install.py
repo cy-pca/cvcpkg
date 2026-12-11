@@ -573,7 +573,13 @@ def install(
             if resolvable:
                 try:
                     result = resolve(
-                        resolvable, candidates, local_only=local_lookup, follow_deps=with_deps
+                        resolvable,
+                        candidates,
+                        local_only=local_lookup,
+                        follow_deps=with_deps,
+                        # A dependency on a name the prefix already fills keeps
+                        # that bundle rather than adding another provider of it.
+                        prefer=set(_installed_bundles(prefix_path)),
                     )
                 except ResolveError as exc:
                     if not root_hint:
@@ -581,6 +587,12 @@ def install(
                     raise ResolveError(f"{exc}{root_hint}") from exc
                 picked = result.picked
                 local_built = result.local
+                for name, ahead in sorted(result.kept.items()):
+                    click.echo(
+                        f"cvcpkg: {name}: using {picked[name].name}, already in the prefix, "
+                        f"over {', '.join(ahead)} (uninstall {picked[name].name} first "
+                        f"to switch)"
+                    )
             if tool_picked:
                 skipped_build_tools = _merge_build_tools(
                     picked, tool_picked, tool_variants, config=reqs.config, link=reqs.link
@@ -656,11 +668,14 @@ def install(
         # So instead of guessing, make the next occurrence diagnose itself: if
         # a strictly newer revision of the SAME variant is sitting in the very
         # catalog we resolved from, say so, loudly, at the moment it happens.
-        # Under correct ordering this is silent unless the user pinned a
-        # version — which they can see in their own command line — so it costs
-        # nothing in the normal case and turns a vague bug report into a
-        # one-line reproduction.
+        # Under correct ordering this is silent unless a version was pinned —
+        # by the user, which they can see in their own command line, or by a
+        # picked bundle's required_deps (arisrvx 4.0.14's `libcvc ==4.0.14`
+        # holds libcvc below 4.0.15) — so it costs nothing in the normal case
+        # and turns a vague bug report into a one-line reproduction.
         _constrained = {c.name for c in reqs.components if c.version}
+        for _e in picked.values():
+            _constrained.update(d.name for d in _e.required_deps if d.version)
         for name in sorted(picked):
             entry = picked[name]
             display = entry.qualified_name if hasattr(entry, "qualified_name") else name
@@ -688,7 +703,7 @@ def install(
             left_out = sorted({d.name for d in picked[name].required_deps} - provided)
             if left_out:
                 click.echo(
-                    f"cvcpkg: --no-deps: not installing {name}'s runtime deps: "
+                    f"cvcpkg: --no-deps: not installing {picked[name].name}'s runtime deps: "
                     + ", ".join(left_out)
                 )
     if source_only:
@@ -785,7 +800,10 @@ def install(
                 fallback = f"{murl.rstrip('/')}/v1/mirror/download/{fname}"
                 if fallback not in entry.mirror_urls:
                     entry.mirror_urls.append(fallback)
-        click.echo(f"cvcpkg: installing {name} {entry.version} ...")
+        # *name* is the needed name, which a provider fills under its own
+        # (libcvc-cuda for libcvc); what lands in the prefix is entry.name.
+        via = f" (for {name})" if entry.name != name else ""
+        click.echo(f"cvcpkg: installing {entry.name} {entry.version}{via} ...")
         try:
             install_entry(
                 entry,
@@ -798,9 +816,9 @@ def install(
         except (InstallError, IntegrityError) as exc:
             if not fallback_to_source:
                 raise
-            click.echo(f"cvcpkg: download failed for {name} ({exc}), building from source...")
+            click.echo(f"cvcpkg: download failed for {entry.name} ({exc}), building from source...")
             build_from_source_fallback(
-                name,
+                entry.name,
                 prefix_path,
                 platform=plat,
                 config=reqs.config,
@@ -1026,6 +1044,21 @@ def _activation_hint(plat: str, prefix: Path) -> str:
     return f"source {prefix}/bin/activate"
 
 
+def _installed_bundles(prefix_path: Path | None) -> dict[str, str]:
+    """``{bundle name: version}`` from the prefix's lockfile; empty without one."""
+    from cvcpkg.lockfile import Lockfile
+
+    if prefix_path is None:
+        return {}
+    lock_path = prefix_path / "share" / "libcvc-deps" / "lockfile.yaml"
+    if not lock_path.is_file():
+        return {}
+    try:
+        return {b.name: b.version for b in Lockfile.read(lock_path).bundles}
+    except Exception:
+        return {}
+
+
 def _installed_exclusivity(
     prefix_path: Path | None,
     name: str,
@@ -1093,26 +1126,31 @@ def _check_conflicts(
     * local recipes in *recipe_dirs* (the bundled recipes, a checkout, or
       ``--recipes-dir``), which also cover packages built from source.
 
+    *picked* is keyed by the name the resolver needed, which a provider fills
+    under its own name (``libcvc`` -> the ``libcvc-cuda`` bundle).  A name in
+    *installing* that is a key of *picked* stands for that bundle's name, and
+    every comparison is by bundle name: what the lockfile records.  Keyed by
+    the needed name, the installed CPU ``libcvc`` was never compared with the
+    ``libcvc-cuda`` picked for ``libcvc``, and installed over it.
+
     Skips the check when neither source is available.
     """
     if not installing or (not recipe_dirs and picked is None):
         return
 
     from cvcpkg.catalog import exclusive_with
-    from cvcpkg.lockfile import Lockfile
 
+    # Bundle name -> the needed names it was picked to provide, if not its own.
+    provides_for: dict[str, list[str]] = {}
+    if picked:
+        for key, entry in sorted(picked.items()):
+            if key != entry.name:
+                provides_for.setdefault(entry.name, []).append(key)
+        installing = list(dict.fromkeys(picked[n].name if n in picked else n for n in installing))
     installing_set = set(installing)
 
     # What is already installed in the prefix (lockfile).
-    installed: dict[str, str] = {}
-    if prefix_path is not None:
-        lock_path = prefix_path / "share" / "libcvc-deps" / "lockfile.yaml"
-        if lock_path.is_file():
-            try:
-                existing_lock = Lockfile.read(lock_path)
-                installed = {b.name: b.version for b in existing_lock.bundles}
-            except Exception:
-                pass
+    installed = _installed_bundles(prefix_path)
 
     conflict_map: dict[str, set[str]] = {}
     if recipe_dirs:
@@ -1123,8 +1161,8 @@ def _check_conflicts(
 
     if picked is not None:
         relations: dict[str, tuple[list[str], list[str]]] = {
-            name: (list(entry.conflicts or []), list(entry.provides or []))
-            for name, entry in picked.items()
+            entry.name: (list(entry.conflicts or []), list(entry.provides or []))
+            for entry in picked.values()
         }
         for name, version in installed.items():
             if name not in relations:
@@ -1147,9 +1185,11 @@ def _check_conflicts(
                 )
             if conflict in installed:
                 prefix_str = str(prefix_path) if prefix_path else "<prefix>"
+                via = ", ".join(repr(n) for n in provides_for.get(pkg, []))
                 raise click.ClickException(
                     f"{pkg!r} conflicts with installed package {conflict!r}.\n"
-                    f"To install {pkg!r}, first uninstall the conflicting package:\n"
+                    + (f"{pkg!r} was picked to provide {via}.\n" if via else "")
+                    + f"To install {pkg!r}, first uninstall the conflicting package:\n"
                     f"  cvcpkg uninstall {conflict} --prefix {prefix_str}\n"
                     f"Then retry:\n"
                     f"  cvcpkg install {pkg} --prefix {prefix_str}\n"

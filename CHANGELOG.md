@@ -30,6 +30,20 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
 ## Unreleased
 
+- **`cvcpkg install` keeps the slot variant already in the prefix.** On a CUDA
+  host, `install arisrvx==4.0.14+cvc.1` into a prefix holding the CPU `libcvc`
+  installed `libcvc-cuda` over it with exit 0, and the lockfile listed both.
+  - A dependency on a name the prefix already fills now ranks that bundle first,
+    ahead of the capability rank. Versions keep their order, so it still
+    upgrades in place.
+  - When no version of it fits, the conflict check refuses the other variant.
+    The check now compares bundles by their own names, not the name a provider
+    was picked for, and a package fills the slot of its own name. It also no
+    longer refuses reinstalling `libcvc-cuda` into a prefix that holds it.
+  - The progress line names the bundle (`installing libcvc-cuda ... (for
+    libcvc)`).
+  - The stale-catalog WARNING no longer fires for a version that a picked
+    bundle's `required_deps` holds back.
 - **`/v1/search` sorts the whole result: `sort=<key>`, `-<key>` descending.**
   cypkg's search table sorts by a column header and pages 10 rows at a time,
   so the sort has to reorder every match, not the page on screen. Empty or
