@@ -187,6 +187,19 @@ _accept_license_opt = click.option(
         "of it, install the nearest variant published for this platform/arch."
     ),
 )
+@click.option(
+    "--constraint",
+    "constraints",
+    type=(str, str),
+    multiple=True,
+    hidden=True,
+    metavar="NAME SPEC",
+    help=(
+        "A version constraint on a requested component, in the resolver's syntax "
+        "(==1.2.3+cvc.1, >=1.2,<2, ^3.0); a component spec can only say ==. "
+        "install-deps passes its recipe's depends version: pins this way."
+    ),
+)
 def install(
     components: tuple[str, ...],
     from_file: str | None,
@@ -214,6 +227,7 @@ def install(
     accept_licenses: tuple[str, ...] = (),
     build_tools: tuple[str, ...] = (),
     with_deps: bool = True,
+    constraints: tuple[tuple[str, str], ...] = (),
 ) -> None:
     """Install component bundles into a prefix.
 
@@ -337,6 +351,15 @@ def install(
             libcvc_deps=release or "",
             components=comp_list,
         )
+
+    # --constraint narrows a requested component's versions; a pin already in
+    # its spec still holds, since the resolver ANDs comma-joined constraints.
+    for cname, cspec in constraints:
+        matched = [c for c in reqs.components if cname in (c.name, c.display_name)]
+        if not matched:
+            raise click.UsageError(f"--constraint {cname}: not a requested component")
+        for c in matched:
+            c.version = f"{c.version},{cspec}" if c.version else cspec
 
     # ── CLI flag overrides ──
     #
@@ -1420,6 +1443,10 @@ def install_deps(
     RECIPE is a path to a recipe.yaml, a directory containing one, or a recipe
     name resolved against the default / --recipes-dir recipes.
 
+    A dep's version: constraint in the recipe (==4.0.14+cvc.2, ^3.0, >=1.2)
+    holds, as it would on the command line of 'cvcpkg install'; if no published
+    bundle meets it, the install fails rather than taking another version.
+
     Host-tool deps (cmake/ninja/swig/…) are excluded by default — provide those
     from the system/CI; pass --include-host-tools to install them too.  All other
     flags mirror 'cvcpkg install' and are forwarded to it.
@@ -1441,7 +1468,7 @@ def install_deps(
     Cross-compile: install VTK's wasm libraries; cmake/ninja come from the host:
       cvcpkg install-deps recipes/vtk --platform wasm --arch wasm32 --prefix ./deps
     """
-    from cvcpkg.builder import Recipe, _dep_names_for_role, recipe_serves_platform
+    from cvcpkg.builder import Recipe, _dep_specs_for_role, recipe_serves_platform
     from cvcpkg.platform import detect_platform
 
     # ── Resolve RECIPE: a recipe.yaml path, a dir containing one, or a name ──
@@ -1466,9 +1493,21 @@ def install_deps(
     plat = platform if platform != "auto" else detect_platform()
     host_plat = host_platform or detect_platform()
 
-    build_names = _dep_names_for_role(r, "build", plat)
-    runtime_names = _dep_names_for_role(r, "runtime", plat)
-    host_tool_names = _dep_names_for_role(r, "host_tools", plat)
+    role_specs = {
+        role: _dep_specs_for_role(r, role, plat) for role in ("build", "runtime", "host_tools")
+    }
+    build_names = set(role_specs["build"])
+    runtime_names = set(role_specs["runtime"])
+    host_tool_names = set(role_specs["host_tools"])
+
+    # The recipe's version: pins, per dep across its roles.  They go to install
+    # as --constraint: forwarding bare names resolved the newest bundle whatever
+    # the recipe said (txwtf-cp312's ==4.0.14 libcvc/pycvc pins got 4.0.15).
+    pins: dict[str, list[str]] = {}
+    for specs in role_specs.values():
+        for name, name_specs in specs.items():
+            have = pins.setdefault(name, [])
+            have.extend(s for s in name_specs if s not in have)
 
     # When cross-compiling, a depends.build entry whose recipe has no build for
     # the target platform is a host build tool (cmake/ninja/… — placed under
@@ -1538,10 +1577,16 @@ def install_deps(
     # deps as the component set.
     ctx = click.get_current_context()
     for comps, pass_plat, pass_arch in passes:
+        pass_pins = tuple((n, ",".join(pins[n])) for n in comps if pins.get(n))
         click.echo(
             f"cvcpkg: install-deps {r.name} -> {len(comps)} dep(s) for {pass_plat}: "
             f"{' '.join(comps)}"
         )
+        if pass_pins:
+            click.echo(
+                f"cvcpkg: install-deps {r.name} pins: "
+                + ", ".join(f"{n} {spec}" for n, spec in pass_pins)
+            )
         ctx.invoke(
             install,
             components=tuple(comps),
@@ -1570,6 +1615,7 @@ def install_deps(
             trust_mirror=trust_mirror,
             accept_licenses=accept_licenses,
             build_tools=tuple(sorted(run_only_tools.intersection(comps))),
+            constraints=pass_pins,
         )
 
 
