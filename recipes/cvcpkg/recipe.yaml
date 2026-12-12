@@ -4,12 +4,14 @@ recipe:
   # The latest cvcpkg-v* release.  This recipe cannot pin the commit it lives
   # in, so it pins the release TAG's source tarball and is bumped after each
   # release, like any upstream (docs/operator-runbook.md, "Cutting a release").
-  upstream_version: "2.5.15"
-  # 2.5.15: the release that carries #615 (`cvcpkg install` enforces
-  # conflicts/provides from the catalog, not only from the recipes it bundles)
-  # to the fleet; the single-file builders self-update from this package. Its
-  # Windows build still needs pyinstaller-cp312 cvc.5, whose bootloader is
-  # compiled from source (#609, 2.5.14).
+  upstream_version: "2.5.16"
+  # 2.5.16: the release that carries #666 (`install-deps` honours a recipe's
+  # version: pins) and #667 (`install` keeps the CPU or CUDA variant already in
+  # the prefix), plus #660 (cross jobs install host_tools for the build machine)
+  # and the builder fixes #647/#651, to the fleet; the single-file builders
+  # self-update from this package. Its Windows build still needs
+  # pyinstaller-cp312 cvc.5, whose bootloader is compiled from source (#609,
+  # 2.5.14).
   cvc_revision: 1
 
   maintainer: "cvcpkg group"
@@ -31,8 +33,8 @@ recipe:
 # GitHub assets are (.github/workflows/cvcpkg-standalone.yml).
 source:
   type: tarball
-  url: https://github.com/cy-pca/cvcpkg/archive/refs/tags/cvcpkg-v2.5.15.tar.gz
-  sha256: "7d3f0976845cbd12527a1fa50fe955d8b9141386714195ed5f7fa2dbc5c25c8d"
+  url: https://github.com/cy-pca/cvcpkg/archive/refs/tags/cvcpkg-v2.5.16.tar.gz
+  sha256: "86582f85068a8cebe2775e661158bdbb7cb8f34aba7040c31c9df830351ba2ca"
   strip_components: 1
 
 # Every edge is BUILD-only: PyInstaller copies the interpreter, the stdlib and
