@@ -28,7 +28,24 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
 ---
 
-## Unreleased
+## v2.5.16
+
+**A release for two `cvcpkg install` fixes found with txwtf's test environment.
+`install-deps` honours a recipe's `version:` pins (#666), and `install` keeps
+the CPU or CUDA variant a prefix already holds (#667). Before them, on a CUDA
+host, installing a recipe's pinned dependencies put `libcvc-cuda` 4.0.15 over
+the pinned CPU `libcvc` 4.0.14. It also brings the builder, server and recipe
+changes merged since 2.5.15.** The server changes have run on cvcpkg.org since
+their deploys (migrations 039 and 040 included); this release brings them to
+the published client, its builders and the wheel.
+
+- **`cvcpkg install-deps` passes a recipe's `version:` pins to the resolver**
+  (#666). It used to pass only the dependency names, so every dependency
+  resolved to its newest bundle, whatever the recipe pinned; the builder has
+  honoured the same pins since #438. Found with `txwtf-cp312`, which pins
+  `libcvc ==4.0.14+cvc.2` and `pycvc-cp312 ==4.0.14+cvc.1`: on a CUDA host,
+  install-deps resolved `libcvc-cuda` and `pycvc-cp312` 4.0.15+cvc.1. `install`
+  takes the pins through a hidden, repeatable `--constraint NAME SPEC`.
 
 - **`cvcpkg install` keeps the slot variant already in the prefix.** On a CUDA
   host, `install arisrvx==4.0.14+cvc.1` into a prefix holding the CPU `libcvc`
@@ -169,6 +186,48 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
     The correction removes only names that are build-only for the package
     and adds nothing.
+
+- **`cvcpkg install` puts a never-published recipe's build deps in the
+  prefix** (#664). For a `redistributable: false` recipe such as `firefox-esr`,
+  the install resolved only its runtime deps, so a build-only dependency
+  (`geckodriver`, which its test drives) was missing ("a build dependency not
+  found"). It now resolves `depends.build`, then the runtime deps, for the
+  platform, as `--fallback-to-source` already did.
+
+- **Builders.**
+  - A cross job installs `depends.host_tools` for the build machine, not for
+    the job's target (#660). `vtk-python-cp312`'s wasm jobs got the wasm
+    `python312` and no native `cmake` or `ninja`.
+  - `package.keep_unmodified` (#663): globs for vendor files that the
+    post-build relocation passes leave exactly as staged (used by
+    `firefox-esr`).
+  - Every wasm package builds with `-fwasm-exceptions`, and packing refuses a
+    wasm object that still uses Emscripten's JS exceptions (#624). The gate
+    picks files by their wasm magic, so it reads the `*.so` extensions emcc
+    `-shared` writes too (#633).
+  - A zip source whose URL doesn't end in `.zip` (a NuGet `.nupkg`) is opened
+    as a zip (#630).
+
+- **Server** (live on cvcpkg.org since their deploys).
+  - Any origin may GET the public reads (`/v1/catalog`, packages, search,
+    downloads); downloads carry their sha256 as an ETag (#628).
+  - `/v1/search` ranks the best match first, and "Load more" pages whole
+    packages (#634). Its text filter uses a `pg_trgm` index (migration 039),
+    and the facets come in one query: a search went from 3-5 s to 15-200 ms of
+    database time (#635).
+  - An org's recipe GET falls back to the public recipe, so a builder working
+    in an org resolves a public dependency's own dependencies (#654).
+
+- **Recipes** merged since 2.5.15: leveldb (with Snappy), websocketpp, snappy,
+  wtl, minizip, airdcpp-webui, nodejs26, rhash, ccache, geckodriver,
+  firefox-esr (never published), pydicom and pydicom-src, the xterm.js image
+  and Unicode 11 addons, and txwtf's test dependencies (pytest-xdist,
+  pytest-cov, coverage and the rest). Also rebuilds: vtk cvc.5-cvc.8 and
+  vtk-python (opt-in GPU volume mapper settings, 4 h timeouts, macOS builds
+  for cp312/cp313), libsodium, wamr and binaryen 129 on the BSDs and Haiku,
+  openssl cvc.13 and curl cvc.11 (NetBSD's CA store), postgresql-server cvc.4
+  and libpq cvc.11 (no host ICU), xkbcommon and wayland-protocols without build
+  tools as runtime deps, and binaryen with RTTI.
 
 ## v2.5.15
 
