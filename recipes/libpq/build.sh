@@ -76,7 +76,17 @@ cd "${CVC_SOURCE_DIR}"
 #   libxml, libxslt: only the server's xml type and contrib/xml2 use them.
 #   libcurl: libpq-oauth (the OAuth device flow), which libpq never had.
 #   LDAP: cvcpkg packages no OpenLDAP; macOS keeps its own (part of the OS).
-_optional=(-Dlibxml=disabled -Dlibxslt=disabled -Dlibcurl=disabled)
+#   ICU: the server's ICU collation provider.  cvc.10's linux bundles (x86_64
+#     and arm64) carry the whole install, and their postgres and initdb needed
+#     the builder's libicuuc.so.70 and libicui18n.so.70 (Ubuntu 22.04's).
+#     cvcpkg packages no ICU; off everywhere, as in postgresql-server.
+#   libnuma, liburing, SELinux, systemd, and PAM on linux: server-side, and
+#     cvcpkg packages none of them.  No builder has their headers yet; on one
+#     with libnuma-dev, postgres needed libnuma.so.1.  The BSDs keep their
+#     base PAM.
+_optional=(-Dlibxml=disabled -Dlibxslt=disabled -Dlibcurl=disabled -Dicu=disabled
+           -Dlibnuma=disabled -Dliburing=disabled -Dselinux=disabled -Dsystemd=disabled)
+[ "${CVC_PLATFORM}" != linux ] || _optional+=(-Dpam=disabled)
 case "${CVC_PLATFORM}" in
     macos)   _optional+=(-DPERL=/usr/bin/perl) ;;
     openbsd) _optional+=(-DPERL=/usr/bin/perl -Dpltcl=disabled -Dldap=disabled) ;;

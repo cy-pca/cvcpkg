@@ -247,14 +247,25 @@ its own recipes with `cvcpkg validate ./cvcpkg/recipes/<name>` or
   one the consumer supplies, list the value the gate reports
   (`@rpath/libvulkan.1.dylib`, `libX11.so.6`) or a prefix of it. Neither ever
   excuses a build-machine path.
+- **`package.keep_unmodified`** — globs, relative to the install tree, for
+  vendor binaries that the post-build relocation passes must not edit: no
+  RPATH/RUNPATH, NEEDED or install-name rewrite, no ad hoc re-signing. A glob
+  naming a directory keeps its whole tree, and one that matches nothing fails
+  the build. Mozilla's Linux Firefox libraries are the example
+  (`recipes/firefox-esr`): they apply their own packed relocations from
+  dynamic tags patchelf does not know, and once the `$ORIGIN` pass had grown
+  libxul.so, Firefox exited without a word. Only use it for a tree that already
+  finds its own libraries; the pack-time gate still checks it.
 - **`redistributable: false`** — for a vendor payload whose license forbids
   publishing the built tree. The NVIDIA CUDA toolkit is the example
   (`recipes/cuda-toolkit`): its EULA lets a developer ship a few runtime
   libraries inside an application, never nvcc or the SDK as a stand-alone
   product. Such a recipe is built only on the machine that installs it:
   `cvcpkg install <name>` builds it from the recipe (no `--fallback-to-source`
-  needed), its build script downloads the payload from the vendor and checks
-  pinned sha256s, and nothing is ever published. Every path that would make a
+  needed), after putting its `depends.build` and runtime deps in the prefix
+  (firefox-esr's geckodriver, used only by its test), its build script
+  downloads the payload from the vendor and checks pinned sha256s, and
+  nothing is ever published. Every path that would make a
   bundle or a fleet job refuses it: `cvcpkg pack` (before building), `pack
   --from-prefix`, `pack-all` (builds it, does not pack it), build-all's
   `--server-cache-push`, `builds submit-dag` (skips it, and never auto-adds it
@@ -328,6 +339,11 @@ Two kinds of build-time tooling exist, and they are treated differently:
 - **`depends.host_tools`** — tools that must be on `PATH` during *this*
   recipe's build (e.g. `cmake`, `ninja`). They are resolved and made
   available for the build but are not part of the recipe's own output.
+  On a cross build they are resolved for the **build machine**, even when
+  the tool also builds for the target: the fleet builder installs them
+  into `CVC_HOST_PREFIX` (a cross toolchain such as `emsdk` excepted; it
+  installs as a toolchain), so `python312` there is a native interpreter,
+  not the target's wasm bundle.
 - **`cross_toolchain`** — declared by a recipe that *is itself* a cross
   toolchain (e.g. `emsdk`, a bazel-based toolchain). It lists the target
   platforms it enables and any env vars to export into dependent builds:
@@ -364,6 +380,7 @@ Build scripts run with these environment variables set:
 | `CVC_INSTALL_DIR` | Where to install (the staged prefix). |
 | `CVC_DEPS_PREFIX` | Install prefix — this recipe's **runtime** deps (headers/libs you link). |
 | `CVC_BUILD_PREFIX` | Build prefix — the **build** closure: host tools on `PATH`, staged source packages at `src/<name>`. |
+| `CVC_HOST_PREFIX` | Cross builds only: this recipe's `depends.host_tools` built for the **build machine** (a native `python3.12` beside the target's wasm `python312`), with the runtime deps they run with. Its `bin/` comes first on `PATH`. Unset on native builds. |
 | `CVC_JOBS` | Parallelism (`-j`). |
 | `CVC_PLATFORM` | `linux`, `macos`, `windows`, a BSD, `wasm`, … |
 

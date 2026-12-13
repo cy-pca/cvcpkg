@@ -264,6 +264,7 @@ SCRIPT_PACKAGES = {
     "autopep8": ["autopep8"],
     "black": ["black", "blackd"],
     "charset-normalizer": ["normalizer"],
+    "coverage": ["coverage", "coverage3"],
     "cython": ["cython", "cythonize", "cygdb"],
     "email-validator": ["email_validator"],
     "fabric": ["fab"],
@@ -276,6 +277,7 @@ SCRIPT_PACKAGES = {
     "jmespath": ["jp.py"],
     "mako": ["mako-render"],
     "pycodestyle": ["pycodestyle"],
+    "pydicom": ["pydicom"],
     "pydle": ["pydle", "pydle-irccat"],
     "rosbags": ["rosbags-convert"],
     "pygments": ["pygmentize"],
@@ -612,6 +614,100 @@ SEED_PACKAGES = {
         "build_deps": ["trove-classifiers"],
         "files": ["_pytest/", "pytest/", "py.py", "pytest-*.dist-info/"],
         "check": "import pytest",
+    },
+    # ── pytest plugins and test helpers: cy-pca/txwtf's dev group ───────────
+    # Its CI installs the test lanes from cvcpkg rather than PyPI, at the
+    # versions its poetry.lock pins.
+    "pytest-asyncio": {
+        # typing-extensions is a python_version < "3.13" requirement; columns
+        # carry no markers, so it is a plain edge.
+        "version": "1.4.0",
+        "license": "Apache-2.0",
+        "deps": ["pytest", "typing-extensions"],
+        "files": ["pytest_asyncio/", "pytest_asyncio-*.dist-info/"],
+        "check": "import pytest_asyncio; assert pytest_asyncio.fixture",
+    },
+    "pytest-cov": {
+        "version": "7.1.0",
+        "license": "MIT",
+        "deps": ["coverage", "pluggy", "pytest"],
+        "files": ["pytest_cov/", "pytest_cov-*.dist-info/"],
+        # Not `import pytest_cov.engine`: that imports coverage, which imports
+        # sqlite3, and a noarch build prefix has no libsqlite3 (the
+        # interpreter's native deps are not staged there).  The plugin imports
+        # the engine and coverage lazily.
+        "check": (
+            "import importlib.util, pytest_cov, pytest_cov.plugin; "
+            "assert pytest_cov.__version__ == '7.1.0'; "
+            "assert importlib.util.find_spec('pytest_cov.engine')"
+        ),
+    },
+    "pytest-timeout": {
+        "version": "2.4.0",
+        "license": "MIT",
+        "deps": ["pytest"],
+        "files": ["pytest_timeout.py", "pytest_timeout-*.dist-info/"],
+        "check": "import pytest_timeout; assert pytest_timeout.SESSION_TIMEOUT_KEY",
+    },
+    "pytest-xdist": {
+        "version": "3.8.0",
+        "license": "MIT",
+        "deps": ["execnet", "pytest"],
+        "files": ["xdist/", "pytest_xdist-*.dist-info/"],
+        "check": "import xdist.plugin, xdist.dsession",
+    },
+    "execnet": {
+        "version": "2.1.2",
+        "license": "MIT",
+        "deps": [],
+        "files": ["execnet/", "execnet-*.dist-info/"],
+        "check": "import execnet; assert execnet.makegateway",
+    },
+    "coverage": {
+        # The C tracer (coverage.tracer) is built per platform from the sdist.
+        # setup.py falls back to a pure-Python build when the compile fails,
+        # so the check insists on the compiled tracer.
+        "version": "7.16.0",
+        "license": "Apache-2.0",
+        "deps": [],
+        "files": ["coverage/", "a1_coverage.pth", "coverage-*.dist-info/"],
+        "check": (
+            "import coverage; from coverage.tracer import CTracer; "
+            "assert coverage.Coverage().sys_info() and CTracer"
+        ),
+    },
+    "fakeredis": {
+        # lupa (the `lua` extra) is not an edge: installers add lupa-cpXX.
+        # The columns are hand-written (as pillow's), because they carry
+        # fakeredis-luajit-fallback.patch: cvcpkg's lupa has no lupa.lua51,
+        # which fakeredis needs for EVAL, so the patch falls back to
+        # lupa.luajit21.  A regeneration keeps them.
+        "version": "2.36.2",
+        "license": "BSD-3-Clause",
+        "deps": ["redis", "sortedcontainers"],
+        "files": ["fakeredis/", "fakeredis-*.dist-info/"],
+        "check": (
+            "import fakeredis; r = fakeredis.FakeStrictRedis(); "
+            "r.set('k', b'v'); assert r.get('k') == b'v'"
+        ),
+    },
+    "sortedcontainers": {
+        # A legacy setup.py sdist (no pyproject.toml).
+        "version": "2.4.0",
+        "license": "Apache-2.0",
+        "deps": [],
+        "files": ["sortedcontainers/", "sortedcontainers-*.dist-info/"],
+        "check": (
+            "from sortedcontainers import SortedList; "
+            "assert list(SortedList([3, 1, 2])) == [1, 2, 3]"
+        ),
+    },
+    "asgi-lifespan": {
+        "version": "2.1.0",
+        "license": "MIT",
+        "deps": ["sniffio"],
+        "files": ["asgi_lifespan/", "asgi_lifespan-*.dist-info/"],
+        "check": "from asgi_lifespan import LifespanManager; assert LifespanManager",
     },
     "pytokens": {
         "version": "0.4.1",
@@ -2041,6 +2137,36 @@ SEED_PACKAGES = {
             "assert not os.path.exists(d) or not os.listdir(d), os.listdir(d)"
         ),
     },
+    # ── DICOM reading for libcvc's tools/pedetection-goldens ─────────────────
+    # It reads public CT angiograms (DICOM series) into the volumes legacy
+    # PEDetection takes, with numpy, Pillow and scipy from their cvcpkg columns.
+    "pydicom": {
+        "version": "3.0.2",
+        # PyPI's license field is empty.  LICENSE is MIT, except the private
+        # dictionary generated from GDCM's, which is BSD-3-Clause.
+        "license": "MIT AND BSD-3-Clause",
+        # Every requirement is an extra (numpy for pixel_array, the codecs);
+        # the core reads and writes DICOM with the standard library alone.
+        "deps": [],
+        "files": ["pydicom/", "*.dist-info/"],
+        # Offline and numpy-free: write a dataset with file meta to memory and
+        # read it back.
+        "check": (
+            "import io, pydicom; "
+            "from pydicom.dataset import Dataset, FileMetaDataset; "
+            "from pydicom.uid import ExplicitVRLittleEndian, generate_uid; "
+            "assert pydicom.__version__ == '3.0.2', pydicom.__version__; "
+            "ds = Dataset(); ds.PatientName = 'Test^Name'; ds.Rows = 2; ds.Columns = 3; "
+            "ds.SOPClassUID = '1.2.840.10008.5.1.4.1.1.2'; ds.SOPInstanceUID = generate_uid(); "
+            "ds.file_meta = FileMetaDataset(); "
+            "ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian; "
+            "ds.file_meta.MediaStorageSOPClassUID = ds.SOPClassUID; "
+            "ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID; "
+            "b = io.BytesIO(); ds.save_as(b, enforce_file_format=True); b.seek(0); "
+            "r = pydicom.dcmread(b); "
+            "assert str(r.PatientName) == 'Test^Name' and (r.Rows, r.Columns) == (2, 3), r"
+        ),
+    },
 }
 
 # ── Hand-written column families the generated matrix may depend on ──────────
@@ -2487,8 +2613,12 @@ def load_runtime_packages(lock_path: Path) -> dict[str, dict]:
 # They are compiled here (per platform) rather than forced pure: aiohttp's
 # request path runs through all of them, and each seed's check asserts the
 # compiled module is the one in use.
+#
+# coverage too: its C tracer is what makes measuring a whole test suite
+# affordable, and its seed's check imports coverage.tracer.
 _PREFER_BINARY = {
     "aiohttp",
+    "coverage",
     "cython",
     "frozenlist",
     "multidict",

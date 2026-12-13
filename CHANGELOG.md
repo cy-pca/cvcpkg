@@ -28,7 +28,90 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
 ---
 
-## Unreleased
+## v2.5.16
+
+**A release for two `cvcpkg install` fixes found with txwtf's test environment.
+`install-deps` honours a recipe's `version:` pins (#666), and `install` keeps
+the CPU or CUDA variant a prefix already holds (#667). Before them, on a CUDA
+host, installing a recipe's pinned dependencies put `libcvc-cuda` 4.0.15 over
+the pinned CPU `libcvc` 4.0.14. It also brings the builder, server and recipe
+changes merged since 2.5.15.** The server changes have run on cvcpkg.org since
+their deploys (migrations 039 and 040 included); this release brings them to
+the published client, its builders and the wheel.
+
+- **`cvcpkg install-deps` passes a recipe's `version:` pins to the resolver**
+  (#666). It used to pass only the dependency names, so every dependency
+  resolved to its newest bundle, whatever the recipe pinned; the builder has
+  honoured the same pins since #438. Found with `txwtf-cp312`, which pins
+  `libcvc ==4.0.14+cvc.2` and `pycvc-cp312 ==4.0.14+cvc.1`: on a CUDA host,
+  install-deps resolved `libcvc-cuda` and `pycvc-cp312` 4.0.15+cvc.1. `install`
+  takes the pins through a hidden, repeatable `--constraint NAME SPEC`.
+
+- **`cvcpkg install` keeps the slot variant already in the prefix.** On a CUDA
+  host, `install arisrvx==4.0.14+cvc.1` into a prefix holding the CPU `libcvc`
+  installed `libcvc-cuda` over it with exit 0, and the lockfile listed both.
+  - A dependency on a name the prefix already fills now ranks that bundle first,
+    ahead of the capability rank. Versions keep their order, so it still
+    upgrades in place.
+  - When no version of it fits, the conflict check refuses the other variant.
+    The check now compares bundles by their own names, not the name a provider
+    was picked for, and a package fills the slot of its own name. It also no
+    longer refuses reinstalling `libcvc-cuda` into a prefix that holds it.
+  - The progress line names the bundle (`installing libcvc-cuda ... (for
+    libcvc)`).
+  - The stale-catalog WARNING no longer fires for a version that a picked
+    bundle's `required_deps` holds back.
+- **`/v1/search` sorts the whole result: `sort=<key>`, `-<key>` descending.**
+  cypkg's search table sorts by a column header and pages 10 rows at a time,
+  so the sort has to reorder every match, not the page on screen. Empty or
+  absent keeps today's order (best match first with a `q`).
+  - `group=build` keys: `name`, `version`, `platform`, `arch`, `build_type`,
+    `link`, `size` (`size_bytes`), `published` (`published_at`), `org`.
+  - `group=package` keys: `name`, `org`, `version` (the newest matching one),
+    `builds`, `size` (their total).
+  - Versions sort in version order (`version_sort_key`, the one that picks
+    "latest"): `1.10` after `1.9`. SQL cannot order versions, so on the
+    database backend `sort=version` reads the matching rows' versions, orders
+    them in the server and loads the page by id. Every other key is an SQL
+    `ORDER BY`.
+  - Ties keep today's order, then a unique id (row id, a package's org/name,
+    a bundle's place in the file index), in both directions, so paging never
+    repeats or skips a row. Facets and totals do not change.
+  - An unknown key, or one the group lacks (`sort=platform&group=package`), is
+    a 422 that names the keys. The response says the sort applied in `sort`.
+  - Database, file-index and mirror backends alike. Docs: `docs/api-reference.md`
+    "Sorting a search".
+
+- **A second `builder run` no longer deletes a live builder's job dirs.** At
+  startup a builder removes every job dir in its work dir ("reclaimed N
+  orphaned job dir(s)"). That is safe only because the pidfile guard keeps a
+  second builder off a live one's work dir, but the sweep ran before the guard.
+  So a second `cvcpkg builder run` on the same work dir removed the live
+  builder's in-flight job dirs, and only then refused to start. The guard now
+  runs first. Under `--daemon` it runs in the foreground, before the fork, and
+  so does the sweep. A refused start now exits 1 with its message on the
+  terminal, instead of the parent exiting 0 while the detached child refused
+  into /dev/null. The "reclaimed" line still reaches the terminal, or the
+  journal of a `Type=forking` unit. After the fork, the daemon checks the
+  pidfile again and writes it.
+
+- **A builder survives a reset connection, and a restarted one fails the jobs
+  it lost.** Dev job 25560 (grpc, netbsd) stopped at `[652/1760]`, sat
+  "running" until its 2 h build timeout, and was reaped as `timed_out`. Every
+  job downstream of it was cancelled only then.
+  - The worker had died of SIGPIPE (`exited (code -13)`) just after the server
+    dropped its WebSocket. The CLI restores SIGPIPE's default action for every
+    command, and a write to a connection the server had reset killed the
+    process. `builder run` now ignores SIGPIPE, so such a write raises
+    BrokenPipeError into the handler that already keeps the builder up. Build
+    scripts still get the default action.
+  - The fleet supervisor restarted the worker five seconds later. The new
+    process removed the job's work dirs ("reclaimed 2 orphaned job dir(s)") and
+    said nothing to the server, which never saw the builder go offline.
+    A builder now records each job it claims in `<work dir>/.cvcpkg-claims/`
+    until the job's thread is done with it. At startup it reports every job a
+    previous process left there as failed, under that claim's identity, before
+    it takes any work. The failure cascades to the job's dependents at once.
 
 - **The CLI-login broker is a standard OAuth 2.0 authorization server.**
   Ariadne's `oidc-sign-in` (and so cy-pca/cypkg) signs in to a registry with
@@ -36,8 +119,10 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
   - Metadata (RFC 8414) at `/.well-known/oauth-authorization-server` and
     `/.well-known/openid-configuration`, readable from any origin. Its
     `issuer` is `CVCPKG_PUBLIC_URL`.
-  - A second public client, `cypkg`: loopback, and the browser page
-    `https://cy-pca.github.io/cypkg/`. `CVCPKG_OAUTH_PAGE_REDIRECTS` adds pages.
+  - A second public client, `cypkg`: loopback, and the browser pages of its
+    three clients, `https://cy-pca.github.io/cypkg/arigl.html`, `ari.html` and
+    `ari_tvision.html` (since cy-pca/cypkg#16 the site's root is a landing page
+    that links them). `CVCPKG_OAUTH_PAGE_REDIRECTS` adds pages.
   - `/v1/auth/authorize` takes `response_type` and `scope` (a role: `reader`,
     `publisher`, `admin`), refuses `openid` (no ID token here) back to the
     client, and its replies carry `iss` (RFC 9207).
@@ -101,6 +186,48 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
     The correction removes only names that are build-only for the package
     and adds nothing.
+
+- **`cvcpkg install` puts a never-published recipe's build deps in the
+  prefix** (#664). For a `redistributable: false` recipe such as `firefox-esr`,
+  the install resolved only its runtime deps, so a build-only dependency
+  (`geckodriver`, which its test drives) was missing ("a build dependency not
+  found"). It now resolves `depends.build`, then the runtime deps, for the
+  platform, as `--fallback-to-source` already did.
+
+- **Builders.**
+  - A cross job installs `depends.host_tools` for the build machine, not for
+    the job's target (#660). `vtk-python-cp312`'s wasm jobs got the wasm
+    `python312` and no native `cmake` or `ninja`.
+  - `package.keep_unmodified` (#663): globs for vendor files that the
+    post-build relocation passes leave exactly as staged (used by
+    `firefox-esr`).
+  - Every wasm package builds with `-fwasm-exceptions`, and packing refuses a
+    wasm object that still uses Emscripten's JS exceptions (#624). The gate
+    picks files by their wasm magic, so it reads the `*.so` extensions emcc
+    `-shared` writes too (#633).
+  - A zip source whose URL doesn't end in `.zip` (a NuGet `.nupkg`) is opened
+    as a zip (#630).
+
+- **Server** (live on cvcpkg.org since their deploys).
+  - Any origin may GET the public reads (`/v1/catalog`, packages, search,
+    downloads); downloads carry their sha256 as an ETag (#628).
+  - `/v1/search` ranks the best match first, and "Load more" pages whole
+    packages (#634). Its text filter uses a `pg_trgm` index (migration 039),
+    and the facets come in one query: a search went from 3-5 s to 15-200 ms of
+    database time (#635).
+  - An org's recipe GET falls back to the public recipe, so a builder working
+    in an org resolves a public dependency's own dependencies (#654).
+
+- **Recipes** merged since 2.5.15: leveldb (with Snappy), websocketpp, snappy,
+  wtl, minizip, airdcpp-webui, nodejs26, rhash, ccache, geckodriver,
+  firefox-esr (never published), pydicom and pydicom-src, the xterm.js image
+  and Unicode 11 addons, and txwtf's test dependencies (pytest-xdist,
+  pytest-cov, coverage and the rest). Also rebuilds: vtk cvc.5-cvc.8 and
+  vtk-python (opt-in GPU volume mapper settings, 4 h timeouts, macOS builds
+  for cp312/cp313), libsodium, wamr and binaryen 129 on the BSDs and Haiku,
+  openssl cvc.13 and curl cvc.11 (NetBSD's CA store), postgresql-server cvc.4
+  and libpq cvc.11 (no host ICU), xkbcommon and wayland-protocols without build
+  tools as runtime deps, and binaryen with RTTI.
 
 ## v2.5.15
 

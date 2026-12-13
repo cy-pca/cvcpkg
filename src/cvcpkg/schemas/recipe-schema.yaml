@@ -590,6 +590,20 @@ $defs:
           nor its runtime dependencies ship, because the consumer supplies it.
           It never excuses a builder path (a job's scratch prefix, /tmp, a CI
           workspace).
+      keep_unmodified:
+        type: array
+        items: { type: string, minLength: 1 }
+        minItems: 1
+        description: >
+          Globs, relative to the install tree, naming files that cvcpkg's
+          post-build relocation passes must leave exactly as the build script
+          staged them: no RPATH/RUNPATH, NEEDED or install-name rewrite and no
+          ad hoc re-signing. A glob that names a directory keeps everything
+          under it. For vendor binaries that an edit breaks, such as Mozilla's
+          Linux Firefox libraries, which apply their own packed relocations
+          from dynamic tags patchelf does not know (firefox-esr). The
+          pack-time relocatability gate still checks these files. A glob that
+          matches nothing fails the build.
       license_files:
         type: array
         items: { type: string, minLength: 1 }

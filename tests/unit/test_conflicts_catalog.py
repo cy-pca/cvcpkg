@@ -52,6 +52,13 @@ class TestExclusiveWith:
     def test_names_outside_the_set_and_self_are_ignored(self):
         assert exclusive_with({"a": (["a", "elsewhere"], ["slot"])}) == {}
 
+    def test_a_package_fills_the_slot_of_its_own_name(self):
+        # torch-cp311 does not list `provides: [torch-cp311]`; its CUDA peer does.
+        out = exclusive_with(
+            {"torch-cp311": ([], []), "torch-cp311-cuda": ([], ["torch-cp311"]), "zlib": ([], [])}
+        )
+        assert out == {"torch-cp311": {"torch-cp311-cuda"}, "torch-cp311-cuda": {"torch-cp311"}}
+
 
 # ── server: publish -> store -> catalog ─────────────────────────
 
@@ -327,6 +334,46 @@ class TestCheckConflictsFromCatalog:
         _install_into(tmp_path, "mujoco3", "3.17.0+cvc.1")
         with pytest.raises(click.ClickException, match="installed package 'mujoco3'"):
             _check(["mujoco"], tmp_path, entries, recipe_dirs=[rd])
+
+    def test_a_provider_picked_for_a_needed_name_is_compared_by_its_own_name(self, tmp_path):
+        # The resolver keys picks by the name it needed: arisrvx's `libcvc`
+        # dep picked libcvc-cuda on a CUDA host.  Compared as "libcvc", the
+        # installed libcvc was taken for the bundle being installed.
+        from cvcpkg.cli._install import _check_conflicts
+
+        cpu = _bundle_dict("libcvc", "4.0.14+cvc.2", provides=["libcvc"])
+        cuda = _bundle_dict(
+            "libcvc-cuda", "4.0.14+cvc.1", provides=["libcvc"], requires_capabilities=["cuda"]
+        )
+        entries = _entries(cpu, cuda)
+        by_name = {e.name: e for e in entries}
+        _install_into(tmp_path, "libcvc", "4.0.14+cvc.2")
+        with pytest.raises(click.ClickException) as exc:
+            _check_conflicts(
+                ["libcvc"],
+                tmp_path,
+                None,
+                picked={"libcvc": by_name["libcvc-cuda"]},
+                entries=entries,
+            )
+        msg = exc.value.format_message()
+        assert "'libcvc-cuda' conflicts with installed package 'libcvc'" in msg
+        assert "'libcvc-cuda' was picked to provide 'libcvc'" in msg
+        # Reinstalling the provider itself is no conflict.
+        other = tmp_path / "other"
+        _install_into(other, "libcvc-cuda", "4.0.14+cvc.1")
+        _check_conflicts(
+            ["libcvc"], other, None, picked={"libcvc": by_name["libcvc-cuda"]}, entries=entries
+        )
+
+    def test_a_provider_conflicts_with_a_package_of_the_name_it_provides(self, tmp_path):
+        entries = _entries(
+            _bundle_dict("torch-cp311", "2.8.0+cvc.4"),
+            _bundle_dict("torch-cp311-cuda", "2.8.0+cvc.4", provides=["torch-cp311"]),
+        )
+        _install_into(tmp_path, "torch-cp311", "2.8.0+cvc.4")
+        with pytest.raises(click.ClickException, match="installed package 'torch-cp311'"):
+            _check(["torch-cp311-cuda"], tmp_path, entries)
 
     def test_a_catalog_without_the_field_changes_nothing(self, tmp_path):
         # A catalog from a server older than migration 038.

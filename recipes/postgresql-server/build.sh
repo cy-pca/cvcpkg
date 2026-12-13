@@ -76,7 +76,19 @@ ln -s "${CVC_INSTALL_DIR}" "${_PGPREFIX}"
 #     PL/Perl would then link its libperl, undeclared.  cvcpkg packages no Tcl,
 #     so only the OS's is found.  Off elsewhere: FreeBSD's and NetBSD's linked
 #     the ports and pkgsrc libperl (libpq cvc.9).
-_optional=(-Dlibxml=enabled -Dlibxslt=disabled -Dlibcurl=disabled)
+#   ICU: the ICU collation provider.  cvcpkg packages no ICU, and cvc.3's
+#     linux postgres and initdb (x86_64 and arm64) needed the builder's
+#     libicuuc.so.70 and libicui18n.so.70 (Ubuntu 22.04's), so neither started
+#     on Ubuntu 24.04 (ICU 74).  Off everywhere; clusters use the libc and
+#     builtin providers.
+#   libnuma, liburing, SELinux, systemd, and PAM on linux: cvcpkg packages
+#     none of them.  The fleet's builders have no headers for them, so no
+#     published bundle linked them, but a builder that has them would: on an
+#     Ubuntu 24.04 host with libnuma-dev, postgres needed libnuma.so.1.  The
+#     BSDs keep their base PAM.
+_optional=(-Dlibxml=enabled -Dlibxslt=disabled -Dlibcurl=disabled -Dicu=disabled
+           -Dlibnuma=disabled -Dliburing=disabled -Dselinux=disabled -Dsystemd=disabled)
+[ "${CVC_PLATFORM}" != linux ] || _optional+=(-Dpam=disabled)
 case "${CVC_PLATFORM}" in
     macos)   _optional+=(-DPERL=/usr/bin/perl) ;;
     openbsd) _optional+=(-DPERL=/usr/bin/perl -Dpltcl=disabled -Dldap=disabled) ;;

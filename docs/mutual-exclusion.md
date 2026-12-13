@@ -49,6 +49,15 @@ the best provider the host's capabilities allow (e.g. `torch-cp311` resolves to
 `torch-cp311-cuda` on a CUDA host) — see
 [capabilities-and-hardware.md](capabilities-and-hardware.md).
 
+In the check from catalog data (below), a package also fills the slot of its
+own name, as the resolver has it: a need for `torch-cp311` is met by
+`torch-cp311` itself or by any provider of `torch-cp311`. So `torch-cp311-cuda` (`provides: [torch-cp311]`) and the CPU
+`torch-cp311` exclude each other, though the CPU recipe does not list its own
+name. The check compares bundles by their own names, as the lockfile records
+them, not by the name a provider was picked for. Comparing by the picked-for
+name missed `libcvc-cuda`, picked for a dependency on `libcvc`, against the
+installed `libcvc`.
+
 ## `conflicts:` — explicit pairs
 
 ```yaml
