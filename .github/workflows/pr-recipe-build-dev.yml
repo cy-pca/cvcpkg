@@ -93,6 +93,21 @@ jobs:
           fi
           echo "Changed recipes with a wasi lane to build: ${wasi[*]:-<none>}"
           printf 'wasi_names=%s\n' "${wasi[*]:-}" >> "$GITHUB_OUTPUT"
+          # A change to the column's shared script (_common/env-wasi.*) changes every wasi lane,
+          # but only the recipes pushed below carry it to the dev server. submit-dag auto-adds the
+          # wasi DAG's unpublished deps, and the builder runs each from the bundle the server
+          # already holds: on #646 tiff was auto-added, built with the old env-wasi.sh (no wasm
+          # EH, so setjmp.h #errored), and failed. So push every recipe with a wasi row too.
+          wasi_push=()
+          if [ ${#wasi[@]} -gt 0 ] \
+             && git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- recipes/_common/ | grep -qi 'wasi'; then
+            while read -r r; do
+              case " ${names[*]} " in *" $r "*) continue ;; esac
+              wasi_push+=("$r")
+            done < <(grep -lE '^\s*-\s*platform:\s*wasi\s*$' recipes/*/recipe.yaml | cut -d/ -f2 | grep -v '^_')
+          fi
+          echo "Unchanged wasi-lane recipes to re-push (env-wasi changed): ${wasi_push[*]:-<none>}"
+          printf 'wasi_push=%s\n' "${wasi_push[*]:-}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve dev server URL + DAG id
         id: dev
@@ -122,12 +137,14 @@ jobs:
           CVCPKG_TOKEN: ${{ secrets.CVCPKG_DEV_ADMIN_TOKEN }}
           NAMES: ${{ steps.changed.outputs.names }}
           WASI_NAMES: ${{ steps.changed.outputs.wasi_names }}
+          WASI_PUSH: ${{ steps.changed.outputs.wasi_push }}
         run: |
           set -uo pipefail
           echo "Dev server: $CVCPKG_SERVER_URL   DAG: $DAG_BASE"
 
-          # 1. Push each changed recipe to the dev server.
-          for r in $NAMES; do
+          # 1. Push each changed recipe to the dev server, and (when the shared wasi script
+          #    changed) the unchanged wasi-lane recipes the wasi DAG may auto-add.
+          for r in $NAMES $WASI_PUSH; do
             echo "::group::push $r"
             cvcpkg recipe push "$r" --recipes-dir recipes \
               --server "$CVCPKG_SERVER_URL" --token "$CVCPKG_TOKEN"
