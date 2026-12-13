@@ -17,6 +17,7 @@ import secrets
 from collections import Counter
 from collections.abc import Collection
 from pathlib import Path
+from typing import NamedTuple
 
 from cvcpkg.optional import require_sqlalchemy
 
@@ -45,6 +46,7 @@ from cvcpkg.server.db import (
     PackageTombstoneRow,
     PrincipalRow,
     RecipeRow,
+    ServerSettingRow,
     TagRow,
     TelemetryEventRow,
     TokenRequestRow,
@@ -3619,6 +3621,65 @@ class DbOrgStore:
             created_at=row.created_at,
             created_by=row.created_by,
         )
+
+
+# ── DB Server Settings Store ────────────────────────────────────
+
+
+class StoredSetting(NamedTuple):
+    """A server-wide setting as an admin stored it."""
+
+    value: int
+    updated_at: datetime.datetime | None
+    updated_by: str
+
+
+class DbServerSettingsStore:
+    """Server-wide settings an admin stored (``server_settings``), by key.
+
+    Holds only what an admin stored.  A key with no row means "not set here":
+    the server then uses the setting's env var or its built-in default.
+    """
+
+    async def get(self, key: str) -> int | None:
+        """The stored value of *key*, or None when no admin stored one."""
+        async with get_session() as session:
+            row = await session.get(ServerSettingRow, key)
+            return None if row is None else int(row.value)
+
+    async def get_all(self) -> dict[str, StoredSetting]:
+        """Every stored setting, by key."""
+        async with get_session() as session:
+            rows = (await session.execute(select(ServerSettingRow))).scalars().all()
+            return {
+                r.key: StoredSetting(int(r.value), _ensure_aware(r.updated_at), r.updated_by)
+                for r in rows
+            }
+
+    async def set(self, key: str, value: int, actor: str) -> None:
+        """Store *value* for *key*, replacing any stored value."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        async with get_session() as session:
+            row = await session.get(ServerSettingRow, key)
+            if row is None:
+                session.add(
+                    ServerSettingRow(key=key, value=value, updated_at=now, updated_by=actor)
+                )
+            else:
+                row.value = value
+                row.updated_at = now
+                row.updated_by = actor
+            await session.flush()
+
+    async def unset(self, key: str) -> bool:
+        """Drop the stored value of *key*; False when there was none."""
+        async with get_session() as session:
+            row = await session.get(ServerSettingRow, key)
+            if row is None:
+                return False
+            await session.delete(row)
+            await session.flush()
+            return True
 
 
 # ── DB Download Store ───────────────────────────────────────────
