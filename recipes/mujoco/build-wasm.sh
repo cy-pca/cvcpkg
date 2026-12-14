@@ -31,6 +31,13 @@
 # the split the wasm / wasm-mt platforms exist for.  A wasm-mt page must be
 # served cross-origin isolated (COOP: same-origin, COEP: require-corp).
 #
+# miniz renamed (cvc.5): wasm/miniz_rename.h is forced into every compile, so
+# MuJoCo's miniz is cvc_mujoco_mz_* and so on.  The wasm assimp bundle has miniz
+# built into its zip.c, and a program linking both (Ariadne's ariglx-web) met
+# every mz_*/tdefl_*/tinfl_* symbol twice.  After the build, every global symbol
+# libminiz.a defines must carry the prefix, and libmujoco.a must call none
+# without it: a miniz update that adds a symbol fails here, not in a consumer.
+#
 # Not built: MuJoCo Studio for the web (MUJOCO_BUILD_STUDIO, Filament + host
 # tools), the wasm benchmark/tests (MUJOCO_BUILD_TESTS_WASM).  The engine
 # plugins (actuator/sensor/sdf) are shared-library plugins upstream skips under
@@ -46,6 +53,11 @@ source "${SCRIPT_DIR}/deps.sh"
 _threads=OFF
 [[ "${CVC_WASM_THREADS:-0}" == "1" ]] && _threads=ON
 echo "mujoco: wasm build, MUJOCO_WASM_THREADS=${_threads}"
+
+# CMake takes CFLAGS/CXXFLAGS from the environment at its first configure.
+_rename_h="${SCRIPT_DIR}/wasm/miniz_rename.h"
+export CFLAGS="${CFLAGS:+${CFLAGS} }-include ${_rename_h}"
+export CXXFLAGS="${CXXFLAGS:+${CXXFLAGS} }-include ${_rename_h}"
 
 mj_fetch_deps
 mj_provide_tsc   # --emit-tsd (mujoco.d.ts) needs tsc; see deps.sh
@@ -95,6 +107,23 @@ for _d in ${_deplibs}; do
     cp -f "$(_find_one "lib${_d}.a")" "${CVC_INSTALL_DIR}/lib/mujoco/lib${_d}.a"
 done
 cp -f "$(_find_one librender_noop.a)" "${CVC_INSTALL_DIR}/lib/mujoco/librender_noop.a"   # mujoco::render_noop
+
+# Its miniz is all renamed (miniz_rename.h above).
+_nm="${EMSDK}/upstream/bin/llvm-nm"
+_plain="$("${_nm}" -g --defined-only "${CVC_INSTALL_DIR}/lib/mujoco/libminiz.a" \
+          | awk 'NF >= 3 && $3 !~ /^cvc_mujoco_/ { print $3 }' | sort -u)"
+[[ -z "${_plain}" ]] || {
+    echo "mujoco: libminiz.a defines symbols wasm/miniz_rename.h does not rename:" >&2
+    echo "${_plain}" >&2
+    exit 1
+}
+_plain="$("${_nm}" -u "${CVC_INSTALL_DIR}/lib/libmujoco.a" \
+          | awk '{ print $NF }' | grep -E '^(mz_|tdefl_|tinfl_|miniz_)' | sort -u || true)"
+[[ -z "${_plain}" ]] || {
+    echo "mujoco: libmujoco.a calls miniz by its own names:" >&2
+    echo "${_plain}" >&2
+    exit 1
+}
 cp -f "${CVC_SOURCE_DIR}"/include/mujoco/*.h "${CVC_INSTALL_DIR}/include/mujoco/"
 
 # The version upstream's project() declares, e.g. "VERSION 4.0.0".
