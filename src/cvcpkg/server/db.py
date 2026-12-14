@@ -362,6 +362,10 @@ class OrganizationRow(Base):
         nullable=False,
         default=10 * 1024 * 1024 * 1024,
     )
+    # Legacy counter (bytes published, yanked ones included, until deleted).
+    # Nothing reads it any more: an org's usage is summed live from its
+    # non-yanked ``packages`` rows (DbOrgStore._live_used).  Still maintained
+    # so a rollback finds it right; drop it in a later release.
     storage_used_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),

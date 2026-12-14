@@ -3337,7 +3337,7 @@ class DbOrgStore:
             )
             session.add(member)
 
-            return self._row_to_info(row)
+            return self._row_to_info(row, await self._used(session, row.slug))
 
     async def get(self, slug: str) -> OrgInfo | None:
         async with get_session() as session:
@@ -3347,7 +3347,7 @@ class DbOrgStore:
             row = result.scalars().first()
             if row is None:
                 return None
-            return self._row_to_info(row)
+            return self._row_to_info(row, await self._used(session, row.slug))
 
     async def list_orgs(
         self,
@@ -3383,8 +3383,9 @@ class DbOrgStore:
                 .offset(offset)
                 .limit(limit)
             )
-            result = await session.execute(q)
-            return [self._row_to_info(r) for r in result.scalars().all()], total
+            rows = (await session.execute(q)).scalars().all()
+            used = await self._live_used(session, [r.slug for r in rows])
+            return [self._row_to_info(r, used.get(r.slug, 0)) for r in rows], total
 
     async def member_org_slugs(self, token_name: str) -> set[str]:
         """Return the set of org slugs *token_name* is a member of."""
@@ -3436,7 +3437,7 @@ class DbOrgStore:
             if storage_limit_bytes is not None:
                 row.storage_limit_bytes = storage_limit_bytes
             await session.flush()
-            return self._row_to_info(row)
+            return self._row_to_info(row, await self._used(session, row.slug))
 
     async def add_member(self, slug: str, token_name: str, role: OrgRole = OrgRole.member) -> bool:
         async with get_session() as session:
@@ -3585,6 +3586,12 @@ class DbOrgStore:
             return result.scalars().first() is not None
 
     async def update_storage_used(self, slug: str, delta_bytes: int) -> None:
+        """Move the legacy ``organizations.storage_used_bytes`` counter by *delta_bytes*.
+
+        Nothing reads the counter any more (see :meth:`_live_used`).  It is
+        kept up to date only so that a rollback to a release that still reads
+        it finds it right; drop it, and this, in a later release.
+        """
         async with get_session() as session:
             org = (
                 (await session.execute(select(OrganizationRow).where(OrganizationRow.slug == slug)))
@@ -3596,7 +3603,11 @@ class DbOrgStore:
                 await session.flush()
 
     async def check_storage_limit(self, slug: str, additional_bytes: int) -> bool:
-        """Return True if adding additional_bytes would stay within the org's limit."""
+        """Return True if adding additional_bytes would stay within the org's limit.
+
+        Usage is the org's live bytes (:meth:`_live_used`): a yanked bundle no
+        longer counts, as under the global cap.
+        """
         async with get_session() as session:
             org = (
                 (await session.execute(select(OrganizationRow).where(OrganizationRow.slug == slug)))
@@ -3605,10 +3616,39 @@ class DbOrgStore:
             )
             if org is None:
                 return False
-            return (org.storage_used_bytes + additional_bytes) <= org.storage_limit_bytes
+            used = await self._used(session, slug)
+            return (used + additional_bytes) <= org.storage_limit_bytes
+
+    async def storage_used(self, slug: str) -> int:
+        """Bytes *slug*'s live (non-yanked) bundles take: what its cap counts."""
+        async with get_session() as session:
+            return await self._used(session, slug)
 
     @staticmethod
-    def _row_to_info(row: OrganizationRow) -> OrgInfo:
+    async def _live_used(session, slugs: Collection[str]) -> dict[str, int]:
+        """Bytes of each org's live (non-yanked) bundles, by slug; 0 is left out.
+
+        This is what an org's cap counts, the same measure as the global cap:
+        a yank frees the bundle's bytes at once and an unyank takes them back.
+        It is summed from ``packages`` on each use rather than kept on the
+        org's row, so no yank, unyank, delete, purge or mirror sync can leave
+        it stale.  ``packages.org_slug`` is indexed.
+        """
+        if not slugs:
+            return {}
+        q = (
+            select(PackageRow.org_slug, sa_func.coalesce(sa_func.sum(PackageRow.size_bytes), 0))
+            .where(PackageRow.org_slug.in_(list(slugs)), PackageRow.yanked.is_(False))
+            .group_by(PackageRow.org_slug)
+        )
+        return {slug: int(total) for slug, total in (await session.execute(q)).all()}
+
+    @classmethod
+    async def _used(cls, session, slug: str) -> int:
+        return (await cls._live_used(session, [slug])).get(slug, 0)
+
+    @staticmethod
+    def _row_to_info(row: OrganizationRow, used: int) -> OrgInfo:
         return OrgInfo(
             slug=row.slug,
             display_name=row.display_name,
@@ -3617,7 +3657,7 @@ class DbOrgStore:
             homepage=row.homepage,
             is_private=row.is_private,
             storage_limit_bytes=row.storage_limit_bytes,
-            storage_used_bytes=row.storage_used_bytes,
+            storage_used_bytes=used,
             created_at=row.created_at,
             created_by=row.created_by,
         )

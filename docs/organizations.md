@@ -255,8 +255,8 @@ curl -X PATCH https://cvcpkg.org/v1/orgs/my-team \
 
 ## Storage Limits
 
-Each org has an independent storage budget (default 10 GiB). The server
-tracks cumulative storage as packages are published and deleted.
+Each org has an independent storage budget (default 10 GiB). Usage is the
+total size of the org's bundles that are not yanked.
 
 If a publish would exceed the limit, the server returns `413 Payload Too Large`.
 
@@ -277,8 +277,10 @@ curl -X PATCH https://cvcpkg.org/v1/orgs/my-team \
   -d '{"storage_limit_bytes": 21474836480}'
 ```
 
-An org's usage counts every bundle it published until the bundle is deleted
-(or nuked, or purged by GC); a yanked bundle still counts.
+An org's usage is the size of its live bundles, the same measure as the
+server-wide cap: yanking a bundle frees its bytes under the org's cap at once,
+and unyanking takes them back (an unyank is not refused for going over the
+cap).  The archive stays on disk until the bundle is nuked or purged.
 
 The limit a **new** org starts with is a server-wide setting.  An admin stores
 it in the server's database with
