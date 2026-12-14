@@ -1021,20 +1021,57 @@ class TestDbOrgStore:
         run(_t())
 
     def test_storage_accounting(self):
+        """Usage is the org's live bytes, summed from ``packages``; yanked rows don't count."""
+        from cvcpkg.server.db import OrganizationRow, PackageRow, get_session
         from cvcpkg.server.db_stores import DbOrgStore
+
+        def pkg(name, size, *, org="acme", yanked=False):
+            return PackageRow(
+                name=name,
+                version="1.0",
+                platform="linux",
+                arch="x86_64",
+                sha256=name,
+                archive_url=f"/v1/download/{name}.tar.zst",
+                size_bytes=size,
+                org_slug=org,
+                yanked=yanked,
+            )
 
         async def _t():
             store = DbOrgStore()
             await store.create(
                 slug="acme", display_name="A", created_by="root", storage_limit_bytes=1000
             )
-            await store.update_storage_used("acme", 400)
-            assert (await store.get("acme")).storage_used_bytes == 400
-            assert await store.check_storage_limit("acme", 500) is True
-            assert await store.check_storage_limit("acme", 700) is False
-            # Never goes negative.
-            await store.update_storage_used("acme", -100000)
+            await store.create(slug="zeta", display_name="Z", created_by="root")
             assert (await store.get("acme")).storage_used_bytes == 0
+            async with get_session() as session:
+                session.add_all(
+                    [
+                        pkg("live", 400),
+                        pkg("old", 300, yanked=True),
+                        pkg("other", 999, org="zeta"),
+                        pkg("public", 5000, org=""),
+                    ]
+                )
+            assert await store.storage_used("acme") == 400
+            assert (await store.get("acme")).storage_used_bytes == 400
+            assert await store.check_storage_limit("acme", 600) is True
+            assert await store.check_storage_limit("acme", 601) is False
+            orgs, _ = await store.list_orgs(include_private=True)
+            assert {o.slug: o.storage_used_bytes for o in orgs} == {"acme": 400, "zeta": 999}
+
+            # The legacy counter is still kept, but no longer decides anything.
+            await store.update_storage_used("acme", 100000)
+            assert (await store.get("acme")).storage_used_bytes == 400
+            assert await store.check_storage_limit("acme", 600) is True
+            async with get_session() as session:
+                row = await session.get(OrganizationRow, 1)
+                assert row.slug == "acme" and row.storage_used_bytes == 100000
+            # ...and still never goes negative.
+            await store.update_storage_used("acme", -(10**9))
+            async with get_session() as session:
+                assert (await session.get(OrganizationRow, 1)).storage_used_bytes == 0
 
         run(_t())
 

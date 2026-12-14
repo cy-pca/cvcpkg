@@ -674,6 +674,7 @@ _READS = {
         "is_member",
         "is_owner",
         "check_storage_limit",
+        "storage_used",
     },
 }
 

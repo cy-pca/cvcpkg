@@ -1103,9 +1103,9 @@ def org_set_storage_limit(slug: str, size: str, server: str, token: str):
     """Set organization SLUG's storage cap to SIZE (e.g. 50GiB or a byte count).
 
     Admin only.  The cap is stored on the org's row, so it lasts across
-    restarts.  It counts every byte the org has published that is not yet
-    deleted, yanked bundles included.  New orgs start with the server's
-    org_storage_limit_bytes (see 'cvcpkg server settings').
+    restarts.  It counts the org's live bundles; a yanked bundle stops
+    counting.  New orgs start with the server's org_storage_limit_bytes (see
+    'cvcpkg server settings').
     """
     value = _size_arg(size, "SIZE")
     token = _org_token(token, server)

@@ -678,11 +678,13 @@ def _get_state() -> ServerState:
 
 
 async def _release_org_storage(removed: list[dict]) -> None:
-    """Take *removed* bundles' bytes off their orgs' storage counters.
+    """Take *removed* bundles' bytes off their orgs' legacy storage counters.
 
-    Publish adds a bundle's size to its org's counter and yank leaves it there,
-    so whatever finally deletes the row (delete, cache GC, nuke, retention)
-    subtracts it, once per org.
+    Org caps no longer read ``organizations.storage_used_bytes``: they count
+    the org's live bytes from ``packages`` (``DbOrgStore._live_used``), so a
+    yank frees room at once.  The counter is still kept as before -- publish
+    adds, whatever finally deletes the row subtracts -- only so a rollback to
+    a release that reads it finds it right.  Drop it in a later release.
     """
     if _db_orgs is None:
         return
