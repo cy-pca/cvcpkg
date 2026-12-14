@@ -28,6 +28,77 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
 ---
 
+## v2.5.17
+
+**A release for libcvc's wasi build. `pack` tags a wasi bundle `wasm32`
+(#646), and the recipes this client ships give pegtl a wasi row (#646). With
+2.5.16, libcvc's `pack --from-prefix --platform wasi` made a `wasi/x86_64`
+bundle, which no `install --platform wasi --arch wasm32` matches. And
+`install-deps` left pegtl out as a host tool, because 2.5.16's own recipes
+give it no wasi build, although libcvc's configure requires it. It also brings
+the admin CLI for the server-wide storage settings (#670), and the server and
+recipe changes merged since 2.5.16.** The server changes have run on
+cvcpkg.org since their 2026-12-14 deploys (migration 041 included).
+
+- **`pack` tags wasi bundles `wasm32`** (#646). `_detect_arch_for_platform()`
+  mapped wasm and wasm-mt to `wasm32` but gave wasi the host's arch, so a
+  local `pack --platform wasi` or `pack --from-prefix --platform wasi` produced
+  a bundle tagged with the runner's arch. Fleet jobs were unaffected: they
+  pass the arch.
+
+- **The wasi column builds the packages libcvc needs** (#646, #674). Every
+  wasi job of boost, bzip2, libjpeg-turbo, libpng, libxml2, openssl and xz
+  failed in the 2026-11-02 populate, and freetype, imagemagick and tiff were
+  cancelled behind them.
+  - `_common/env-wasi.sh` (and `.ps1`) builds with standard wasm exception
+    handling (`-fwasm-exceptions -mllvm -wasm-enable-sjlj -mllvm
+    -wasm-use-legacy-eh=false`, linking `-lunwind -lsetjmp`). Without it,
+    wasi-libc's `<setjmp.h>` is an `#error` and C++ can't throw. Programs
+    built against these bundles must run with `wasmtime run -W exceptions=y`.
+  - Executables get an 8 MiB stack (wasm-ld's default is 64 KiB), and the
+    toolchain file moves to the `wasm32-wasip1` triple (`wasi-sdk-p1.cmake`).
+    New `cvc_wasi_cmake_configure` (configure only).
+  - Recipe fixes: bzip2 (`libbz2.a` only), xz (`liblzma` only), libpng (EH;
+    the archive is `libpng16.a`), libjpeg-turbo (EH; its test tools link
+    wasi-libc's getpid emulation), libxml2 (no `dup()`), boost (thread and
+    filesystem built; Boost.Iostreams with zlib only, #674), imagemagick (the
+    wasm build's delegates, with a `wasi-compat/` layer whose process calls
+    just fail), openssl (libraries only), and pegtl (a new wasi row).
+  - All of them, and the deps rebuilt with them (zlib, zstd, lerc, libwebp),
+    are published for wasi/wasm32 on cvcpkg.org since 2026-12-14.
+  - `build-on-dev` also builds a PR's changed recipes that declare a wasi row,
+    as a second `wasi/wasm32` `release/static` DAG, and when a PR changes a
+    wasi file under `recipes/_common/` it pushes every recipe with a wasi row.
+
+- **`cvcpkg server settings` and `cvcpkg org set-storage-limit`** (#670), for
+  admins:
+  - `server settings show [--json]`: each server-wide setting, its source
+    (`db`, `env`, `default` or `runtime`), who stored it and when, and what
+    applies if it is dropped.
+  - `server settings set KEY SIZE` (e.g. `set global_cache_storage_limit_bytes
+    250GiB`) and `server settings unset KEY`.
+  - `org set-storage-limit SLUG SIZE` sets one org's cap.
+
+- **Server** (live on cvcpkg.org since 2026-12-14).
+  - The server-wide caps, `global_cache_storage_limit_bytes` and
+    `org_storage_limit_bytes` (a new org's cap), are stored in the database
+    (#670, migration 041). A stored value wins over the env var, which wins
+    over the built-in default, and nothing is seeded. They used to live in
+    memory only, so a restart dropped a `PATCH /v1/admin/settings` change.
+    That PATCH now validates every value before writing any, refuses unknown
+    keys with a 422, and takes `null` to drop a stored value.
+    `GET /v1/admin/settings` adds each setting's source and fallback.
+  - An org's storage usage is its live bytes, the sum over its non-yanked
+    rows, the global cap's measure (#671). A yank now frees room under the
+    org's cap at once; it used to free room only under the global cap. The
+    old counter column is still maintained, for a rollback, but nothing reads
+    it.
+
+- **Recipes** merged since 2.5.16: the wasi column above (#646, #674);
+  mujoco cvc.5, whose wasm and wasm-mt bundles give their miniz names of their
+  own, so a wasm program can link MuJoCo and assimp together (#672); and qhull
+  cvc.4, whose native bundles ship qhull's licence text (#673).
+
 ## v2.5.16
 
 **A release for two `cvcpkg install` fixes found with txwtf's test environment.
