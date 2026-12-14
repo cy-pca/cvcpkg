@@ -19,6 +19,13 @@ if ($threads -eq 'ON') {
 }
 Write-Host "mujoco: wasm build, MUJOCO_WASM_THREADS=$threads"
 
+# miniz renamed (cvc.5; see build-wasm.sh): wasm\miniz_rename.h forced into
+# every compile.  CMake takes CFLAGS/CXXFLAGS from the environment at its first
+# configure.
+$renameH = (Join-Path $PSScriptRoot 'wasm\miniz_rename.h') -replace '\\', '/'
+$env:CFLAGS   = "$env:CFLAGS -include $renameH".Trim()
+$env:CXXFLAGS = "$env:CXXFLAGS -include $renameH".Trim()
+
 $deps = Invoke-MjFetchDeps
 Install-MjTsc   # --emit-tsd (mujoco.d.ts) needs tsc; see deps.ps1
 New-Item -ItemType Directory -Force -Path $env:CVC_BUILD_DIR | Out-Null
@@ -77,6 +84,17 @@ foreach ($d in $depLibs) {
 }
 # mujoco::render_noop (optional stub mjr_* functions).
 Copy-Item -Force -LiteralPath (Find-MjOne 'librender_noop.a') -Destination (Join-Path $libPriv 'librender_noop.a')
+
+# Its miniz is all renamed (miniz_rename.h above).
+$nm = Join-Path $env:CVC_EMSDK_DIR 'upstream\bin\llvm-nm.exe'
+$plain = @(& $nm -g --defined-only (Join-Path $libPriv 'libminiz.a') | ForEach-Object {
+        $f = -split $_
+        if ($f.Count -ge 3 -and $f[2] -notlike 'cvc_mujoco_*') { $f[2] }
+    } | Sort-Object -Unique)
+if ($plain.Count) { throw "mujoco: libminiz.a defines symbols wasm\miniz_rename.h does not rename: $($plain -join ' ')" }
+$plain = @(& $nm -u (Join-Path $lib 'libmujoco.a') | ForEach-Object { (-split $_)[-1] } |
+    Where-Object { $_ -match '^(mz_|tdefl_|tinfl_|miniz_)' } | Sort-Object -Unique)
+if ($plain.Count) { throw "mujoco: libmujoco.a calls miniz by its own names: $($plain -join ' ')" }
 Copy-Item -Force -Path (Join-Path $env:CVC_SOURCE_DIR 'include\mujoco\*.h') -Destination $inc
 
 $verLine = Select-String -LiteralPath (Join-Path $env:CVC_SOURCE_DIR 'CMakeLists.txt') -Pattern '^\s*VERSION\s+([0-9][0-9.]*)\s*$' |

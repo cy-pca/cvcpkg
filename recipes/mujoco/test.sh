@@ -51,6 +51,13 @@ wasm|wasm-mt)
         echo "  WARN: emsdk/node unavailable, skipping compile+run"
         exit 0
     fi
+    # Its miniz under names of its own (cvc.5), so a program that also links
+    # another miniz (the wasm assimp's zip.c) meets no symbol twice.
+    _clash="$("${EMSDK}/upstream/bin/llvm-nm" -g --defined-only \
+                 "${P}/lib/mujoco/libminiz.a" "${P}/lib/libmujoco.a" 2>/dev/null \
+              | awk 'NF >= 3 { print $3 }' | grep -E '^(mz_|tdefl_|tinfl_|miniz_)' | sort -u || true)"
+    [[ -z "${_clash}" ]] || fail "miniz symbols not renamed: ${_clash}"
+    echo "  OK: its miniz is renamed (cvc_mujoco_*)"
     _mt=()
     [[ "${_plat}" == "wasm-mt" ]] && _mt=(-DCMAKE_C_FLAGS=-pthread -DCMAKE_CXX_FLAGS=-pthread)
     # Emscripten's toolchain sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY, so the
