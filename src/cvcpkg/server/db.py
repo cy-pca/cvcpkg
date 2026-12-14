@@ -395,6 +395,30 @@ class OrgMemberRow(Base):
     )
 
 
+class ServerSettingRow(Base):
+    """One server-wide setting an admin stored with ``PATCH /v1/admin/settings``.
+
+    A row wins over the setting's environment variable, which wins over the
+    built-in default; a setting with no row falls through to the env var.  The
+    keys are ``global_cache_storage_limit_bytes`` (the cap on all non-yanked
+    bytes) and ``org_storage_limit_bytes`` (the cap a new organization starts
+    with; each org's own cap is ``organizations.storage_limit_bytes``).
+    """
+
+    __tablename__ = "server_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_by: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", server_default=""
+    )
+
+
 class PrincipalRow(Base):
     """A human identity, resolved on ``(issuer, subject)``.
 

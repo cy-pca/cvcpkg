@@ -1307,17 +1307,51 @@ Auth: `admin`.  Param: `days`.
 ### `GET /v1/admin/settings`
 
 Current server-wide settings: `global_cache_storage_limit_bytes`,
-`org_storage_limit_bytes`, `max_upload_bytes`, `rate_limit_rpm`.
-Auth: `admin`.
+`org_storage_limit_bytes`, `max_upload_bytes`, `rate_limit_rpm` (each the
+value in force).  Auth: `admin`.
+
+`settings` adds, for the two storage caps, where the value comes from:
+
+```json
+"settings": {
+  "global_cache_storage_limit_bytes": {
+    "value": 322122547200, "source": "db",
+    "env_var": "CVCPKG_GLOBAL_CACHE_STORAGE_LIMIT_BYTES",
+    "updated_at": "2026-12-13T20:00:00+00:00", "updated_by": "admin",
+    "fallback": {"value": 268435456000, "source": "env"}
+  },
+  "org_storage_limit_bytes": {
+    "value": 10737418240, "source": "default",
+    "env_var": "CVCPKG_ORG_STORAGE_LIMIT_BYTES"
+  }
+}
+```
+
+`source` is `db` (an admin stored it), `env` (its env var), `default`, or
+`runtime` (changed in memory on a mirror or a server without a database).
+`fallback` is what applies again if the stored value is dropped.
+`persistent` is `true` when a `PATCH` on this server is stored.
 
 ### `PATCH /v1/admin/settings`
 
-Update settings at runtime. Auth: `admin`.
+Change the storage caps. Auth: `admin`.  `cvcpkg server settings set` and
+`unset` call this.
 
-**Body**: JSON with one or both of `global_cache_storage_limit_bytes`,
-`org_storage_limit_bytes`.  Changes take effect immediately but are
-**not** persisted across restarts — use environment variables for
-permanent configuration.
+**Body**: a JSON object with one or both of `global_cache_storage_limit_bytes`
+(the cap on all non-yanked bytes, `0` = unlimited) and
+`org_storage_limit_bytes` (the cap a new organization starts with).  Each is a
+byte count, a size such as `"250GiB"`, or `null` to drop the stored value.
+Any other key is a `422`.
+
+On a server with a database that is not a mirror, the values are stored in the
+`server_settings` table: they take effect at once, win over the env vars, and
+survive restarts and deploys.  `null` drops the stored value, so the env var
+(or the built-in default) applies again.  A mirror, or a server without a
+database, changes the value in memory only, until the next restart, and
+refuses `null`.  Each change writes one `admin_settings_update` audit entry.
+
+To change one organization's cap, `PATCH /v1/orgs/{slug}` with
+`storage_limit_bytes` (or `cvcpkg org set-storage-limit`).
 
 ### `POST /v1/admin/backup`
 

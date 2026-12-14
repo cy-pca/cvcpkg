@@ -213,6 +213,40 @@ GLOBAL_CACHE_STORAGE_LIMIT_BYTES = parse_size(
     os.environ.get("CVCPKG_GLOBAL_CACHE_STORAGE_LIMIT_BYTES", ""), default=100 * 1024 * 1024 * 1024
 )
 
+# Server-wide settings an admin can change without a redeploy (PATCH
+# /v1/admin/settings), by key: the module global holding the setting's
+# env-var-or-default value, and that env var.  On a server with the database
+# that is not a mirror, a value an admin stored in ``server_settings`` wins
+# over both (see _server_setting).  Elsewhere a PATCH rebinds the module
+# global, in memory only, as it always has.
+_SERVER_SETTINGS: dict[str, tuple[str, str]] = {
+    "global_cache_storage_limit_bytes": (
+        "GLOBAL_CACHE_STORAGE_LIMIT_BYTES",
+        "CVCPKG_GLOBAL_CACHE_STORAGE_LIMIT_BYTES",
+    ),
+    "org_storage_limit_bytes": ("ORG_STORAGE_LIMIT_BYTES", "CVCPKG_ORG_STORAGE_LIMIT_BYTES"),
+}
+
+
+def _env_setting_source(env_var: str) -> str:
+    """``env`` when *env_var* holds a size the server uses, else ``default``.
+
+    The globals above fall back to the default on an empty or unparseable
+    value, so a set but mistyped env var still leaves the default in force.
+    """
+    try:
+        parse_size(os.environ.get(env_var, ""))
+    except ValueError:
+        return "default"
+    return "env"
+
+
+# Where each setting's module global came from: "env" or "default", or
+# "runtime" once a PATCH rebinds it in memory (a mirror, or no database).
+_SERVER_SETTING_SOURCES: dict[str, str] = {
+    key: _env_setting_source(env_var) for key, (_glob, env_var) in _SERVER_SETTINGS.items()
+}
+
 # CORS allowed origins (comma-separated, empty = deny all cross-origin)
 CORS_ALLOWED_ORIGINS = [
     o.strip() for o in os.environ.get("CVCPKG_CORS_ORIGINS", "").split(",") if o.strip()
@@ -565,6 +599,7 @@ _db_audit = None  # DbAuditLog when using DB backend
 _db_packages = None  # DbPackageIndex when using DB backend
 _db_orgs = None  # DbOrgStore when using DB backend
 _db_principals = None  # DbPrincipalStore when using DB backend
+_db_settings = None  # DbServerSettingsStore when using DB backend
 
 
 def _acts_as(actor: TokenRecord, name: str) -> bool:
@@ -658,6 +693,60 @@ async def _release_org_storage(removed: list[dict]) -> None:
             deltas[slug] = deltas.get(slug, 0) + int(d.get("size_bytes") or 0)
     for slug, delta in deltas.items():
         await _db_orgs.update_storage_used(slug, -delta)
+
+
+def _settings_in_db() -> bool:
+    """True when admin settings live in the ``server_settings`` table.
+
+    That is a server with the database that is not a mirror.  A mirror (it
+    takes no publishes) and a server without the database keep the old
+    behaviour: a PATCH changes a setting in memory until the next restart.
+    """
+    return _use_db and _db_settings is not None and not MIRROR_MODE
+
+
+def _env_setting(key: str) -> int:
+    """Setting *key*'s env-var-or-default value (its module global)."""
+    return globals()[_SERVER_SETTINGS[key][0]]
+
+
+async def _server_setting(key: str) -> int:
+    """The value of server-wide setting *key* in force now.
+
+    A value an admin stored in the database wins, then the env var, then the
+    built-in default.  Read on each use rather than cached, so a PATCH reaches
+    every worker at once.
+    """
+    if _settings_in_db():
+        stored = await _db_settings.get(key)
+        if stored is not None:
+            return stored
+    return _env_setting(key)
+
+
+# Largest value a server_settings row (BIGINT) can hold.
+_SETTING_MAX = 2**63 - 1
+
+
+def _parse_setting_value(key: str, raw: object) -> int:
+    """A PATCHed setting value in bytes: a count, or a size like ``"250GiB"``."""
+    val: int | None = None
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        val = raw
+    elif isinstance(raw, float) and raw.is_integer():
+        val = int(raw)
+    elif isinstance(raw, str):
+        try:
+            val = parse_size(raw)
+        except ValueError:
+            val = None
+    if val is None:
+        raise HTTPException(422, f"{key} must be a byte count or a size such as '250GiB'")
+    if val < 0:
+        raise HTTPException(422, f"{key} must be >= 0")
+    if val > _SETTING_MAX:
+        raise HTTPException(422, f"{key} must be at most {_SETTING_MAX}")
+    return val
 
 
 class _AuditCtx:
@@ -2894,6 +2983,7 @@ def create_app(
         global _db_recipes
         global _db_webhooks
         global _db_events, _live_hub
+        global _db_settings
         _START_TIME = time.monotonic()
         sd = state_dir or Path(os.environ.get("CVCPKG_SERVER_STATE_DIR", "/var/lib/cvcpkg-server"))
 
@@ -2922,6 +3012,7 @@ def create_app(
                 DbPackageEventStore,
                 DbPackageIndex,
                 DbRecipeStore,
+                DbServerSettingsStore,
                 DbTagStore,
                 DbTelemetryStore,
                 DbTokenRequestStore,
@@ -2935,6 +3026,7 @@ def create_app(
             _db_audit = DbAuditLog()
             _db_packages = DbPackageIndex()
             _db_orgs = DbOrgStore()
+            _db_settings = DbServerSettingsStore()
             from cvcpkg.server.cli_auth import DbCliAuthStore
             from cvcpkg.server.identities import DbPrincipalStore
             from cvcpkg.server.sessions import DbSessionStore
@@ -5475,9 +5567,10 @@ def create_app(
 
         if _use_db:
             # Check global cache storage limit
-            if GLOBAL_CACHE_STORAGE_LIMIT_BYTES > 0:
+            global_cap = await _server_setting("global_cache_storage_limit_bytes")
+            if global_cap > 0:
                 total_used = await _db_packages.total_storage_bytes()
-                if total_used + size_bytes > GLOBAL_CACHE_STORAGE_LIMIT_BYTES:
+                if total_used + size_bytes > global_cap:
                     tmp_path.unlink(missing_ok=True)
                     raise HTTPException(413, "global cache storage limit exceeded")
 
@@ -5967,9 +6060,10 @@ def create_app(
             # known — parity with /v1/publish.  The chunked path previously
             # skipped these, so large org uploads bypassed the org quota (and
             # the global cap) and went unaccounted in org storage usage.
-            if GLOBAL_CACHE_STORAGE_LIMIT_BYTES > 0:
+            global_cap = await _server_setting("global_cache_storage_limit_bytes")
+            if global_cap > 0:
                 total_used = await _db_packages.total_storage_bytes()
-                if total_used + size_bytes > GLOBAL_CACHE_STORAGE_LIMIT_BYTES:
+                if total_used + size_bytes > global_cap:
                     session.temp_path.unlink(missing_ok=True)
                     _upload_sessions.pop(upload_id, None)
                     raise HTTPException(413, "global cache storage limit exceeded")
@@ -7504,7 +7598,7 @@ def create_app(
                     homepage=body.homepage,
                     is_private=body.is_private,
                     created_by=actor.name,
-                    storage_limit_bytes=ORG_STORAGE_LIMIT_BYTES,
+                    storage_limit_bytes=await _server_setting("org_storage_limit_bytes"),
                 )
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
@@ -8648,55 +8742,108 @@ def create_app(
 
     # ── Admin settings ──────────────────────────────────────
 
+    async def _admin_settings_report() -> dict:
+        """Each server-wide setting's value in force and where it came from."""
+        stored = await _db_settings.get_all() if _settings_in_db() else {}
+        settings: dict[str, dict] = {}
+        for key, (_glob, env_var) in _SERVER_SETTINGS.items():
+            fallback = {"value": _env_setting(key), "source": _SERVER_SETTING_SOURCES[key]}
+            row = stored.get(key)
+            if row is None:
+                settings[key] = {**fallback, "env_var": env_var}
+                continue
+            settings[key] = {
+                "value": row.value,
+                "source": "db",
+                "env_var": env_var,
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+                "updated_by": row.updated_by,
+                # What applies again if the stored value is dropped (PATCH null).
+                "fallback": fallback,
+            }
+        return {
+            **{key: entry["value"] for key, entry in settings.items()},
+            "max_upload_bytes": MAX_UPLOAD_BYTES,
+            "rate_limit_rpm": RATE_LIMIT_RPM,
+            "persistent": _settings_in_db(),
+            "settings": settings,
+        }
+
     @app.get("/v1/admin/settings", tags=["admin"])
     async def get_admin_settings(
         actor: TokenRecord = Depends(require_role(TokenRole.admin)),
     ):
-        """Return current server-wide settings (admin-only)."""
-        return {
-            "global_cache_storage_limit_bytes": GLOBAL_CACHE_STORAGE_LIMIT_BYTES,
-            "org_storage_limit_bytes": ORG_STORAGE_LIMIT_BYTES,
-            "max_upload_bytes": MAX_UPLOAD_BYTES,
-            "rate_limit_rpm": RATE_LIMIT_RPM,
-        }
+        """Return current server-wide settings (admin-only).
+
+        The top-level keys keep their old shape (the value in force).
+        ``settings`` adds, for each setting a PATCH can change, its ``source``:
+        ``db`` (an admin stored it), ``env`` (its env var), ``default``, or
+        ``runtime`` (changed in memory on a mirror or a server without the
+        database).  ``persistent`` says whether a PATCH here is stored.
+        """
+        return await _admin_settings_report()
 
     @app.patch("/v1/admin/settings", tags=["admin"])
     async def update_admin_settings(
         request: Request,
         actor: TokenRecord = Depends(require_role(TokenRole.admin)),
     ):
-        """Update server-wide settings at runtime (admin-only).
+        """Update server-wide settings (admin-only).
 
-        Accepts a JSON body with one or more of:
-        ``global_cache_storage_limit_bytes``, ``org_storage_limit_bytes``.
-        Changes take effect immediately but are **not** persisted across
-        server restarts — use environment variables for permanent config.
+        Accepts a JSON object with one or more of
+        ``global_cache_storage_limit_bytes`` and ``org_storage_limit_bytes``,
+        each a byte count, a size such as ``"250GiB"``, or ``null`` to drop the
+        stored value so the env var (or the default) applies again.
+
+        On a server with the database that is not a mirror, the values are
+        stored in ``server_settings``: they win over the env vars and survive
+        restarts and deploys.  A mirror, or a server without the database,
+        changes them in memory only, until the next restart, and refuses
+        ``null``.
         """
-        global GLOBAL_CACHE_STORAGE_LIMIT_BYTES, ORG_STORAGE_LIMIT_BYTES  # noqa: PLW0603
-
-        body = await request.json()
-        changed: dict[str, int] = {}
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(422, "request body must be a JSON object") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(422, "request body must be a JSON object")
+        unknown = sorted(set(body) - set(_SERVER_SETTINGS))
+        if unknown:
+            raise HTTPException(
+                422,
+                f"not a setting this endpoint changes: {', '.join(unknown)} "
+                f"(it changes {', '.join(_SERVER_SETTINGS)})",
+            )
+        if not body:
+            raise HTTPException(422, "no recognised settings in request body")
+        persist = _settings_in_db()
+        changed: dict[str, int | None] = {}
+        for key, raw in body.items():
+            if raw is None:
+                if not persist:
+                    raise HTTPException(
+                        422,
+                        f"{key}: null drops a stored value, and this server stores none "
+                        "(it is a mirror or has no database)",
+                    )
+                changed[key] = None
+            else:
+                changed[key] = _parse_setting_value(key, raw)
         async with _audit_txn(
             AuditAction.admin_settings_update,
             actor.name,
             "settings",
         ) as ac:
-            if "global_cache_storage_limit_bytes" in body:
-                val = int(body["global_cache_storage_limit_bytes"])
-                if val < 0:
-                    raise HTTPException(422, "global_cache_storage_limit_bytes must be >= 0")
-                GLOBAL_CACHE_STORAGE_LIMIT_BYTES = val
-                changed["global_cache_storage_limit_bytes"] = val
-            if "org_storage_limit_bytes" in body:
-                val = int(body["org_storage_limit_bytes"])
-                if val < 0:
-                    raise HTTPException(422, "org_storage_limit_bytes must be >= 0")
-                ORG_STORAGE_LIMIT_BYTES = val
-                changed["org_storage_limit_bytes"] = val
-            if not changed:
-                raise HTTPException(422, "no recognised settings in request body")
-            ac.detail = str(changed)
-        return {"message": "settings updated", "updated": changed}
+            for key, val in changed.items():
+                if not persist:
+                    globals()[_SERVER_SETTINGS[key][0]] = val
+                    _SERVER_SETTING_SOURCES[key] = "runtime"
+                elif val is None:
+                    await _db_settings.unset(key)
+                else:
+                    await _db_settings.set(key, val, actor.name)
+            ac.detail = f"{changed} stored={'db' if persist else 'memory'}"
+        return {"message": "settings updated", "updated": changed, "persisted": persist}
 
     # ── Org HTML pages ──────────────────────────────────────
 

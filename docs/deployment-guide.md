@@ -54,8 +54,8 @@ curl http://localhost:8420/healthz
 | `TIMEZONE` | `UTC` | Container timezone |
 | `CVCPKG_MAX_UPLOAD_BYTES` | `4294967296` | Max bundle upload size (4 GiB). Accepts `8GB`/`512MB`; same as `cvcpkg-server run --max-upload-bytes`. |
 | `CVCPKG_RATE_LIMIT_RPM` | `300` | Rate limit: requests/min per client IP on write endpoints (publish, upload, register, telemetry); `0` disables. `docker-compose.production.yml` passes the same `300` default. |
-| `CVCPKG_GLOBAL_CACHE_STORAGE_LIMIT_BYTES` | `100GiB` | Cap on the total size of all non-yanked bundles; a publish past it gets 413. `0` = unlimited. Accepts `250GB`. Yanked bundles still use disk until nuked, so size the disk above the cap. |
-| `CVCPKG_ORG_STORAGE_LIMIT_BYTES` | `10GiB` | Storage quota given to each new organization. Accepts `50GB`. |
+| `CVCPKG_GLOBAL_CACHE_STORAGE_LIMIT_BYTES` | `100GiB` | Cap on the total size of all non-yanked bundles; a publish past it gets 413. `0` = unlimited. Accepts `250GB`. Yanked bundles still use disk until nuked, so size the disk above the cap. A value an admin stores with `cvcpkg server settings set` wins over this. |
+| `CVCPKG_ORG_STORAGE_LIMIT_BYTES` | `10GiB` | Storage quota given to each new organization. Accepts `50GB`. A value an admin stores with `cvcpkg server settings set` wins over this. |
 | `CVCPKG_YANK_RETENTION_DAYS` | `0` | Purge a yanked bundle's row and archive this many days after its yank; `0` never purges. Goes by yank age, not by use. |
 | `CVCPKG_YANK_GC_INTERVAL` | `21600` | Seconds between yank-retention GC runs. |
 | `CVCPKG_CORS_ORIGINS` | *(empty)* | Comma-separated allowed CORS origins, for every endpoint and with `Authorization`. Any origin may already GET or HEAD the public reads (`/v1/catalog`, `/v1/packages...`, `/v1/download/...`) and the OAuth metadata (`/.well-known/...`) without credentials. A browser page that signs in (cypkg's, `https://cy-pca.github.io`) must be listed: it calls the token endpoint and the API with `fetch`. |

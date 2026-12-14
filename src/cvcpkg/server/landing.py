@@ -6038,10 +6038,12 @@ cvcpkg logout</code></pre></div>
       </h2>
       <p class="has-text-grey-lighter mb-4">
         Organizations let teams publish and manage packages under a shared
-        namespace. Each org has a configurable storage quota (default
-        <strong class="has-text-white">10&nbsp;GiB</strong>) set by the
-        <code>CVCPKG_ORG_STORAGE_LIMIT_BYTES</code> environment variable.
-        Admins can adjust the limit per-org via the API.
+        namespace. Each org has a storage quota; a new org starts with the
+        server's default (<strong class="has-text-white">10&nbsp;GiB</strong>
+        unless an admin changed it with
+        <code>cvcpkg server settings set org_storage_limit_bytes</code>).
+        Admins can adjust one org's limit with
+        <code>cvcpkg org set-storage-limit</code> or the API.
       </p>
       <p class="has-text-grey-lighter mb-4">
         You create and administer organizations two ways: from the
@@ -6307,7 +6309,8 @@ cvcpkg builds list --server https://cvcpkg.org --token cvctok_...
                 <td>Write-endpoint rate limit (requests/min, 0 = disabled)</td></tr>
             <tr><td><code>CVCPKG_ORG_STORAGE_LIMIT_BYTES</code></td>
                 <td>10 GiB</td>
-                <td>Default per-organization storage quota</td></tr>
+                <td>Default per-organization storage quota (a value stored with
+                    <code>cvcpkg server settings set</code> wins)</td></tr>
             <tr><td><code>CVCPKG_CORS_ORIGINS</code></td>
                 <td><em>empty</em></td>
                 <td>Comma-separated allowed CORS origins</td></tr>
