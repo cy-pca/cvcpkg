@@ -31,6 +31,8 @@ recipe:
   # cvc.11: wasm and wasm-mt rebuilt with -fwasm-exceptions (EMCC_CFLAGS in _common/env-wasm.sh).
   #   The published wasm objects use Emscripten's JS setjmp/longjmp, which can't link with
   #   wasm-exceptions code.
+  # wasi (still cvc.11): Boost.Iostreams pinned to zlib, as build.sh does.  No bump: boost was
+  #   never published for wasi (the 2026-12-14 populate failed on a stray zstd CMake config).
   cvc_revision: 11
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
