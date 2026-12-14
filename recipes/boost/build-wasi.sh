@@ -49,8 +49,17 @@ source "${SCRIPT_DIR}/../_common/env-wasi.sh"
 export CFLAGS="${CFLAGS} -DHAVE_MMAP=0 -DMORECORE_CANNOT_TRIM=1"
 export CXXFLAGS="${CXXFLAGS} -DHAVE_MMAP=0 -DMORECORE_CANNOT_TRIM=1 -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN"
 
+# Boost.Iostreams keeps zlib only, the dependency this recipe declares, as in
+# build.sh.  Left on, its bzip2/lzma/zstd probes take whatever CMake config
+# the prefix happens to hold: the 2026-12-14 wasi populate failed at
+# "imported target zstd::libzstd_static references ... lib/libzstd.a but this
+# file does not exist", from a zstd config nothing in this recipe installed.
 cvc_cmake_build \
     -DBOOST_ENABLE_CMAKE=ON \
     -DBUILD_TESTING=OFF \
     -DBOOST_INSTALL_LAYOUT=system \
-    -DBOOST_EXCLUDE_LIBRARIES="context;coroutine;fiber;stacktrace;asio;cobalt;log;process;beast;contract;test;locale;wave"
+    -DBOOST_EXCLUDE_LIBRARIES="context;coroutine;fiber;stacktrace;asio;cobalt;log;process;beast;contract;test;locale;wave" \
+    -DBOOST_IOSTREAMS_ENABLE_ZLIB=ON \
+    -DBOOST_IOSTREAMS_ENABLE_BZIP2=OFF \
+    -DBOOST_IOSTREAMS_ENABLE_LZMA=OFF \
+    -DBOOST_IOSTREAMS_ENABLE_ZSTD=OFF
