@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import yaml
 
@@ -3854,18 +3854,28 @@ def check_relocatable(
     )
 
 
-def _build_deterministic_tar(staging_dir: Path) -> bytes:
-    """Build an uncompressed tar of *staging_dir* in memory, deterministically.
+#: Read size when copying a staged file into an archive member.
+_ARCHIVE_COPY_BUFSIZE = 1 << 20
+
+
+def _write_deterministic_tar(staging_dir: Path, fileobj: BinaryIO) -> None:
+    """Stream an uncompressed tar of *staging_dir* into *fileobj*, deterministically.
 
     Zeroes mtime/uid/gid/uname/gname on every member over a sorted rglob so the
     byte stream is reproducible across machines.  Shared by every tar-based
     writer; the compressor wrapped around it (gzip/xz/bz2) must itself embed no
     timestamp for the resulting archive SHA-256 to stay reproducible.
-    """
-    import io
 
-    tar_buf = io.BytesIO()
-    with tarfile.open(fileobj=tar_buf, mode="w") as tf:
+    *fileobj* is the compressor writing to the output file, so member data goes
+    through in ``_ARCHIVE_COPY_BUFSIZE`` pieces and packing needs no more memory
+    than the compressor's own state, whatever the bundle's size.  (Building the
+    tar in a BytesIO first held the whole payload, then a second copy of it, and
+    killed small builders packing multi-GB noarch models.)  The archive bytes do
+    not change: zlib, liblzma and libbz2 emit the same stream however the input
+    is split when nothing flushes in between, and tarfile writes the same blocks
+    to any file object.
+    """
+    with tarfile.open(fileobj=fileobj, mode="w", copybufsize=_ARCHIVE_COPY_BUFSIZE) as tf:
         for entry in sorted(staging_dir.rglob("*")):
             arcname = str(entry.relative_to(staging_dir))
             info = tf.gettarinfo(str(entry), arcname=arcname)
@@ -3880,7 +3890,6 @@ def _build_deterministic_tar(staging_dir: Path) -> bytes:
                     tf.addfile(info, fobj)
             else:
                 tf.addfile(info)
-    return tar_buf.getvalue()
 
 
 def _archive_tar_gz(staging_dir: Path, output: Path) -> str:
@@ -3888,10 +3897,10 @@ def _archive_tar_gz(staging_dir: Path, output: Path) -> str:
     import gzip
 
     # gzip with mtime=0 so the gzip header is reproducible across machines.
-    raw = _build_deterministic_tar(staging_dir)
+    # The header also names the output file (fileobj's name, minus .gz).
     with open(output, "wb") as f_out:
         with gzip.GzipFile(fileobj=f_out, mode="wb", mtime=0) as gz:
-            gz.write(raw)
+            _write_deterministic_tar(staging_dir, gz)
     return _sha256_file(output)
 
 
@@ -3900,8 +3909,11 @@ def _archive_tar_xz(staging_dir: Path, output: Path) -> str:
     import lzma
 
     # xz embeds no per-stream timestamp, so compressing the deterministic tar
-    # bytes is itself reproducible.
-    output.write_bytes(lzma.compress(_build_deterministic_tar(staging_dir)))
+    # bytes is itself reproducible.  LZMAFile's defaults (FORMAT_XZ, CRC64,
+    # preset 6) are lzma.compress()'s, which earlier releases used.
+    with open(output, "wb") as f_out:
+        with lzma.LZMAFile(f_out, mode="wb") as xz:
+            _write_deterministic_tar(staging_dir, xz)
     return _sha256_file(output)
 
 
@@ -3910,8 +3922,11 @@ def _archive_tar_bz2(staging_dir: Path, output: Path) -> str:
     import bz2
 
     # bz2 embeds no per-stream timestamp, so compressing the deterministic tar
-    # bytes is itself reproducible.
-    output.write_bytes(bz2.compress(_build_deterministic_tar(staging_dir)))
+    # bytes is itself reproducible.  BZ2File's default level (9) is
+    # bz2.compress()'s, which earlier releases used.
+    with open(output, "wb") as f_out:
+        with bz2.BZ2File(f_out, mode="wb") as bz:
+            _write_deterministic_tar(staging_dir, bz)
     return _sha256_file(output)
 
 
@@ -3924,8 +3939,12 @@ def _archive_zip(staging_dir: Path, output: Path) -> str:
                 # Zero timestamp for reproducibility
                 info = zipfile.ZipInfo(arcname, date_time=(2000, 1, 1, 0, 0, 0))
                 info.compress_type = zipfile.ZIP_DEFLATED
-                with open(entry, "rb") as f:
-                    zf.writestr(info, f.read())
+                # Stream the file in rather than writestr() it whole.  Setting
+                # file_size first is what writestr() does too: ZipFile picks
+                # zip64 from it, so the bytes match what writestr() wrote.
+                info.file_size = entry.stat().st_size
+                with open(entry, "rb") as src, zf.open(info, mode="w") as dst:
+                    shutil.copyfileobj(src, dst, _ARCHIVE_COPY_BUFSIZE)
     return _sha256_file(output)
 
 

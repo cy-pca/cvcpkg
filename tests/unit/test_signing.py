@@ -142,6 +142,30 @@ class TestSigning:
         sig2 = sign_bytes(b"bbb", keys_dir / "k.key")
         assert sig1.sig_b64 != sig2.sig_b64
 
+    def test_sign_file_hashes_in_chunks_to_the_same_digest(
+        self, sample_key: KeyInfo, keys_dir: Path, tmp_path: Path
+    ) -> None:
+        """sign_file/verify_file read the archive in chunks, not whole, and
+        still sign the SHA-256 of the full contents (Ed25519 is deterministic,
+        so the signature equals sign_bytes over the same data)."""
+        import hashlib
+        import random
+
+        from cvcpkg.signing import _sha256_digest_file
+
+        data = random.Random(294).randbytes(2 * (1 << 20) + 12_345)  # > 2 chunks
+        big = tmp_path / "big.tar.gz"
+        big.write_bytes(data)
+        empty = tmp_path / "empty"
+        empty.write_bytes(b"")
+
+        assert _sha256_digest_file(big) == hashlib.sha256(data).digest()
+        assert _sha256_digest_file(empty) == hashlib.sha256(b"").digest()
+        sig = sign_file(big, keys_dir / "test.key")
+        assert sig.sig_b64 == sign_bytes(data, keys_dir / "test.key").sig_b64
+        assert verify_file(big, sig, keys_dir).fingerprint == sample_key.fingerprint
+        assert verify_bytes(data, sig, keys_dir).fingerprint == sample_key.fingerprint
+
 
 # ── Signature file I/O ──────────────────────────────────────────
 

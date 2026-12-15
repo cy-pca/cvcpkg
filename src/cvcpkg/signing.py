@@ -276,6 +276,20 @@ def import_public_key(
 # ── Signing ─────────────────────────────────────────────────────
 
 
+def _sha256_digest_file(file_path: Path) -> bytes:
+    """SHA-256 of a file's contents, read in 1 MiB chunks.
+
+    Same digest as ``hashlib.sha256(file_path.read_bytes())`` without holding
+    the whole archive in memory (multi-GB bundles are signed and verified on
+    small builders and consumer machines).
+    """
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.digest()
+
+
 def sign_file(
     file_path: Path,
     key_path: Path,
@@ -291,7 +305,7 @@ def sign_file(
     pub = priv.public_key()
     fp = _pub_fingerprint(pub)
 
-    digest = hashlib.sha256(file_path.read_bytes()).digest()
+    digest = _sha256_digest_file(file_path)
     sig_bytes = priv.sign(digest)
     sig_b64 = base64.urlsafe_b64encode(sig_bytes).decode().rstrip("=")
 
@@ -354,8 +368,7 @@ def verify_file(
     Returns the ``KeyInfo`` of the key that validated the signature.
     Raises ``SigningError`` if no trusted key can verify the sig.
     """
-
-    digest = hashlib.sha256(file_path.read_bytes()).digest()
+    digest = _sha256_digest_file(file_path)
     return _verify_digest(digest, sig, keys_dir)
 
 
