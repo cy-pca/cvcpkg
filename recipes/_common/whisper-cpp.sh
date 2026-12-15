@@ -71,12 +71,20 @@ wcpp_build() {
         cpu) ;;
         cuda)
             # The cuda-toolkit and cuda-cublas build dependencies lay the
-            # toolkit out under <deps prefix>/cuda.  Name it explicitly so a
-            # system toolkit on the builder is never picked up instead.
+            # toolkit out under <prefix>/cuda.  Name it explicitly so a system
+            # toolkit on the builder is never picked up instead.  A fleet job
+            # or `cvcpkg install` puts both in the deps prefix; `cvcpkg build
+            # --with-deps` puts cuda-toolkit (build-only) in the build prefix
+            # and cuda-cublas (also a runtime dep) in the deps prefix.
             : "${CVC_DEPS_PREFIX:?CVC_DEPS_PREFIX must be set}"
-            local cuda="${CVC_DEPS_PREFIX}/cuda"
-            [ -x "${cuda}/bin/nvcc" ] || _wcpp_die "no nvcc at ${cuda}/bin/nvcc (cuda-toolkit build dependency)"
-            [ -f "${cuda}/include/cublas_v2.h" ] || _wcpp_die "no cuBLAS headers under ${cuda}/include (cuda-cublas build dependency)"
+            local cuda="" cublas_inc="" root
+            for root in "${CVC_DEPS_PREFIX}" "${CVC_BUILD_PREFIX:-}"; do
+                [ -n "${root}" ] || continue
+                [ -z "${cuda}" ] && [ -x "${root}/cuda/bin/nvcc" ] && cuda="${root}/cuda"
+                [ -z "${cublas_inc}" ] && [ -f "${root}/cuda/include/cublas_v2.h" ] && cublas_inc="${root}/cuda/include"
+            done
+            [ -n "${cuda}" ] || _wcpp_die "no cuda/bin/nvcc in ${CVC_DEPS_PREFIX} or ${CVC_BUILD_PREFIX:-the build prefix} (cuda-toolkit build dependency)"
+            [ -n "${cublas_inc}" ] || _wcpp_die "no cuda/include/cublas_v2.h in ${CVC_DEPS_PREFIX} or ${CVC_BUILD_PREFIX:-the build prefix} (cuda-cublas build dependency)"
             # The architecture list is ggml's own default for CUDA 12.9
             # (CMAKE_CUDA_ARCHITECTURES unset, GGML_NATIVE=OFF): PTX for
             # 50/61/70/75/80/90, SASS for 86, 89, 120a and 121a.
@@ -86,6 +94,19 @@ wcpp_build() {
                 -DCUDAToolkit_ROOT="${cuda}"
                 -DCMAKE_CUDA_COMPILER="${cuda}/bin/nvcc"
             )
+            # cuda-cublas puts its Linux libraries in <prefix>/lib, not beside
+            # the toolkit's in cuda/lib64, so name them for FindCUDAToolkit.
+            # When it sits in another prefix than the toolkit, its headers are
+            # not under CUDAToolkit_INCLUDE_DIRS either.
+            local lib cublas_root="${cublas_inc%/cuda/include}"
+            for lib in cublas cublasLt; do
+                [ -e "${cublas_root}/lib/lib${lib}.so" ] \
+                    || _wcpp_die "no lib/lib${lib}.so in ${cublas_root} (cuda-cublas build dependency)"
+                args+=("-DCUDA_${lib}_LIBRARY=${cublas_root}/lib/lib${lib}.so")
+            done
+            if [ "${cublas_inc}" != "${cuda}/include" ]; then
+                args+=("-DCMAKE_CUDA_FLAGS=-I${cublas_inc}")
+            fi
             ;;
         *) _wcpp_die "unknown variant '${variant}'" ;;
     esac
