@@ -25,7 +25,8 @@ recipe:
     microphone programs whisper-stream (live transcription), whisper-command
     (voice commands) and whisper-lsp, which capture audio through SDL2.  The
     shared build compiles one ggml CPU backend per instruction-set level
-    (x86_64: SSE4.2 up to AVX-512 and AMX; arm64: ARMv8.0 up to SVE2/SME) and
+    (x86_64: SSE4.2 up to AVX-512 and AMX; arm64: ARMv8.0 up to SVE2, plus
+    ARMv9.2/SME when the compiler supports it) and
     loads the best one the running CPU supports, so one bundle runs on any
     CPU of its architecture.  macOS adds the Metal and Accelerate (BLAS)
     backends.  whisper-cpp-cuda is the same build plus the CUDA backend, for
@@ -48,10 +49,13 @@ source:
 # out.  ggml-module-dir.patch: ggml also looks for its backend modules in
 # <libdir>/../bin (beside ggml.dll on Windows), found with dladdr: it finds the
 # program's own directory only on Linux, macOS and Windows, and on FreeBSD
-# only with procfs mounted.
+# only with procfs mounted.  ggml-arm-sme-check.patch: the Linux arm64
+# ARMv9.2 + SME CPU backends are built only when the compiler takes their
+# -march (GCC 14+); the arm64 runners' GCC 11 rejects it.
 patches:
   - no-talk-llama.patch
   - ggml-module-dir.patch
+  - ggml-arm-sme-check.patch
 
 depends:
   build:
