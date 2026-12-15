@@ -1,6 +1,13 @@
 #!/usr/bin/env pwsh
+#Requires -Version 5.1
 # recipes/cuda-cublas/build.ps1 — lay out NVIDIA cuBLAS and cuBLASLt from
 # NVIDIA's own redist archive on Windows.
+#
+# Runs under pwsh 7 or Windows PowerShell 5.1 (the #Requires line lets cvcpkg
+# use 5.1 on a host without pwsh 7), so it sticks to cmdlets both have.  This
+# script runs on every machine that installs whisper-cpp-cuda (cuBLAS is its
+# runtime dependency and is never published), not only on builders, and a
+# stock Windows 10/11 has 5.1 but not pwsh 7.
 #
 # Same contract as recipes/cuda-toolkit: `redistributable: false`, so this
 # runs only on the machine installing the recipe; the archive comes from
