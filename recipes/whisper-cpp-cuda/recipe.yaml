@@ -75,6 +75,10 @@ depends:
   host_tools: []
 
 build:
+  # ggml-cuda compiles every quantized matmul kernel for 10 GPU architectures:
+  # 73 min on a 4-core hosted Linux runner, and the Windows fleet job
+  # (MSVC + nvcc) was reaped at the 2 h default at step ~270 of 370.
+  timeout_seconds: 21600
   matrix:
     - platform: linux
       arch: [x86_64]
