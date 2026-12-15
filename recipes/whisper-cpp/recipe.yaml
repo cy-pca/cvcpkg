@@ -1,0 +1,137 @@
+schema_version: 1
+
+recipe:
+  name: whisper-cpp
+  upstream_version: "1.9.6"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/ggml-org/whisper.cpp
+  # The top-level LICENSE (MIT, "The ggml authors") covers whisper.cpp and the
+  # ggml copy it builds from (ggml/ carries no licence file of its own).  The
+  # header-only libraries the example programs compile in carry their licences
+  # in their own text: miniaudio.h and stb_vorbis.c (public domain or MIT-0 /
+  # MIT), json.hpp (MIT) and httplib.h (MIT).
+  license: MIT
+  tags: [audio, speech, ml, inference]
+  description: >-
+    whisper.cpp, ggml's C/C++ inference engine for OpenAI's Whisper speech
+    recognition models and NVIDIA's Parakeet TDT models.  Ships libwhisper,
+    libparakeet and the ggml libraries they run on, with their headers, CMake
+    packages (whisper, parakeet, ggml) and pkg-config files, and the programs
+    whisper-cli, whisper-server, whisper-bench, whisper-quantize,
+    whisper-vad-speech-segments, parakeet-cli and parakeet-quantize.  The
+    shared build compiles one ggml CPU backend per instruction-set level
+    (x86_64: SSE4.2 up to AVX-512 and AMX; arm64: ARMv8.0 up to SVE2/SME) and
+    loads the best one the running CPU supports, so one bundle runs on any
+    CPU of its architecture.  macOS adds the Metal and Accelerate (BLAS)
+    backends.  Models are separate packages: whisper-cpp-model-<name> (the
+    ggml files from huggingface.co/ggerganov/whisper.cpp) and
+    whisper-cpp-vad-silero-<version>.  share/whisper-cpp/samples/jfk.wav is
+    upstream's test recording.
+
+source:
+  # GitHub's archive of the v1.9.6 tag (2026-11-23).
+  type: tarball
+  url: https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz
+  sha256: "7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build:
+    - cmake
+    - ninja
+  # ggml is built from the copy in the source tree and installed with it.
+  # Audio decoding (WAV, MP3, FLAC, Ogg Vorbis) is compiled into the programs.
+  runtime: []
+  host_tools: []
+
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+    - platform: macos
+      script: build.sh
+      env:
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+    - platform: freebsd
+      script: build.sh
+    - platform: openbsd
+      script: build.sh
+    - platform: netbsd
+      script: build.sh
+    - platform: windows
+      script: build.ps1
+
+package:
+  files:
+    - include/whisper.h
+    - include/parakeet.h
+    - include/ggml.h
+    - include/ggml-backend.h
+    - include/ggml-cpu.h
+    # Unix globs match the shared (.so/.dylib) and static (.a) libraries alike;
+    # on Windows the .lib is the import library of the shared build's DLL in
+    # bin/ and the archive of the static build.
+    - { glob: "lib/libwhisper*", platforms: [linux, macos, freebsd, openbsd, netbsd] }
+    - { glob: "lib/libparakeet*", platforms: [linux, macos, freebsd, openbsd, netbsd] }
+    - { glob: "lib/libggml.*", platforms: [linux, macos, freebsd, openbsd, netbsd] }
+    - { glob: "lib/libggml-base*", platforms: [linux, macos, freebsd, openbsd, netbsd] }
+    - { glob: "lib/whisper.lib", platforms: [windows] }
+    - { glob: "lib/parakeet.lib", platforms: [windows] }
+    - { glob: "lib/ggml.lib", platforms: [windows] }
+    - { glob: "lib/ggml-base.lib", platforms: [windows] }
+    - bin/whisper-cli*
+    - bin/whisper-server*
+    - bin/whisper-bench*
+    - bin/whisper-quantize*
+    - bin/whisper-vad-speech-segments*
+    - bin/parakeet-cli*
+    - bin/parakeet-quantize*
+    - lib/cmake/whisper/
+    - lib/cmake/parakeet/
+    - lib/cmake/ggml/
+    - lib/pkgconfig/whisper.pc
+    - lib/pkgconfig/parakeet.pc
+    - share/whisper-cpp/samples/jfk.wav
+  cmake_packages:
+    - { name: whisper, targets: ["whisper"] }
+    - { name: parakeet, targets: ["parakeet"] }
+    - { name: ggml, targets: ["ggml::ggml", "ggml::ggml-base"] }
+  pkg_config:
+    - whisper
+    - parakeet
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Transcribing"
+    description: >-
+      Install a model package (whisper-cpp-model-base-en, say) and run
+      whisper-cli -m <prefix>/share/whisper-cpp/models/ggml-base.en.bin
+      -f <prefix>/share/whisper-cpp/samples/jfk.wav.  Input may be WAV, MP3,
+      FLAC or Ogg Vorbis.  For voice-activity detection add
+      --vad --vad-model <prefix>/share/whisper-cpp/models/ggml-silero-v6.2.0.bin
+      (package whisper-cpp-vad-silero-v6-2-0).
+  - title: "CPU backends are loaded at run time"
+    description: >-
+      The shared build is configured with GGML_BACKEND_DL and
+      GGML_CPU_ALL_VARIANTS: the CPU backends (and on macOS the Metal and BLAS
+      backends) are modules in bin/ (libggml-cpu-<level>.so/.dylib,
+      ggml-cpu-<level>.dll), not linked into libggml.  The shipped programs call
+      ggml_backend_load_all(), which looks in the program's own directory.  A
+      program of your own that links libwhisper must load them too before
+      whisper_init_*: ggml_backend_load_all_from_path("<prefix>/bin"), or
+      ggml_backend_load_all() when it runs from <prefix>/bin.  Without that,
+      initialisation finds no CPU backend and fails.  The static build
+      (CVC_LINK=static) links one portable CPU backend instead (x86_64: SSE4.2
+      only; arm64: ARMv8.0), which is much slower.
+  - title: "Not built"
+    description: >-
+      GPU backends other than Metal (CUDA, Vulkan, SYCL), Core ML and OpenVINO
+      encoders, and the SDL2 programs (whisper-stream, whisper-command,
+      whisper-talk-llama).
