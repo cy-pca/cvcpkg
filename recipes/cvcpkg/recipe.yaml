@@ -4,13 +4,14 @@ recipe:
   # The latest cvcpkg-v* release.  This recipe cannot pin the commit it lives
   # in, so it pins the release TAG's source tarball and is bumped after each
   # release, like any upstream (docs/operator-runbook.md, "Cutting a release").
-  upstream_version: "2.5.17"
-  # 2.5.17: the release that carries #646 to the fleet and the installers:
-  # `pack` tags a wasi bundle wasm32, and the bundled recipes give pegtl a wasi
-  # row, both of which libcvc's wasi build needs. Also the admin CLI for the
-  # server-wide storage settings (#670). The single-file builders self-update
-  # from this package. Its Windows build still needs pyinstaller-cp312 cvc.5,
-  # whose bootloader is compiled from source (#609, 2.5.14).
+  upstream_version: "2.5.18"
+  # 2.5.18: recipes only. Its bundled recipes include cuda-cublas (#677,
+  # #679), which is redistributable: false, so `cvcpkg install
+  # whisper-cpp-cuda` can build it locally; 2.5.17's bundled set predates it
+  # and failed with "no candidate for 'cuda-cublas'". The single-file builders
+  # self-update from this package. Its Windows build still needs
+  # pyinstaller-cp312 cvc.5, whose bootloader is compiled from source (#609,
+  # 2.5.14).
   cvc_revision: 1
 
   maintainer: "cvcpkg group"
@@ -32,8 +33,8 @@ recipe:
 # GitHub assets are (.github/workflows/cvcpkg-standalone.yml).
 source:
   type: tarball
-  url: https://github.com/cy-pca/cvcpkg/archive/refs/tags/cvcpkg-v2.5.17.tar.gz
-  sha256: "a4065d8562d8276d1d93b13569fb0bb1209b4eb97ea70c879e8886ca5cb4ffe6"
+  url: https://github.com/cy-pca/cvcpkg/archive/refs/tags/cvcpkg-v2.5.18.tar.gz
+  sha256: "40f559651b62e1352b2dcd40d05b44f20d88e14b671e31c189d1b9a8949a5197"
   strip_components: 1
 
 # Every edge is BUILD-only: PyInstaller copies the interpreter, the stdlib and
