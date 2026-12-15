@@ -21,13 +21,18 @@ recipe:
     libparakeet and the ggml libraries they run on, with their headers, CMake
     packages (whisper, parakeet, ggml) and pkg-config files, and the programs
     whisper-cli, whisper-server, whisper-bench, whisper-quantize,
-    whisper-vad-speech-segments, parakeet-cli and parakeet-quantize.  The
+    whisper-vad-speech-segments, parakeet-cli and parakeet-quantize, and the
+    microphone programs whisper-stream (live transcription), whisper-command
+    (voice commands) and whisper-lsp, which capture audio through SDL2.  The
     shared build compiles one ggml CPU backend per instruction-set level
     (x86_64: SSE4.2 up to AVX-512 and AMX; arm64: ARMv8.0 up to SVE2/SME) and
     loads the best one the running CPU supports, so one bundle runs on any
     CPU of its architecture.  macOS adds the Metal and Accelerate (BLAS)
-    backends.  Models are separate packages: whisper-cpp-model-<name> (the
-    ggml files from huggingface.co/ggerganov/whisper.cpp) and
+    backends.  whisper-cpp-cuda is the same build plus the CUDA backend, for
+    Linux and Windows hosts with an NVIDIA GPU.  Models are separate
+    packages: whisper-cpp-model-<name> (the ggml files from
+    huggingface.co/ggerganov/whisper.cpp),
+    whisper-cpp-model-parakeet-<name> (for parakeet-cli) and
     whisper-cpp-vad-silero-<version>.  share/whisper-cpp/samples/jfk.wav is
     upstream's test recording.
 
@@ -38,15 +43,28 @@ source:
   sha256: "7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445"
   strip_components: 1
 
-patches: []
+# no-talk-llama.patch: talk-llama (the fourth SDL2 program) fetches llama.cpp
+# from GitHub at configure time and builds a second ggml with it, so it is left
+# out.  ggml-module-dir.patch: ggml also looks for its backend modules in
+# <libdir>/../bin (beside ggml.dll on Windows), found with dladdr: it finds the
+# program's own directory only on Linux, macOS and Windows, and on FreeBSD
+# only with procfs mounted.
+patches:
+  - no-talk-llama.patch
+  - ggml-module-dir.patch
 
 depends:
   build:
     - cmake
     - ninja
+    - sdl2
   # ggml is built from the copy in the source tree and installed with it.
   # Audio decoding (WAV, MP3, FLAC, Ogg Vorbis) is compiled into the programs.
-  runtime: []
+  # SDL2 is the microphone programs' audio capture (on Linux and the BSDs it
+  # dlopens ALSA, PulseAudio, PipeWire, JACK or sndio, which sdl2 brings).
+  # Only those three programs link it; the libraries do not.
+  runtime:
+    - sdl2
   host_tools: []
 
 build:
@@ -91,6 +109,9 @@ package:
     - bin/whisper-vad-speech-segments*
     - bin/parakeet-cli*
     - bin/parakeet-quantize*
+    - bin/whisper-stream*
+    - bin/whisper-command*
+    - bin/whisper-lsp*
     - lib/cmake/whisper/
     - lib/cmake/parakeet/
     - lib/cmake/ggml/
@@ -117,21 +138,32 @@ notes:
       FLAC or Ogg Vorbis.  For voice-activity detection add
       --vad --vad-model <prefix>/share/whisper-cpp/models/ggml-silero-v6.2.0.bin
       (package whisper-cpp-vad-silero-v6-2-0).
+  - title: "Live transcription from the microphone"
+    description: >-
+      whisper-stream -m <prefix>/share/whisper-cpp/models/ggml-base.en.bin
+      transcribes the default capture device continuously (--step and
+      --length set the window, -c picks another device, -vth turns on its
+      simple voice detection).  whisper-command listens for spoken commands
+      (-cmd <file> for a fixed list) and whisper-lsp serves them over
+      JSON-RPC on stdin/stdout.  On Linux and the BSDs SDL picks the audio
+      system at run time (PipeWire, PulseAudio, ALSA, JACK, sndio; set
+      SDL_AUDIODRIVER to force one).
   - title: "CPU backends are loaded at run time"
     description: >-
       The shared build is configured with GGML_BACKEND_DL and
       GGML_CPU_ALL_VARIANTS: the CPU backends (and on macOS the Metal and BLAS
       backends) are modules in bin/ (libggml-cpu-<level>.so/.dylib,
-      ggml-cpu-<level>.dll), not linked into libggml.  The shipped programs call
-      ggml_backend_load_all(), which looks in the program's own directory.  A
-      program of your own that links libwhisper must load them too before
-      whisper_init_*: ggml_backend_load_all_from_path("<prefix>/bin"), or
-      ggml_backend_load_all() when it runs from <prefix>/bin.  Without that,
-      initialisation finds no CPU backend and fails.  The static build
+      ggml-cpu-<level>.dll), not linked into libggml.  ggml_backend_load_all(),
+      which the shipped programs call, looks in the program's directory, the
+      current directory and (a cvcpkg patch) <prefix>/bin, found from where
+      libggml was loaded, so a program of your own that links libwhisper finds
+      them too, as long as it calls ggml_backend_load_all() before
+      whisper_init_*.  Without that call initialisation finds no CPU backend
+      and fails.  The static build
       (CVC_LINK=static) links one portable CPU backend instead (x86_64: SSE4.2
       only; arm64: ARMv8.0), which is much slower.
   - title: "Not built"
     description: >-
-      GPU backends other than Metal (CUDA, Vulkan, SYCL), Core ML and OpenVINO
-      encoders, and the SDL2 programs (whisper-stream, whisper-command,
-      whisper-talk-llama).
+      GPU backends other than Metal (Vulkan, SYCL, HIP; CUDA is the
+      whisper-cpp-cuda package), Core ML and OpenVINO encoders, and
+      whisper-talk-llama (it fetches llama.cpp at configure time).

@@ -765,9 +765,9 @@ _LOCK_LINE = re.compile(
 )
 
 
-def _lock():
+def _lock(recipe_dir: Path = _CUDA):
     release, rows = None, []
-    for line in (_CUDA / "redist.lock").read_text().splitlines():
+    for line in (recipe_dir / "redist.lock").read_text().splitlines():
         if not line or line.startswith("#"):
             continue
         if line.startswith("release "):
@@ -839,3 +839,68 @@ class TestCudaToolkitRecipe:
         del manifest["cuda_nvcc"]
         with pytest.raises(SystemExit, match="cuda_nvcc"):
             lockgen.render("12.9.9", json.dumps(manifest).encode())
+
+
+_CUBLAS = REPO / "recipes" / "cuda-cublas"
+
+
+def _lockgen():
+    sys.path.insert(0, str(REPO / "scripts"))
+    try:
+        import cuda_redist_lock as lockgen
+    finally:
+        sys.path.remove(str(REPO / "scripts"))
+    return lockgen
+
+
+class TestCudaCublasRecipe:
+    def test_recipe_validates_and_is_not_redistributable(self):
+        from cvcpkg.validation import validate_recipe_dir
+
+        assert validate_recipe_dir(_CUBLAS) == []
+        recipe = Recipe.load(_CUBLAS)
+        assert recipe.redistributable is False
+        # A host that only runs CUDA programs needs it too.
+        assert recipe.requires_capabilities == []
+
+    def test_lock_matches_the_recipe_and_the_toolkit(self):
+        recipe = Recipe.load(_CUBLAS)
+        release, rows = _lock(_CUBLAS)
+        assert release == recipe.upstream_version
+        # cuBLAS from the CUDA release cuda-toolkit is at.
+        assert release == Recipe.load(_CUDA).upstream_version
+        assert {r["plat"] for r in rows} == set(recipe.source.artifacts) == {
+            "linux-x86_64",
+            "windows-x86_64",
+        }
+        assert [r["comp"] for r in rows] == ["libcublas", "libcublas"]
+        for r in rows:
+            assert r["path"].startswith(f"libcublas/{r['plat']}/libcublas-{r['plat']}-{r['ver']}-")
+        header = (_CUBLAS / "redist.lock").read_text()
+        for art in recipe.source.artifacts.values():
+            assert art["url"] in header and art["sha256"] in header
+
+    def test_lock_script_writes_each_recipe_s_lock(self, tmp_path):
+        lockgen = _lockgen()
+        assert lockgen.RECIPES["cuda-toolkit"] is lockgen.COMPONENTS
+        manifest: dict = {"release_label": "12.9.9"}
+        for comps in lockgen.RECIPES.values():
+            for plat, names in comps.items():
+                for comp in names:
+                    ext = "zip" if plat.startswith("windows") else "tar.xz"
+                    manifest.setdefault(comp, {"name": f"{comp} name", "version": "1.2.3"})[plat] = {
+                        "relative_path": f"{comp}/{plat}/{comp}-{plat}-1.2.3-archive.{ext}",
+                        "sha256": "cd" * 32,
+                    }
+        src = tmp_path / "redistrib_12.9.9.json"
+        src.write_text(json.dumps(manifest))
+        out = tmp_path / "redist.lock"
+        assert lockgen.main(["12.9.9", "--recipe", "cuda-cublas", "--manifest", str(src), "--output", str(out)]) == 0
+        raw = out.read_bytes()
+        assert b"\r\n" not in raw
+        lines = [ln for ln in raw.decode().splitlines() if ln and not ln.startswith("#")]
+        assert lines[0] == "release 12.9.9"
+        assert [ln.split()[:2] for ln in lines[1:]] == [
+            ["linux-x86_64", "libcublas"],
+            ["windows-x86_64", "libcublas"],
+        ]

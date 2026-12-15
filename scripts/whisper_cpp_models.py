@@ -23,6 +23,10 @@ four English-only q8_0 files the same repository holds):
 * huggingface.co/akashmjn/tinydiarize-whisper.cpp: small.en fine-tuned by
   tinydiarize to mark speaker turns (whisper-cli -tdrz) (MIT).
 * huggingface.co/ggml-org/whisper-vad: Silero VAD converted to ggml (MIT).
+* huggingface.co/ggml-org/parakeet-GGUF: NVIDIA's Parakeet TDT 0.6B v3
+  converted to ggml for parakeet-cli (whisper.cpp 1.9.6+).  The weights are
+  NVIDIA's, under CC BY 4.0; the conversion's model card says MIT, which can
+  cover the conversion at most.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ REPOS = {
     "gg": Repo("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1", "2024-10-29"),
     "td": Repo("akashmjn/tinydiarize-whisper.cpp", "d44ba793fc67e509623a88a409723311fa677744", "2023-06-19"),
     "vad": Repo("ggml-org/whisper-vad", "9ffd54a1e1ee413ddf265af9913beaf518d1639b", "2025-11-17"),
+    "pk": Repo("ggml-org/parakeet-GGUF", "35156454d1a39de06863303dd209fd2bed6ee079", "2026-06-16"),
 }
 
 # (repo key, file, size in bytes, sha256)
@@ -90,7 +95,20 @@ MODELS = [
     ("gg", "ggml-large-v3-turbo-q8_0.bin", 874188075, "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1"),
     ("vad", "ggml-silero-v5.1.2.bin", 885098, "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"),
     ("vad", "ggml-silero-v6.2.0.bin", 885098, "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"),
+    ("pk", "ggml-parakeet-tdt-0.6b-v3-f32.bin", 2508463079, "b17956ca991a7f084c978a8a9d4c9785864260b6dd9b72f884344759d913ae7f"),
+    ("pk", "ggml-parakeet-tdt-0.6b-v3-f16.bin", 1255897319, "833bffc9513b2cae867ee9e51633cfd11e4d51aaa5597c8ac02159385a2b426f"),
+    ("pk", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin", 668757119, "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e"),
+    ("pk", "ggml-parakeet-tdt-0.6b-v3-q4_k.bin", 415611879, "8b205b8b39c6535e153de6fb11c51db46125d45c4f16ba496fe41a0fe71b885e"),
+    ("pk", "ggml-parakeet-tdt-0.6b-v3-q4_0.bin", 355615679, "aa7fe2f5fb47d863ca23e8b1d490632d63a2599f515268b6d6bd656158dad45e"),
 ]
+
+PARAKEET_QUANT = {
+    "f32": "32-bit float weights, as converted from NVIDIA's NeMo checkpoint",
+    "f16": "16-bit float weights",
+    "q8_0": "quantized to 8 bits (q8_0)",
+    "q4_k": "quantized to 4 bits (q4_K)",
+    "q4_0": "quantized to 4 bits (q4_0)",
+}
 
 SIZES = {
     "tiny": "39M parameters",
@@ -125,6 +143,10 @@ class Model:
     @property
     def is_vad(self) -> bool:
         return self.file.startswith("ggml-silero-")
+
+    @property
+    def is_parakeet(self) -> bool:
+        return self.file.startswith("ggml-parakeet-")
 
     @property
     def name(self) -> str:
@@ -175,6 +197,15 @@ def description(m: Model) -> str:
             f"transcribes only the stretches with speech, and "
             f"whisper-vad-speech-segments lists them.  {where}"
         )
+    if m.is_parakeet:  # parakeet-tdt-0.6b-v3-q8_0 -> q8_0
+        quant = m.stem.removeprefix("parakeet-tdt-0.6b-v3-")
+        return (
+            "NVIDIA Parakeet TDT 0.6B v3 speech-recognition model (600M "
+            "parameters; transcribes 25 European languages, detecting the "
+            "language itself, with punctuation and capitals) in ggml format, "
+            f"{PARAKEET_QUANT[quant]}, for parakeet-cli and libparakeet (package "
+            f"whisper-cpp 1.9.6 or newer).  Licensed CC BY 4.0 by NVIDIA.  {where}"
+        )
     base, english, quant = _parse(m.stem)
     if quant == "tdrz":
         return (
@@ -199,19 +230,34 @@ def description(m: Model) -> str:
 def recipe_yaml(m: Model) -> str:
     r = REPOS[m.repo]
     tags = "[data, audio, speech, ml, models]"
-    lic_note = (
-        "  # Silero VAD is MIT (Silero Team); the ggml conversion's model card says MIT."
-        if m.is_vad
-        else "  # OpenAI releases Whisper's code and weights under MIT; the model card of\n"
-        f"  # huggingface.co/{r.hf} says MIT too."
-    )
-    usage = (
-        f"whisper-cli -m <whisper model> -f <audio> --vad --vad-model "
-        f"<prefix>/share/whisper-cpp/models/{m.file}"
-        if m.is_vad
-        else f"whisper-cli -m <prefix>/share/whisper-cpp/models/{m.file} -f <audio>"
-        + (" -tdrz" if m.stem.endswith("-tdrz") else "")
-    )
+    if m.is_vad:
+        lic_note = "  # Silero VAD is MIT (Silero Team); the ggml conversion's model card says MIT."
+        license_id = "MIT"
+        usage = (
+            f"whisper-cli -m <whisper model> -f <audio> --vad --vad-model "
+            f"<prefix>/share/whisper-cpp/models/{m.file}"
+        )
+    elif m.is_parakeet:
+        lic_note = (
+            "  # NVIDIA releases parakeet-tdt-0.6b-v3 under CC BY 4.0\n"
+            "  # (huggingface.co/nvidia/parakeet-tdt-0.6b-v3).  The conversion's model\n"
+            f"  # card (huggingface.co/{r.hf}) says MIT, which can cover the\n"
+            "  # conversion at most; the weights stay CC BY 4.0, and the LICENSE this\n"
+            "  # package installs gives the attribution that licence asks for."
+        )
+        license_id = "CC-BY-4.0"
+        usage = f"parakeet-cli -m <prefix>/share/whisper-cpp/models/{m.file} -f <audio>"
+    else:
+        lic_note = (
+            "  # OpenAI releases Whisper's code and weights under MIT; the model card of\n"
+            f"  # huggingface.co/{r.hf} says MIT too."
+        )
+        license_id = "MIT"
+        usage = f"whisper-cli -m <prefix>/share/whisper-cpp/models/{m.file} -f <audio>" + (
+            " -tdrz" if m.stem.endswith("-tdrz") else ""
+        )
+    # parakeet-cli is new in whisper.cpp 1.9.6.
+    engine_version = "^1.9.6" if m.is_parakeet else "^1.9"
     desc = description(m)
     lines = [
         f"# Generated by {GENERATOR}: edit that and re-run it, not this file.",
@@ -226,7 +272,7 @@ def recipe_yaml(m: Model) -> str:
         '  maintainer_url: "https://cvcpkg.org"',
         f"  homepage: https://huggingface.co/{r.hf}",
         lic_note,
-        "  license: MIT",
+        f"  license: {license_id}",
         f"  tags: {tags}",
         "  description: >-",
         *_wrap(desc, "    "),
@@ -247,7 +293,7 @@ def recipe_yaml(m: Model) -> str:
         "  # reference builder (platform.noarch_build_target).",
         "  build:",
         "    - name: whisper-cpp",
-        '      version: "^1.9"',
+        f'      version: "{engine_version}"',
         "  runtime: []",
         "  host_tools: []",
         "",
@@ -268,7 +314,7 @@ def recipe_yaml(m: Model) -> str:
         "notes:",
         '  - title: "Using the model"',
         "    description: >-",
-        *_wrap(f"With the whisper-cpp package: {usage}.", "      "),
+        *_wrap(f"With the whisper-cpp (or whisper-cpp-cuda) package: {usage}.", "      "),
         "",
     ]
     return "\n".join(lines)

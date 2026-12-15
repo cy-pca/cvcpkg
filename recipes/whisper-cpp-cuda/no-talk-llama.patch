@@ -1,0 +1,12 @@
+--- a/examples/CMakeLists.txt
++++ b/examples/CMakeLists.txt
+@@ -112,7 +112,8 @@
+     if (WHISPER_SDL2)
+         add_subdirectory(stream)
+         add_subdirectory(command)
+-        add_subdirectory(talk-llama)
++        # cvcpkg: talk-llama fetches llama.cpp from GitHub at configure time
++        # (FetchContent) and builds a second ggml; not built.
+         add_subdirectory(lsp)
+         if (GGML_SYCL)
+             add_subdirectory(sycl)

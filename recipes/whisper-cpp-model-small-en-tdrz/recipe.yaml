@@ -57,6 +57,6 @@ test:
 notes:
   - title: "Using the model"
     description: >-
-      With the whisper-cpp package: whisper-cli -m
+      With the whisper-cpp (or whisper-cpp-cuda) package: whisper-cli -m
       <prefix>/share/whisper-cpp/models/ggml-small.en-tdrz.bin -f <audio>
       -tdrz.

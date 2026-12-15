@@ -1,0 +1,64 @@
+--- a/ggml/src/ggml-backend-reg.cpp
++++ b/ggml/src/ggml-backend-reg.cpp
+@@ -461,6 +461,45 @@
+ #endif
+ }
+ 
++#ifdef GGML_BACKEND_DL
++// cvcpkg: the directory the backend modules are installed in, found from where
++// this library was loaded: beside ggml.dll on Windows, <libdir>/../bin
++// elsewhere.  get_executable_path() has no answer on OpenBSD or NetBSD, nor on
++// FreeBSD without procfs, and points elsewhere for a program outside the
++// prefix; this finds the modules in all of those cases.
++static fs::path get_module_dir() {
++#if defined(_WIN32)
++    HMODULE module = NULL;
++    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                            reinterpret_cast<LPCWSTR>(&get_module_dir), &module)) {
++        return {};
++    }
++    std::vector<wchar_t> path(MAX_PATH);
++    while (true) {
++        DWORD len = GetModuleFileNameW(module, path.data(), (DWORD) path.size());
++        if (len == 0) {
++            return {};
++        }
++        if (len < path.size()) {
++            return fs::path(std::wstring(path.data(), len)).parent_path();
++        }
++        path.resize(path.size() * 2);
++    }
++#else
++    Dl_info info;
++    if (dladdr((void *) &get_module_dir, &info) == 0 || info.dli_fname == nullptr) {
++        return {};
++    }
++    std::error_code ec;
++    fs::path lib = fs::absolute(fs::u8path(info.dli_fname), ec);
++    if (ec) {
++        return {};
++    }
++    return (lib.parent_path() / ".." / "bin").lexically_normal();
++#endif
++}
++#endif
++
+ static fs::path backend_filename_prefix() {
+ #ifdef _WIN32
+     return fs::u8path("ggml-");
+@@ -490,6 +529,15 @@
+ #endif
+         // default search paths: executable directory, current directory
+         search_paths.push_back(get_executable_path());
++#ifdef GGML_BACKEND_DL
++        {
++            fs::path module_dir = get_module_dir();
++            std::error_code same_ec;
++            if (!module_dir.empty() && !fs::equivalent(module_dir, search_paths.back(), same_ec)) {
++                search_paths.push_back(module_dir);
++            }
++        }
++#endif
+         std::error_code cwd_ec;
+         const fs::path cwd = fs::current_path(cwd_ec);
+         if (cwd_ec) {

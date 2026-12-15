@@ -56,6 +56,6 @@ test:
 notes:
   - title: "Using the model"
     description: >-
-      With the whisper-cpp package: whisper-cli -m <whisper model> -f <audio>
-      --vad --vad-model
+      With the whisper-cpp (or whisper-cpp-cuda) package: whisper-cli -m
+      <whisper model> -f <audio> --vad --vad-model
       <prefix>/share/whisper-cpp/models/ggml-silero-v6.2.0.bin.

@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Regenerate recipes/cuda-toolkit/redist.lock from NVIDIA's redist manifest.
+"""Regenerate a CUDA recipe's redist.lock from NVIDIA's redist manifest.
 
 NVIDIA publishes every CUDA release as per-component archives under
 https://developer.download.nvidia.com/compute/cuda/redist/, described by a
 ``redistrib_<release>.json`` manifest that carries each archive's path and
-sha256.  The cuda-toolkit recipe's build scripts download exactly the archives
-listed in redist.lock and refuse any whose sha256 differs.  bash cannot parse
+sha256.  The cuda-toolkit and cuda-cublas recipes' build scripts download
+exactly the archives listed in their redist.lock and refuse any whose sha256
+differs.  bash cannot parse
 JSON without a tool cvcpkg does not ship, so the lock is a flat, line-oriented
 extract of the manifest, and this script is the only thing that writes it.
 
 Bumping the toolkit (see recipes/cuda-toolkit/recipe.yaml):
 
     python scripts/cuda_redist_lock.py 12.8.1
+    python scripts/cuda_redist_lock.py 12.8.1 --recipe cuda-cublas
 
 then set ``recipe.upstream_version`` to the same release and reset
 ``cvc_revision`` to 1.  The manifest is fetched over HTTPS from NVIDIA and its
@@ -19,7 +21,8 @@ own sha256 is recorded in the lock header, so a reviewer can re-derive every
 line from it.
 
 Usage:
-    python scripts/cuda_redist_lock.py RELEASE [--manifest FILE] [--output FILE]
+    python scripts/cuda_redist_lock.py RELEASE [--recipe NAME] [--manifest FILE]
+                                       [--output FILE]
 """
 
 from __future__ import annotations
@@ -51,15 +54,38 @@ COMPONENTS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "recipes" / "cuda-toolkit" / "redist.lock"
+# Each recipe built from the redist archives, and the components it takes.
+# cuda-cublas is cuBLAS and cuBLASLt alone (whisper-cpp-cuda's ggml links
+# both), kept out of cuda-toolkit so a consumer that needs only nvcc and the
+# runtime does not download it (0.5 GiB on Windows, 0.9 GiB on Linux).
+RECIPES: dict[str, dict[str, tuple[str, ...]]] = {
+    "cuda-toolkit": COMPONENTS,
+    "cuda-cublas": {
+        "linux-x86_64": ("libcublas",),
+        "windows-x86_64": ("libcublas",),
+    },
+}
+
+RECIPES_DIR = Path(__file__).resolve().parents[1] / "recipes"
+DEFAULT_OUTPUT = RECIPES_DIR / "cuda-toolkit" / "redist.lock"
 
 
 def manifest_url(release: str) -> str:
     return f"{BASE_URL}/redistrib_{release}.json"
 
 
-def render(release: str, manifest: bytes) -> str:
-    """Return the lock text for *release* from the raw *manifest* bytes."""
+def render(
+    release: str,
+    manifest: bytes,
+    components: dict[str, tuple[str, ...]] | None = None,
+) -> str:
+    """Return the lock text for *release* from the raw *manifest* bytes.
+
+    *components* maps each platform to the components to lock; it defaults to
+    cuda-toolkit's :data:`COMPONENTS`.
+    """
+    if components is None:
+        components = COMPONENTS
     doc = json.loads(manifest)
     if doc.get("release_label") != release:
         raise SystemExit(f"manifest is for release {doc.get('release_label')!r}, not {release!r}")
@@ -71,8 +97,8 @@ def render(release: str, manifest: bytes) -> str:
         f"#   {BASE_URL}/> <component display name>",
         f"release {release}",
     ]
-    for platform, components in COMPONENTS.items():
-        for comp in components:
+    for platform, comps in components.items():
+        for comp in comps:
             entry = doc.get(comp)
             if not isinstance(entry, dict):
                 raise SystemExit(f"{comp}: not in the {release} manifest")
@@ -95,16 +121,29 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="read redistrib_<release>.json from this file instead of NVIDIA",
     )
-    ap.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    ap.add_argument(
+        "--recipe",
+        choices=sorted(RECIPES),
+        default="cuda-toolkit",
+        help="the recipe whose lock to write (default: cuda-toolkit)",
+    )
+    ap.add_argument(
+        "--output",
+        type=Path,
+        help="where to write it (default: recipes/<recipe>/redist.lock)",
+    )
     args = ap.parse_args(argv)
+    output = args.output or RECIPES_DIR / args.recipe / "redist.lock"
 
     if args.manifest:
         raw = args.manifest.read_bytes()
     else:
         with urllib.request.urlopen(manifest_url(args.release)) as resp:  # noqa: S310
             raw = resp.read()
-    args.output.write_text(render(args.release, raw), encoding="utf-8")
-    print(f"wrote {args.output}")
+    output.write_text(
+        render(args.release, raw, RECIPES[args.recipe]), encoding="utf-8", newline="\n"
+    )
+    print(f"wrote {output}")
     return 0
 
 
