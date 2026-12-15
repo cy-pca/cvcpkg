@@ -869,10 +869,14 @@ class TestCudaCublasRecipe:
         assert release == recipe.upstream_version
         # cuBLAS from the CUDA release cuda-toolkit is at.
         assert release == Recipe.load(_CUDA).upstream_version
-        assert {r["plat"] for r in rows} == set(recipe.source.artifacts) == {
-            "linux-x86_64",
-            "windows-x86_64",
-        }
+        assert (
+            {r["plat"] for r in rows}
+            == set(recipe.source.artifacts)
+            == {
+                "linux-x86_64",
+                "windows-x86_64",
+            }
+        )
         assert [r["comp"] for r in rows] == ["libcublas", "libcublas"]
         for r in rows:
             assert r["path"].startswith(f"libcublas/{r['plat']}/libcublas-{r['plat']}-{r['ver']}-")
@@ -888,14 +892,21 @@ class TestCudaCublasRecipe:
             for plat, names in comps.items():
                 for comp in names:
                     ext = "zip" if plat.startswith("windows") else "tar.xz"
-                    manifest.setdefault(comp, {"name": f"{comp} name", "version": "1.2.3"})[plat] = {
+                    manifest.setdefault(comp, {"name": f"{comp} name", "version": "1.2.3"})[
+                        plat
+                    ] = {
                         "relative_path": f"{comp}/{plat}/{comp}-{plat}-1.2.3-archive.{ext}",
                         "sha256": "cd" * 32,
                     }
         src = tmp_path / "redistrib_12.9.9.json"
         src.write_text(json.dumps(manifest))
         out = tmp_path / "redist.lock"
-        assert lockgen.main(["12.9.9", "--recipe", "cuda-cublas", "--manifest", str(src), "--output", str(out)]) == 0
+        assert (
+            lockgen.main(
+                ["12.9.9", "--recipe", "cuda-cublas", "--manifest", str(src), "--output", str(out)]
+            )
+            == 0
+        )
         raw = out.read_bytes()
         assert b"\r\n" not in raw
         lines = [ln for ln in raw.decode().splitlines() if ln and not ln.startswith("#")]
