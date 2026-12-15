@@ -28,6 +28,39 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
 ---
 
+## v2.5.18
+
+**A recipes-only release, so `cvcpkg install whisper-cpp-cuda` works.**
+whisper-cpp-cuda's runtime dependency `cuda-cublas` is `redistributable:
+false`, so it is never in the catalog. `install` builds it on the installing
+machine from a recipe it finds locally: `--recipes-dir`, or the recipes
+embedded in the client. 2.5.17's embedded recipes predate `cuda-cublas`, so
+without `--recipes-dir` it failed with "no candidate for 'cuda-cublas'".
+2.5.18 embeds them. The client code is unchanged since 2.5.17.
+
+- **whisper.cpp** (#677, #678, #679), live on cvcpkg.org since 2026-12-15.
+  - `whisper-cpp` 1.9.6: the CPU build, with ggml's CPU backend variants
+    (one is chosen at run time for the CPU), and the live-microphone programs
+    (`whisper-stream`, `whisper-command`) on SDL2. Published for linux
+    x86_64/arm64, macos arm64/x86_64, windows, freebsd, netbsd and openbsd.
+    A patch lets `ggml_backend_load_all()` find the CPU modules next to
+    libggml, so they load on the BSDs and from any working directory.
+  - `whisper-cpp-cuda` 1.9.6 (`requires_capabilities: [cuda]`, provides
+    `whisper-cpp`) for linux and windows x86_64. Its kernels cover ten GPU
+    architectures, and it links the CUDA runtime statically, so besides the
+    driver the only NVIDIA files it needs at run time come from `cuda-cublas`.
+  - `cuda-cublas`: cuBLAS and cuBLASLt from NVIDIA's redist archive
+    (`redistributable: false`, pinned in `redist.lock`). Its Windows script
+    runs under Windows PowerShell 5.1 when pwsh 7 is absent (#679), because
+    it runs on every machine that installs whisper-cpp-cuda.
+  - 41 model recipes, all noarch: every ggml model in `ggerganov/whisper.cpp`,
+    the tinydiarize small.en model, the Silero VAD models v5.1.2 and v6.2.0,
+    and five NVIDIA Parakeet TDT 0.6B v3 files from `ggml-org/parakeet-GGUF`.
+    Each is pinned to a Hugging Face commit and sha256 and installs to
+    `share/whisper-cpp/models/<upstream name>`. `scripts/whisper_cpp_models.py`
+    generates them.
+  - whisper-cpp-cuda's fleet build timeout is 6 h (#678).
+
 ## v2.5.17
 
 **A release for libcvc's wasi build. `pack` tags a wasi bundle `wasm32`
