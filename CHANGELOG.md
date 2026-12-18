@@ -28,6 +28,24 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
 ---
 
+## v2.5.19
+
+**`pack` streams archives to disk, so a multi-GB package no longer needs
+several times its size in RAM to pack** (#681).
+
+- **Packing:** the tar.gz, tar.xz and tar.bz2 writers built the whole
+  uncompressed tar in memory and compressed it in one call, and the zip
+  writer read each file whole. Packing one 1 GiB file peaked at 3.1 GiB of
+  RAM. On 2026-12-15 that took down two small fleet builders (3.9 GB and
+  6 GB of RAM) while they packed the f16 whisper.cpp models. Every writer now
+  streams through its compressor to the output file. The same 1 GiB file
+  packs without the process using more than its own ~42 MiB baseline.
+- **Same archives:** a staged tree packs to the same bytes (same sha256) as
+  with 2.5.18, in every format, so nothing needs republishing.
+- **Signing:** `sign_file` and `verify_file` (`cvcpkg sign`, `cvcpkg verify`
+  and install's signature check) hash the archive in 1 MiB chunks instead of
+  reading it whole.
+
 ## v2.5.18
 
 **A recipes-only release, so `cvcpkg install whisper-cpp-cuda` works.**
