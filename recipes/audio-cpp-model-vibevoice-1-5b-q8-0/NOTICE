@@ -1,0 +1,8 @@
+Microsoft VibeVoice 1.5B (q8_0)
+
+Model weights: huggingface.co/microsoft/VibeVoice-1.5B, Copyright (c) 2025 Microsoft,
+released under MIT (LICENSE beside this file).
+
+Converted to GGUF by the audio.cpp project (huggingface.co/audio-cpp/audio.cpp-gguf,
+commit 6cfb9fb92f11caa4c99665eff95f9ed44daad818).  The cvcpkg package ships the converted
+files unchanged.

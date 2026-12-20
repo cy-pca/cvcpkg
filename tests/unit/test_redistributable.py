@@ -915,3 +915,55 @@ class TestCudaCublasRecipe:
             ["linux-x86_64", "libcublas"],
             ["windows-x86_64", "libcublas"],
         ]
+
+
+_CUFFT = REPO / "recipes" / "cuda-cufft"
+
+
+class TestCudaCufftRecipe:
+    def test_recipe_validates_and_is_not_redistributable(self):
+        from cvcpkg.validation import validate_recipe_dir
+
+        assert validate_recipe_dir(_CUFFT) == []
+        recipe = Recipe.load(_CUFFT)
+        assert recipe.redistributable is False
+        # A host that only runs CUDA programs needs it too.
+        assert recipe.requires_capabilities == []
+
+    def test_lock_matches_the_recipe_and_the_toolkit(self):
+        recipe = Recipe.load(_CUFFT)
+        release, rows = _lock(_CUFFT)
+        assert release == recipe.upstream_version
+        # cuFFT from the CUDA release cuda-toolkit and cuda-cublas are at.
+        assert release == Recipe.load(_CUDA).upstream_version
+        assert release == Recipe.load(_CUBLAS).upstream_version
+        assert (
+            {r["plat"] for r in rows}
+            == set(recipe.source.artifacts)
+            == {
+                "linux-x86_64",
+                "windows-x86_64",
+            }
+        )
+        assert [r["comp"] for r in rows] == ["libcufft", "libcufft"]
+        for r in rows:
+            assert r["path"].startswith(f"libcufft/{r['plat']}/libcufft-{r['plat']}-{r['ver']}-")
+        header = (_CUFFT / "redist.lock").read_text()
+        for art in recipe.source.artifacts.values():
+            assert art["url"] in header and art["sha256"] in header
+
+    def test_lock_script_knows_the_recipe(self):
+        lockgen = _lockgen()
+        assert lockgen.RECIPES["cuda-cufft"] == {
+            "linux-x86_64": ("libcufft",),
+            "windows-x86_64": ("libcufft",),
+        }
+
+    def test_audio_cpp_cuda_needs_it_at_build_and_run_time(self):
+        from cvcpkg.builder import runtime_dependencies
+
+        recipe = Recipe.load(REPO / "recipes" / "audio-cpp-cuda")
+        build = recipe.raw["depends"]["build"]
+        assert "cuda-cufft" in [d if isinstance(d, str) else d["name"] for d in build]
+        for platform in ("linux", "windows"):
+            assert "cuda-cufft" in [d["name"] for d in runtime_dependencies(recipe, platform)]

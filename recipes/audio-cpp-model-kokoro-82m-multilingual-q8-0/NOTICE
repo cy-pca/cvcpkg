@@ -1,0 +1,19 @@
+Kokoro 82M with its multilingual resources (q8_0)
+
+Model weights: huggingface.co/hexgrad/Kokoro-82M, hexgrad,
+released under Apache-2.0 (LICENSE beside this file).
+
+Converted to GGUF by the audio.cpp project (huggingface.co/audio-cpp/audio.cpp-gguf,
+commit 6cfb9fb92f11caa4c99665eff95f9ed44daad818).  The cvcpkg package ships the converted
+files unchanged.
+
+The GGUF also embeds, as its g2p/versions.json records: eSpeak NG's compiled
+language data (espeak-ng-data, from espeakng-loader 0.2.4; GPL-3.0-or-later,
+espeak-ng-COPYING; source at https://github.com/espeak-ng/espeak-ng); the
+UniDic dictionary for MeCab (unidic 1.1.0; the UniDic Consortium offers it
+under the GPL, the LGPL or the BSD licence, and this package takes the BSD
+licence, unidic-LICENSE); and Chinese and Japanese grapheme-to-phoneme
+tables generated with misaki 0.9.4 (Apache-2.0, as LICENSE), jieba 0.42.1
+(MIT, jieba-LICENSE) and pypinyin 0.55.0 (MIT, pypinyin-LICENSE). The GGUF
+carries its own copies of the UniDic, misaki, pypinyin and unidic notices
+under licenses/.

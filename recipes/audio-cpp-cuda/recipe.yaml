@@ -1,0 +1,132 @@
+schema_version: 1
+
+recipe:
+  name: audio-cpp-cuda
+  # Same source, version and build as recipes/audio-cpp, plus ggml's CUDA
+  # backend; bump the two together.  The shared parts of the build and the
+  # test are recipes/_common/audio-cpp.{sh,ps1}.
+  upstream_version: "0.9.8"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/0xShug0/audio.cpp
+  # As recipes/audio-cpp (Apache-2.0, with eSpeak-ng's GPL-3.0-or-later
+  # making the programs GPL-3.0-or-later as a whole).  The CUDA runtime
+  # (cudart_static, CUDA EULA Attachment A) is linked into ggml-cuda and the
+  # programs; cuBLAS and cuFFT are not shipped but installed from NVIDIA by
+  # the cuda-cublas and cuda-cufft dependencies.
+  license: "Apache-2.0 AND GPL-3.0-or-later AND MIT AND BSD-2-Clause"
+  tags: [audio, speech, tts, ml, inference, cuda, gpu]
+  description: >-
+    audio.cpp with ggml's CUDA backend: the audio-cpp package (audiocpp_cli,
+    audiocpp_server and audiocpp_gguf, eSpeak-ng built in, one CPU backend
+    per instruction-set level) plus ggml-cuda, which runs the speech models
+    on an NVIDIA GPU, with audio.cpp's own CUDA kernels for its vocoders
+    (inverse STFT through cuFFT) and pitch extraction.  Compiled for Maxwell
+    (sm_50) and newer, with native code for Turing (sm_75), Ampere (sm_86),
+    Ada (sm_89) and Blackwell (sm_120a, sm_121a) and PTX the driver compiles
+    on first use for the rest.  The CUDA runtime is linked in; cuBLAS and
+    cuFFT come from the cuda-cublas and cuda-cufft packages, which `cvcpkg
+    install` lays out from NVIDIA's own archives.  Needs the NVIDIA driver;
+    without a GPU the programs run on the CPU backends (--backend cpu).
+    `cvcpkg install audio-cpp` picks this package on a host with an NVIDIA
+    GPU.
+
+# Capability-provider selection (docs/capabilities-and-hardware.md):
+# audio-cpp-cuda fills the `audio-cpp` slot, so a dependency on audio-cpp
+# (the model packages' build dependency, say) accepts it, and on a host whose
+# capability probe reports `cuda` it is preferred over the CPU build.  A
+# prefix holds one or the other.  Its fleet jobs run only on builders that
+# advertise `cuda`.
+provides: ["audio-cpp"]
+requires_capabilities: ["cuda"]
+
+source:
+  # GitHub's archive of the v0.9.8 tag (2026-12-08); see recipes/audio-cpp.
+  type: tarball
+  url: https://github.com/0xShug0/audio.cpp/archive/refs/tags/v0.9.8.tar.gz
+  sha256: "6cd8f917e57a7e969bfcfae7287cccfa1647b3edcec3303d11fb36946be22261"
+  strip_components: 1
+
+# cuda-static-cudart.patch: ggml-cuda links CUDA::cudart_static instead of
+# the shared cudart, so the module needs only the driver and cuBLAS at run
+# time, not cuda-toolkit (as in recipes/whisper-cpp-cuda); audio.cpp's ggml
+# files are CRLF, and so are that patch's lines.
+# cuda-engine-cudart-static.patch: the same for audio.cpp's own CUDA code
+# (engine_runtime, linked into the programs), which also links cuFFT.
+# cuda-rpath.patch: the Linux programs and libraries also look in
+# $ORIGIN/../../lib, the prefix's lib/, where cuda-cublas and cuda-cufft put
+# libcublas and libcufft.
+patches:
+  - cuda-static-cudart.patch
+  - cuda-rpath.patch
+  - cuda-engine-cudart-static.patch
+
+depends:
+  build:
+    - cmake
+    - ninja
+    # nvcc, cudart and the headers, laid out from NVIDIA's archives in the
+    # job's dependency prefix (not redistributable; never published).
+    - cuda-toolkit
+    - cuda-cublas
+    - cuda-cufft
+  runtime:
+    # ggml-cuda links cuBLAS and cuBLASLt dynamically, and the programs link
+    # cuFFT.  NVIDIA's licence does not allow publishing them on their own,
+    # so cvcpkg install builds these dependencies on the installing machine
+    # from NVIDIA's archives (see recipes/cuda-cublas, recipes/cuda-cufft).
+    - cuda-cublas
+    - cuda-cufft
+  host_tools: []
+
+build:
+  build_type_independent: true
+  # audio.cpp's 1.4k C++ files plus ggml-cuda's kernels for 10 GPU
+  # architectures; whisper-cpp-cuda alone needed more than 2 h on Windows.
+  timeout_seconds: 21600
+  matrix:
+    - platform: linux
+      arch: [x86_64]
+      script: build.sh
+    - platform: windows
+      arch: [x86_64]
+      script: build.ps1
+
+package:
+  files:
+    - libexec/audio-cpp/
+    - { glob: "bin/audiocpp_cli", platforms: [linux] }
+    - { glob: "bin/audiocpp_server", platforms: [linux] }
+    - { glob: "bin/audiocpp_gguf", platforms: [linux] }
+    - { glob: "bin/audiocpp_cli.cmd", platforms: [windows] }
+    - { glob: "bin/audiocpp_server.cmd", platforms: [windows] }
+    - { glob: "bin/audiocpp_gguf.cmd", platforms: [windows] }
+    - share/audio-cpp/samples/
+    - share/licenses/audio-cpp-cuda/
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Using the GPU"
+    description: >-
+      Pass --backend cuda (and --device-name CUDA1 for a second GPU) to
+      audiocpp_cli or audiocpp_server; --list-devices shows the GPUs the
+      build can use.  Models, the server and the layout are as in the
+      audio-cpp package.  The first run on a GPU that has no native code here
+      (anything but sm_75, sm_86, sm_89, sm_120a and sm_121a) JIT-compiles the PTX,
+      which takes a while once and is then cached by the driver.
+  - title: "Driver"
+    description: >-
+      Built with CUDA 12.9.  The native code runs on any driver that supports
+      CUDA 12 through NVIDIA's minor-version compatibility (Linux 525.60.13,
+      Windows 528.33 or newer); other GPUs run the PTX, which needs a driver
+      from the CUDA 12.9 branch (R575) or newer.  Without a usable driver the
+      CUDA device is missing from --list-devices and --backend cuda fails;
+      use --backend cpu.
+  - title: "Not built"
+    description: >-
+      As in audio-cpp, plus macOS (no CUDA) and Linux arm64 (no cuda-toolkit
+      there yet).

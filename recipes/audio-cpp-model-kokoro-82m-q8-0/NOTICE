@@ -1,0 +1,13 @@
+Kokoro 82M (q8_0)
+
+Model weights: huggingface.co/hexgrad/Kokoro-82M, hexgrad,
+released under Apache-2.0 (LICENSE beside this file).
+
+Converted to GGUF by the audio.cpp project (huggingface.co/audio-cpp/audio.cpp-gguf,
+commit 6cfb9fb92f11caa4c99665eff95f9ed44daad818).  The cvcpkg package ships the converted
+files unchanged.
+
+The GGUF also embeds Chinese and Japanese grapheme-to-phoneme tables
+(g2p/zh.json, g2p/ja.json) that audio.cpp's converter generates with misaki
+(Apache-2.0, as LICENSE), jieba (MIT, jieba-LICENSE) and pypinyin (MIT,
+pypinyin-LICENSE).

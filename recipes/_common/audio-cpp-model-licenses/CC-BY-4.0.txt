@@ -1,0 +1,9 @@
+Creative Commons Attribution 4.0 International (CC BY 4.0)
+
+This model is licensed under the Creative Commons Attribution 4.0
+International licence.  Legal code:
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+NOTICE beside this file names the licensor, links the original release and
+says what was changed, as the licence asks.  No warranties are given.  The
+licence does not grant rights to the licensor's trademarks.
