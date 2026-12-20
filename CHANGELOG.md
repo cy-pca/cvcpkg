@@ -67,6 +67,8 @@ embedded in the client. 2.5.19's embedded recipes predate `cuda-cufft`.
     and configuration when relocated (#536, #535).
   - `noaa-etopo-2022` and `noaa-etopo-2022-30s`: NOAA's ETOPO 2022 global
     relief as data packages (#687).
+  - `nasa-earth-imagery`: NASA's earth and moon images as a data package
+    (#685).
 
 ## v2.5.19
 
