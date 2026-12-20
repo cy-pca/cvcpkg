@@ -63,7 +63,7 @@ embedded in the client. 2.5.19's embedded recipes predate `cuda-cufft`.
 - **Other recipe changes since 2.5.19.**
   - `ffmpeg-lgpl` 7.1.2+cvc.4 no longer links user32, gdi32 or ole32 on
     Windows (#684).
-  - `pipewire` (cvc.7) and `alsa-lib` (cvc.3) find their plugins, modules
+  - `pipewire` (cvc.7) and `alsa-lib` (cvc.4) find their plugins, modules
     and configuration when relocated (#536, #535).
   - `noaa-etopo-2022` and `noaa-etopo-2022-30s`: NOAA's ETOPO 2022 global
     relief as data packages (#687).
