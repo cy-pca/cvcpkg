@@ -28,6 +28,48 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
 ---
 
+## v2.5.20
+
+**A recipes-only release, so `cvcpkg install audio-cpp-cuda` works.**
+audio-cpp-cuda's runtime dependency `cuda-cufft` is `redistributable: false`,
+so it is never in the catalog, and `install` builds it on the installing
+machine from a recipe it finds locally: `--recipes-dir`, or the recipes
+embedded in the client. 2.5.19's embedded recipes predate `cuda-cufft`.
+2.5.20 embeds them. The client code is unchanged since 2.5.19.
+
+- **audio.cpp text-to-speech** (#686).
+  - `audio-cpp` 0.9.8: the CPU build of audio.cpp's engine
+    (`audiocpp_cli`, `audiocpp_server` with OpenAI-style `/v1/audio/speech`,
+    `audiocpp_gguf`), with every model family compiled in and eSpeak NG
+    1.52.0 linked statically (so the programs are GPL-3.0-or-later as a
+    whole). Linux and Windows build ggml's CPU backend variants; macOS is
+    static, with Metal on arm64. Everything installs under
+    `libexec/audio-cpp`, so it can share a prefix with whisper-cpp.
+  - `audio-cpp-cuda` 0.9.8 (`requires_capabilities: [cuda]`, provides
+    `audio-cpp`) for linux and windows x86_64. It links the CUDA runtime
+    statically; besides the driver it needs `cuda-cublas` and `cuda-cufft`.
+  - `cuda-cufft`: cuFFT 11.4.1.4 from NVIDIA's CUDA 12.9.1 redist archive
+    (`redistributable: false`, pinned in `redist.lock`), laid out like
+    `cuda-cublas`. audio.cpp's GPU vocoders run their inverse STFT through
+    cuFFT.
+  - 14 noarch model recipes (21.96 GiB) from `audio-cpp/audio.cpp-gguf`:
+    Kokoro 82M and Kokoro multilingual, PocketTTS English with its voices,
+    Supertonic 3, KittenTTS mini 0.8, four Qwen3-TTS models, Chatterbox,
+    Chatterbox Turbo, VoxCPM2, CosyVoice3 and VibeVoice 1.5B. Each is pinned
+    to a Hugging Face commit and sha256 and installs to
+    `share/audio-cpp/models/<repository path>`; `scripts/audio_cpp_models.py`
+    generates them.
+
+- **Other recipe changes since 2.5.19.**
+  - `ffmpeg-lgpl` 7.1.2+cvc.4 no longer links user32, gdi32 or ole32 on
+    Windows (#684).
+  - `pipewire` (cvc.7) and `alsa-lib` (cvc.4) find their plugins, modules
+    and configuration when relocated (#536, #535).
+  - `noaa-etopo-2022` and `noaa-etopo-2022-30s`: NOAA's ETOPO 2022 global
+    relief as data packages (#687).
+  - `nasa-earth-imagery`: NASA's earth and moon images as a data package
+    (#685).
+
 ## v2.5.19
 
 **`pack` streams archives to disk, so a multi-GB package no longer needs
