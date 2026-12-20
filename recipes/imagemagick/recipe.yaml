@@ -56,7 +56,19 @@ recipe:
   # kept build-machine paths (/tmp/cvcpkg-builder/...) in them, so pkg-config,
   # find_package or the -config script handed consumers dead -I/-L paths
   # (2026-10-13 scan of every published linux bundle).
-  cvc_revision: 24
+  # cvc.25: declare what the Unix builds link.  configure auto-detects freetype
+  # and fontconfig, and they came from the shared populate prefix undeclared:
+  # cvc.24's macOS magick and libMagick* loaded @rpath/libfreetype.6.dylib, and
+  # linux NEEDed libfreetype.so.6 and libfontconfig.so.1.  Both are now declared
+  # on the five Unix platforms, as is gcc-runtime on linux for the libgomp.so.1
+  # that ImageMagick's OpenMP threading NEEDs.  build.sh also turns off every
+  # optional delegate this recipe does not declare, so the next one a populate
+  # prefix happens to hold cannot leak in the same way.
+  # cvc.26: licence texts in share/licenses/imagemagick/ (cvcpkg#576)
+  # cvc.27: wasm and wasm-mt rebuilt with -fwasm-exceptions (EMCC_CFLAGS in _common/env-wasm.sh).
+  #   The published wasm objects use Emscripten's JS exceptions and JS setjmp/longjmp, which can't
+  #   link with wasm-exceptions code.
+  cvc_revision: 27
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -82,7 +94,12 @@ depends:
     # the builder installs only the runtime deps beneath a recipe's own.  (A
     # host_tools entry is a plain name; pkg-config is published for windows too.)
     - pkg-config
-  build:
+  # runtime, not build: libMagick* and magick link every library below, so
+  # they ship with the bundle.  This block was depends.build until 2026-11-15,
+  # and publish recorded it as the bundle's runtime deps only because a recipe
+  # with no runtime key falls back to its build deps; the published
+  # required_deps are unchanged.
+  runtime:
     # Full delegate set — a hermetic ImageMagick built entirely against cvcpkg
     # codecs (no fall-through to the build host's system libraries). build.sh
     # exposes the deps prefix and enables each delegate (--with-jpeg/png/webp/…);
@@ -107,10 +124,29 @@ depends:
     - name: zstd
       version: "^1.5"
     - name: lerc
-    # (freetype/fontconfig are auto-detected from the builder as in +cvc.8; not
-    # declared here to avoid dragging in their heavy build closure — python3 via
-    # meson, expat, brotli — for a text-rendering delegate the image pipeline
-    # does not need. Enable them hermetically in a later revision if wanted.)
+    # Text rendering (label:, caption:, -annotate, -draw text, Wand's
+    # Drawing.text) needs freetype; fontconfig resolves font names to files.
+    # The Unix bundles have had them since +cvc.8, found undeclared in the
+    # builder's prefix (cvc.24: freetype on macOS, both on linux), so they are
+    # declared rather than switched off: the
+    # Windows bundle (the official build) has text too, and only their runtime
+    # closures install with this package (freetype -> brotli, fontconfig ->
+    # expat; the rest is already here), not their meson/python build closure.
+    # build.sh requires both delegates.  Not on windows (prebuilt installer) or
+    # wasm/wasi (built --without-freetype).
+    - name: freetype
+      version: "^2.13"
+      platforms: [linux, macos, freebsd, openbsd, netbsd]
+    - name: fontconfig
+      version: "^2.15"
+      platforms: [linux, macos, freebsd, openbsd, netbsd]
+    # libgomp.so.1: configure enables OpenMP wherever the compiler supports it,
+    # and on linux that is GCC, whose runtime minimal hosts lack (as openblas
+    # declares it).  macOS builds --disable-openmp (Apple clang has none); the
+    # BSDs link their base system's runtime where their compiler has one.
+    - name: gcc-runtime
+      version: "^11.4"
+      platforms: [linux]
     # ImageMagick links libxml2 (config-file parsing) and ships referencing it.
     # Pinned to the cvcpkg 2.12.x bundle, which has the FTP client removed — so
     # MagickCore never references xmlNanoFTP*. build.sh forces configure to use
@@ -166,10 +202,13 @@ build:
 
 package:
   files:
-    # The Unix builds (autotools) install headers under include/ImageMagick-7/
-    # and no CMake package; the flat include/Magick*, lib/cmake/ImageMagick/ and
-    # share/imagemagick/ layout is the Windows/wasm builds', so those entries are
-    # scoped (strict globs failed linux on them, 2026-10-14).
+    # The autotools builds -- Unix, and wasm on either host (build-wasm.sh and
+    # build-wasm.ps1 both run configure + make install) -- install headers under
+    # include/ImageMagick-7/, share/ImageMagick-7/ and no CMake package. The flat
+    # include/Magick* and share/imagemagick/ layout is the Windows installer's
+    # alone, so those entries are scoped to windows. Strict globs failed linux
+    # on them on 2026-10-14, and wasm on the 2026-11-16 dev rebuild, which had
+    # them scoped to wasm as well. No build ships lib/cmake/ImageMagick/.
     # Windows repackages the official installer (build.ps1): CORE_RL_*.lib and
     # the canonical aliases below, flat include/Magick*, no pkg-config, no CMake
     # package and (7.1.2) no legacy convert.exe; the windows populate of
@@ -180,13 +219,12 @@ package:
     - lib/Magick++.lib
     - lib/MagickCore.lib
     - lib/MagickWand.lib
-    - { glob: "lib/cmake/ImageMagick/", platforms: [wasm, wasm-mt, wasi] }
     - { glob: "lib/pkgconfig/Magick*", platforms: [linux, macos, freebsd, openbsd, netbsd, wasm, wasm-mt, wasi] }
     - { glob: "lib/pkgconfig/ImageMagick*", platforms: [linux, macos, freebsd, openbsd, netbsd, wasm, wasm-mt, wasi] }
-    - { glob: "include/Magick++/", platforms: [windows, wasm, wasm-mt, wasi] }
-    - { glob: "include/Magick++.h", platforms: [windows, wasm, wasm-mt, wasi] }
-    - { glob: "include/MagickCore/", platforms: [windows, wasm, wasm-mt, wasi] }
-    - { glob: "include/MagickWand/", platforms: [windows, wasm, wasm-mt, wasi] }
+    - { glob: "include/Magick++/", platforms: [windows] }
+    - { glob: "include/Magick++.h", platforms: [windows] }
+    - { glob: "include/MagickCore/", platforms: [windows] }
+    - { glob: "include/MagickWand/", platforms: [windows] }
     - { glob: "include/ImageMagick*/", platforms: [linux, macos, freebsd, openbsd, netbsd, wasm, wasm-mt, wasi] }
     - bin/magick*
     - bin/Magick*
@@ -194,7 +232,7 @@ package:
     - bin/IM_MOD_RL_*.dll
     - bin/FILTER_*.dll
     - share/ImageMagick*/
-    - { glob: "share/imagemagick/", platforms: [windows, wasm, wasm-mt, wasi] }
+    - { glob: "share/imagemagick/", platforms: [windows] }
   cmake_packages:
     - { name: ImageMagick, targets: ["ImageMagick::Magick++"] }
 

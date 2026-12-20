@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import yaml
 
@@ -287,9 +287,18 @@ class Recipe:
     # NOTE: "image" is not just a hint -- pack_recipe enforces the
     # share/<name>/ layout and a schema-valid image.yaml for it.
     archive_format: str | None = None  # tar.gz|tar.xz|tar.bz2|zip; None = per-platform default
-    # package.linkage_allow: absolute path prefixes the relocatability gate
-    # accepts in this bundle's binaries (see check_relocatable).
+    # package.linkage_allow: absolute path prefixes, and @rpath/ or bare library
+    # name prefixes, the relocatability gate accepts in this bundle's binaries
+    # (see check_relocatable).
     linkage_allow: list[str] = field(default_factory=list)
+    # package.keep_unmodified: globs, relative to the install tree, naming
+    # files the post-build relocation passes leave exactly as the build script
+    # staged them (see _kept_unmodified).
+    keep_unmodified: list[str] = field(default_factory=list)
+    # package.license_files: globs, relative to the source root, naming the
+    # upstream licence texts when they are not at the top of the tree (see
+    # collect_licenses).
+    license_files: list[str] = field(default_factory=list)
     cross_toolchain_targets: list[str] = field(default_factory=list)
     cross_toolchain_env: dict[str, str] = field(default_factory=dict)
     conflicts: list[str] = field(default_factory=list)
@@ -378,6 +387,8 @@ class Recipe:
             kind=recipe_block.get("kind", ""),
             archive_format=package_block.get("archive_format") or None,
             linkage_allow=package_block.get("linkage_allow", []) or [],
+            keep_unmodified=package_block.get("keep_unmodified", []) or [],
+            license_files=package_block.get("license_files", []) or [],
             cross_toolchain_targets=ct_block.get("target_platforms", []) or [],
             cross_toolchain_env=ct_block.get("env", {}) or {},
             conflicts=raw.get("conflicts", []) or [],
@@ -391,6 +402,131 @@ class Recipe:
                 else None
             ),
         )
+
+
+# ── Licence texts ───────────────────────────────────────────────
+
+# A file at the top of a source tree whose name says it is a licence.  Matches
+# LICENSE, LICENCE.md, COPYING, COPYING.LESSERv3, COPYINGv2 (gmp), COPYRIGHT,
+# NOTICE, NOTICE.txt, UNLICENSE, LICENSE_1_0.txt (Boost), LICENSE-APACHE.
+_LICENSE_NAME = re.compile(
+    r"^(licen[cs]e|copying|copyright|notice|unlicense)([._-].*|v\d.*)?$", re.I
+)
+
+
+def license_dir(install_dir: Path, name: str) -> Path:
+    """Where a bundle carries its upstream licence texts: share/licenses/<name>/."""
+    return install_dir / "share" / "licenses" / name
+
+
+def _license_sources(recipe: Recipe, src: Path) -> list[tuple[Path, str]]:
+    """The licence texts in source tree *src*, each with its name in share/licenses/<name>/.
+
+    ``package.license_files`` globs when the recipe has them (an entry that
+    matches nothing is a :class:`BuildError`); otherwise every top-level file
+    whose name says licence (see :data:`_LICENSE_NAME`), plus a REUSE-style
+    ``LICENSES/`` directory.  Files keep their names; two matches with the
+    same name, from different directories, keep their relative path with ``/``
+    spelled ``_``.
+    """
+    found: list[Path] = []
+    if recipe.license_files:
+        for pattern in recipe.license_files:
+            matches = sorted(p for p in src.glob(pattern) if p.is_file())
+            if not matches:
+                raise BuildError(
+                    f"{recipe.name}: package.license_files entry {pattern!r} matches "
+                    f"nothing in the source tree"
+                )
+            found.extend(matches)
+    else:
+        found = [p for p in sorted(src.iterdir()) if p.is_file() and _LICENSE_NAME.match(p.name)]
+        reuse = src / "LICENSES"
+        if reuse.is_dir():
+            found.extend(sorted(p for p in reuse.iterdir() if p.is_file()))
+    # Two globs may match the same file; it is still one text.
+    found = list(dict.fromkeys(found))
+    names: dict[str, int] = {}
+    for p in found:
+        names[p.name] = names.get(p.name, 0) + 1
+    return [
+        (p, p.name if names[p.name] == 1 else p.relative_to(src).as_posix().replace("/", "_"))
+        for p in found
+    ]
+
+
+def _report_none(recipe: Recipe) -> None:
+    print(
+        f"cvcpkg: licence texts: WARNING: {recipe.name} installs none and its source "
+        f"has no LICENSE / COPYING / NOTICE at the top level; name them with "
+        f"package.license_files"
+    )
+
+
+def collect_licenses(recipe: Recipe, source_dir: Path | None, install_dir: Path) -> list[Path]:
+    """Copy the upstream licence texts into ``share/licenses/<name>/``.
+
+    A bundle that is redistributed -- inside an application, or a prefix
+    copied to another machine -- has to carry the licence texts of what it
+    contains, and most recipes never installed them: in F2Dock's 45-component
+    closure only a handful did, each somewhere different (share/doc/mpfr/,
+    share/COPYING, share/log4cplus/).  So every build gets them here, in one
+    place per package, without the recipe doing anything.
+
+    A recipe that installs ``share/licenses/<name>/`` itself is left alone;
+    otherwise the texts :func:`_license_sources` finds are copied.  Returns
+    the files written, which is empty when the recipe installed its own or
+    nothing was found; the latter is reported, since a bundle without a
+    licence text is one nobody can redistribute.
+    """
+    dest = license_dir(install_dir, recipe.name)
+    if dest.exists():
+        return []
+    if source_dir is None or not source_dir.is_dir():
+        print(f"cvcpkg: licence texts: no source tree for {recipe.name}; none collected")
+        return []
+    sources = _license_sources(recipe, source_dir.resolve())
+    if not sources:
+        _report_none(recipe)
+        return []
+    dest.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for p, name in sources:
+        target = dest / name
+        shutil.copyfile(p, target)
+        os.chmod(target, 0o644)
+        written.append(target)
+    print(
+        f"cvcpkg: licence texts: share/licenses/{recipe.name}/ "
+        f"({', '.join(t.name for t in written)})"
+    )
+    return written
+
+
+def _from_prefix_licenses(recipe: Recipe, prefix: Path) -> list[tuple[Path, str]]:
+    """The licence texts ``pack --from-prefix`` adds to the staged copy.
+
+    A from-prefix pack never builds, so :func:`collect_licenses` does not run,
+    and the prefix belongs to the caller and must not change.  libcvc and
+    F2Dock publish this way, from a tree their own CMake installed.  For a
+    recipe whose source is ``vendored`` -- the repository it lives in -- the
+    texts are found the same way and returned as (source file, path in the
+    bundle) pairs for the staged copy and the manifest.  Nothing for a
+    prefix that already has ``share/licenses/<name>/`` or a recipe with no
+    local source tree.
+    """
+    if license_dir(prefix, recipe.name).exists() or recipe.source.type != "vendored":
+        return []
+    try:
+        src = _resolve_vendored(recipe.source, recipe.recipe_dir)
+    except RecipeError:
+        return []
+    if not src.is_dir():
+        return []
+    sources = _license_sources(recipe, src.resolve())
+    if not sources:
+        _report_none(recipe)
+    return [(p, f"share/licenses/{recipe.name}/{name}") for p, name in sources]
 
 
 # ── Source fetching ─────────────────────────────────────────────
@@ -534,6 +670,13 @@ def _fetch_tarball(source: SourceSpec, dest: Path) -> Path:
         cache_dir.mkdir(parents=True, exist_ok=True)
         cached = cache_dir / f"{key}{_suffix}"
         shutil.copy2(str(archive_path), str(cached))
+
+    # A zip whose URL does not end in .zip (a NuGet .nupkg, a .whl, a download
+    # endpoint with no suffix) is still a zip: the URL only picked the cache
+    # file's name, the content decides how it is opened.  wtl's .nupkg source
+    # went to tarfile and failed with "not a gzip file".
+    if not _is_zip and zipfile.is_zipfile(archive_path):
+        _is_zip = True
 
     # Extract
     source_dir = dest / "src"
@@ -1352,6 +1495,17 @@ class BuildContext:
     # dependency *edge* -- ``depends.build`` lands here, ``depends.runtime``
     # lands in ``prefix``.  None => no separation (same as prefix).
     build_prefix: Path | None = None
+    # A cross build's host tools: the recipe's ``depends.host_tools`` resolved
+    # for the BUILD machine (a native python3.12 for VTK's wasm wrapping, which
+    # the wasm python312 bundle in ``prefix`` cannot stand in for).  Kept apart
+    # from ``prefix``/``build_prefix``, which hold the target's closure: the
+    # native and target bundles of one recipe overlap (include/python3.12).
+    # Exported as CVC_HOST_PREFIX, its bin/ first on PATH.  None => none.
+    host_prefix: Path | None = None
+    # The build's TMPDIR on POSIX hosts (see _build_env).  None => <work_dir>/tmp.
+    # The fleet builder passes a short per-job directory instead, because its
+    # nested work dirs are too long for a unix socket under them.
+    tmp_dir: Path | None = None
 
 
 # Platforms whose ldconfig(8) maintains a SYSTEM-WIDE hints cache that it
@@ -1464,6 +1618,47 @@ def _script_base_env() -> dict[str, str]:
     return env
 
 
+def sets_build_tmpdir() -> bool:
+    """Whether :func:`_build_env` gives the build a TMPDIR of its own.
+
+    POSIX hosts only: Windows tools read TMP/TEMP, and some MSVC builds are
+    sensitive to the longer path.
+    """
+    return sys.platform != "win32"
+
+
+#: What Python's multiprocessing forkserver adds to TMPDIR for its listening
+#: socket, ``/pymp-XXXXXXXX/listener-XXXXXXXX``.  compileall -j0 and a Pool
+#: start one wherever the start method is forkserver, the default from 3.14.
+_FORKSERVER_SOCKET_TAIL = 32
+
+
+def _sun_path_size(platform: str = "") -> int:
+    """``sizeof(sockaddr_un.sun_path)``, NUL included: 108 on Linux, 104 on the
+    BSDs and macOS (and assumed anywhere else)."""
+    return 108 if (platform or sys.platform).startswith("linux") else 104
+
+
+def _tmpdir_socket_warning(tmpdir: str, platform: str = "") -> str:
+    """A warning when Python's forkserver socket would not fit under *tmpdir*.
+
+    An AF_UNIX path that does not fit sun_path fails to bind, and the tool that
+    tried may not say so: CPython's ``make install`` runs ``compileall -j0``
+    from a ``-`` recipe line, so the fleet's python312/313/313t bundles built
+    since cvcpkg 2.5.2 shipped without stdlib .pyc, and the log said only
+    "Error 1 (ignored)".  Returns ``""`` when the socket fits.
+    """
+    size = len(os.fsencode(tmpdir))
+    limit = _sun_path_size(platform)
+    if size + _FORKSERVER_SOCKET_TAIL < limit:
+        return ""
+    return (
+        f"cvcpkg: warning: TMPDIR is {size} bytes, too long for a unix socket under it "
+        f"(sun_path is {limit} bytes; Python's forkserver binds TMPDIR + "
+        f"{_FORKSERVER_SOCKET_TAIL}): {tmpdir}"
+    )
+
+
 def _build_env(ctx: BuildContext, matrix: MatrixEntry) -> dict[str, str]:
     """Construct the environment for the build script."""
     env = _script_base_env()
@@ -1493,11 +1688,12 @@ def _build_env(ctx: BuildContext, matrix: MatrixEntry) -> dict[str, str]:
     # volume a builder measures and sweeps.  In the system /tmp, what a killed or
     # crashed build left behind accumulated until /tmp filled, and then every
     # job on that builder failed in its first second (openbsd-build-2, populate
-    # 2026-10-19: "[Errno 28] No space left on device" on 9 jobs).  POSIX hosts
-    # only: Windows tools read TMP/TEMP, and some MSVC builds are sensitive to
-    # the longer path.
-    if sys.platform != "win32":
-        tmp = ctx.work_dir / "tmp"
+    # 2026-10-19: "[Errno 28] No space left on device" on 9 jobs).  A caller
+    # whose work dir is deep passes a shorter ctx.tmp_dir on the same volume:
+    # the fleet's <work_dir>/tmp is 79 bytes for python312, and a unix socket
+    # under it does not fit (see _tmpdir_socket_warning).
+    if sets_build_tmpdir():
+        tmp = ctx.tmp_dir or ctx.work_dir / "tmp"
         tmp.mkdir(parents=True, exist_ok=True)
         env["TMPDIR"] = str(tmp.resolve())
 
@@ -1558,11 +1754,21 @@ def _build_env(ctx: BuildContext, matrix: MatrixEntry) -> dict[str, str]:
     # CVC_BUILD_PREFIX holds the build closure -- host tools on PATH and
     # staged source packages at ``src/<name>`` (see _common/stage-source.sh).
     env["CVC_BUILD_PREFIX"] = str(build_prefix.resolve())
+    # A cross build's host tools (BuildContext.host_prefix).  Always set or
+    # removed, never inherited: a stale value from the builder's own
+    # environment must not point a native build at another job's tree.
+    if ctx.host_prefix is not None:
+        env["CVC_HOST_PREFIX"] = str(ctx.host_prefix.resolve())
+    else:
+        env.pop("CVC_HOST_PREFIX", None)
 
     # Ensure host tools (cmake, ninja, protoc, toolchains, ...) are found
-    # before system versions.  The build prefix's bin comes first.
+    # before system versions.  A cross build's host prefix comes first (its
+    # tools run on this machine; the build prefix may hold target binaries),
+    # then the build prefix.
     bin_dirs: list[str] = []
-    for _d in ((build_prefix / "bin"), (ctx.prefix / "bin"), (ctx.install_dir / "bin")):
+    _host_bin = () if ctx.host_prefix is None else (ctx.host_prefix / "bin",)
+    for _d in (*_host_bin, (build_prefix / "bin"), (ctx.prefix / "bin"), (ctx.install_dir / "bin")):
         _s = str(_d.resolve())
         if _s not in bin_dirs:
             bin_dirs.append(_s)
@@ -1655,7 +1861,11 @@ def _uses_dt_rpath(obj: Path) -> bool:
     return bool(link is not None and link.format == "elf" and link.dt_rpath)
 
 
-def _patch_elf_rpath(install_dir: Path, patchelf: str | None = None) -> None:
+def _patch_elf_rpath(
+    install_dir: Path,
+    patchelf: str | None = None,
+    keep: Callable[[Path], bool] = lambda _p: False,
+) -> None:
     """Prepend ``$ORIGIN`` to the RPATH of shared libraries in *install_dir*.
 
     This makes ELF shared-library bundles relocatable without requiring
@@ -1677,7 +1887,8 @@ def _patch_elf_rpath(install_dir: Path, patchelf: str | None = None) -> None:
     ``import numpy`` failed with "cannot open shared object file".  Absolute
     (build-temp) RPATH entries are still dropped — only relocatable
     ``$ORIGIN``-relative ones are kept.  A DT_RPATH stays a DT_RPATH
-    (:func:`_uses_dt_rpath`).
+    (:func:`_uses_dt_rpath`).  A file *keep* names is left alone
+    (``package.keep_unmodified``, see :func:`_kept_unmodified`).
     """
     if patchelf is None:
         patchelf = shutil.which("patchelf")
@@ -1687,7 +1898,7 @@ def _patch_elf_rpath(install_dir: Path, patchelf: str | None = None) -> None:
     if not lib_dir.is_dir():
         return
     for so in lib_dir.rglob("*.so*"):
-        if not so.is_file() or so.is_symlink():
+        if not so.is_file() or so.is_symlink() or keep(so):
             continue
         existing = subprocess.run(
             [patchelf, "--print-rpath", str(so)],
@@ -1828,7 +2039,11 @@ def _writable(path: Path) -> int | None:
     return mode
 
 
-def _relativize_elf_needed(install_dir: Path, temp_prefixes: Sequence[Path | str | None]) -> None:
+def _relativize_elf_needed(
+    install_dir: Path,
+    temp_prefixes: Sequence[Path | str | None],
+    keep: Callable[[Path], bool] = lambda _p: False,
+) -> None:
     """Make every NEEDED that names a library by this build's scratch path a bare name.
 
     A dependency without a DT_SONAME (all of OpenBSD's) that the link line
@@ -1836,12 +2051,15 @@ def _relativize_elf_needed(install_dir: Path, temp_prefixes: Sequence[Path | str
     xkbcommon-x11 on OpenBSD NEEDED ``<job prefix>/lib/libxcb.so.2.0`` and
     failed the pack-time gate (dev fleet, 2026-10-19).  The bare name resolves
     through the RPATH this pass sets, like every other dependency.  See
-    :func:`cvcpkg.linkage.relativize_elf_needed`.
+    :func:`cvcpkg.linkage.relativize_elf_needed`.  A file *keep* names is left
+    alone (``package.keep_unmodified``).
     """
     roots = [str(p).rstrip("/") + "/" for p in temp_prefixes if p]
     roots += [str(Path(p).resolve()).rstrip("/") + "/" for p in temp_prefixes if p]
     for obj, link in _linkage.iter_objects(install_dir):
         if link.format != "elf" or not any(n.startswith("/") for n in link.needed):
+            continue
+        if keep(obj):
             continue
         restore = _writable(obj)
         try:
@@ -1910,6 +2128,16 @@ def _scrub_elf_rpaths(
             print(f"cvcpkg: WARNING: could not rewrite {rel} RPATH {old_s} -> {new_s}")
 
 
+def _load_manifest(path: Path) -> dict[str, Any] | None:
+    """The installed manifest at *path*, or ``None`` if it is missing or unreadable."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except (OSError, yaml.YAMLError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _dep_manifest(prefixes: Sequence[Path], name: str) -> dict[str, Any] | None:
     """The manifest dependency *name* installed into one of *prefixes*.
 
@@ -1919,23 +2147,13 @@ def _dep_manifest(prefixes: Sequence[Path], name: str) -> dict[str, Any] | None:
     older bundles is clobbered by whichever extracted last, so it names
     nothing reliably.
     """
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-
-    def load(path: Path) -> dict[str, Any] | None:
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = yaml.load(f, Loader=loader)
-        except (OSError, yaml.YAMLError):
-            return None
-        return data if isinstance(data, dict) else None
-
     for prefix in prefixes:
-        data = load(prefix / "share" / "libcvc-deps" / name / "manifest.yaml")
+        data = _load_manifest(prefix / "share" / "libcvc-deps" / name / "manifest.yaml")
         if data is not None:
             return data
     for prefix in prefixes:
         for path in sorted((prefix / "share" / "libcvc-deps").glob("*/manifest.yaml")):
-            data = load(path)
+            data = _load_manifest(path)
             if data is None:
                 continue
             provides = data.get("provides") or (data.get("contents") or {}).get("provides") or []
@@ -1956,7 +2174,9 @@ def _required_names(entries: Iterable[Any]) -> list[str]:
 
 
 def _runtime_dep_libraries(
-    dep_prefixes: Sequence[Path | None], required: Sequence[str] | None
+    dep_prefixes: Sequence[Path | None],
+    required: Sequence[str] | None,
+    unlisted: list[str] | None = None,
 ) -> dict[str, set[str]]:
     """The shared libraries a bundle's runtime dependencies install, by name.
 
@@ -1976,6 +2196,10 @@ def _runtime_dep_libraries(
     ``None``, or a dependency in it has no manifest in *dep_prefixes* (a bundle
     from before per-bundle manifests, or one ``build-all`` merged in without
     one) -- every library in *dep_prefixes* counts, as it did before.
+
+    A dependency whose manifest lists no files at all -- the one ``cvcpkg
+    install`` writes for a bundle that carried none (``meta.synthesized``) --
+    adds nothing; *unlisted*, when given, collects the names of those.
     """
     prefixes = [Path(p) for p in dep_prefixes if p]
     if not prefixes:
@@ -1997,15 +2221,61 @@ def _runtime_dep_libraries(
                 "library in the deps prefix counts as shipped"
             )
             return _linkage.library_index(prefixes)
-        files.extend(str(f) for f in (manifest.get("contents") or {}).get("files") or [])
+        listed = (manifest.get("contents") or {}).get("files")
+        if listed is None and unlisted is not None:
+            unlisted.append(name)
+        files.extend(str(f) for f in listed or [])
         queue.extend(_required_names((manifest.get("dependencies") or {}).get("required") or []))
     return _linkage.index_files(files)
+
+
+def _listed_files(dep_prefixes: Sequence[Path | None]) -> dict[str, list[str]]:
+    """Each package's files, by name, as its installed manifest in
+    *dep_prefixes* lists them; a manifest that lists none is left out."""
+    out: dict[str, list[str]] = {}
+    for prefix in (Path(p) for p in dep_prefixes if p):
+        for path in sorted((prefix / "share" / "libcvc-deps").glob("*/manifest.yaml")):
+            data = _load_manifest(path) or {}
+            files = (data.get("contents") or {}).get("files")
+            if files is not None:
+                pkg = str((data.get("bundle") or {}).get("name") or path.parent.name)
+                out.setdefault(pkg, []).extend(str(f) for f in files)
+    return out
+
+
+def _unlisted_libraries(
+    prefix_libs: Mapping[str, Iterable[str]], listed: Mapping[str, Iterable[str]]
+) -> dict[str, set[str]]:
+    """The libraries of *prefix_libs* (a deps prefix's :func:`cvcpkg.linkage.
+    library_index`) that no package in *listed* (:func:`_listed_files`) lists."""
+    owned = {f for files in listed.values() for f in files}
+    out: dict[str, set[str]] = {}
+    for name, dirs in prefix_libs.items():
+        left = {d for d in dirs if posixpath.join(d, name).removeprefix("./") not in owned}
+        if left:
+            out[name] = left
+    return out
+
+
+def _library_owners(
+    listed: Mapping[str, Iterable[str]], names: Iterable[str]
+) -> dict[str, list[str]]:
+    """The packages in *listed* (:func:`_listed_files`) that list a file named
+    one of *names* -- who put an undeclared library in the build prefix."""
+    wanted = set(names)
+    owners: dict[str, set[str]] = {}
+    for pkg, files in listed.items():
+        for f in files:
+            if (name := f.rpartition("/")[2]) in wanted:
+                owners.setdefault(name, set()).add(pkg)
+    return {name: sorted(pkgs) for name, pkgs in owners.items()}
 
 
 def _complete_elf_rpaths(
     install_dir: Path,
     dep_libs: Mapping[str, Iterable[str]],
     patchelf: str | None,
+    keep: Callable[[Path], bool] = lambda _p: False,
 ) -> None:
     """Give every ELF object the ``$ORIGIN`` entries its shipped libraries need.
 
@@ -2020,11 +2290,13 @@ def _complete_elf_rpaths(
 
     Appending grows the RPATH string, so this needs *patchelf* and runs only
     where ``cvcpkg.linkage.REACH_PLATFORMS`` says growing is safe (linux).  The
-    pack-time gate reports whatever is still unreachable.
+    pack-time gate reports whatever is still unreachable.  An object *keep*
+    names is left alone (``package.keep_unmodified``), though it still counts
+    as a home for the libraries other objects need.
     """
     index = _linkage.library_index([install_dir], dep_libs)
     for obj, link in _linkage.iter_objects(install_dir):
-        if link.format != "elf":
+        if link.format != "elf" or keep(obj):
             continue
         rel_dir = obj.parent.relative_to(install_dir).as_posix()
         added: list[str] = []
@@ -2083,6 +2355,7 @@ def _patch_macos_install_names(
     install_dir: Path,
     dep_prefixes: Sequence[Path | None] = (),
     temp_prefixes: Sequence[Path | str | None] = (),
+    keep: Callable[[Path], bool] = lambda _p: False,
 ) -> None:
     """Make every Mach-O object in *install_dir* load its libraries via ``@rpath``.
 
@@ -2116,7 +2389,9 @@ def _patch_macos_install_names(
 
     System references (/usr/lib, /System) are left alone.  A modified file is
     re-signed ad hoc: arm64 refuses to run a binary whose signature the edit
-    invalidated.  Only runs where ``install_name_tool`` exists (any macOS host).
+    invalidated.  An object *keep* names is neither rewritten nor re-signed
+    (``package.keep_unmodified``).  Only runs where ``install_name_tool``
+    exists (any macOS host).
     """
     install_name_tool = shutil.which("install_name_tool")
     if not install_name_tool:
@@ -2140,7 +2415,7 @@ def _patch_macos_install_names(
         return None
 
     for obj, link in _linkage.iter_objects(install_dir):
-        if link.format != "macho":
+        if link.format != "macho" or keep(obj):
             continue
         args: list[str] = []
         in_lib = obj.suffix == ".dylib" and lib_dir in obj.parents
@@ -2234,6 +2509,45 @@ def _merge_libdata_pkgconfig(install_dir: Path) -> None:
         libdata.rmdir()
 
 
+def _kept_unmodified(install_dir: Path, globs: Sequence[str]) -> Callable[[Path], bool] | None:
+    """The recipe's ``package.keep_unmodified``, as a predicate on installed paths.
+
+    Some vendor binaries must not be edited after the fact.  Mozilla's Linux
+    Firefox libraries apply their own packed relocations at load time from
+    dynamic tags only Mozilla's code reads (``DT_RELR`` and friends, moved to
+    0x8000023-0x8000025); ``patchelf --set-rpath`` grows such a library, moves
+    sections it does not know those tags point into, and Firefox then dies
+    without a word.  Those libraries need no rewrite anyway: Firefox loads its
+    own dependencies by absolute path before libxul.
+
+    Each glob is relative to the install tree (``libexec/firefox-esr/**``); one
+    that names a directory keeps everything under it.  The relocation passes
+    skip what it matches, and the pack-time gate still checks it.  ``None``
+    when the recipe keeps nothing, so every other recipe is relocated exactly
+    as before.  A glob that matches nothing fails the build, as an unmatched
+    ``package.license_files`` entry does.
+    """
+    if not globs:
+        return None
+    kept: set[str] = set()
+    for pattern in globs:
+        hits = {p.relative_to(install_dir).as_posix() for p in install_dir.glob(pattern)}
+        if not hits:
+            raise BuildError(
+                f"package.keep_unmodified: {pattern!r} matches nothing in the install tree"
+            )
+        kept |= hits
+
+    def keep(path: Path) -> bool:
+        try:
+            rel = path.relative_to(install_dir)
+        except ValueError:
+            return False
+        return any(p.as_posix() in kept for p in (rel, *rel.parents) if p.parts)
+
+    return keep
+
+
 def _make_relocatable(ctx: BuildContext) -> None:
     """Rewrite the installed tree so the bundle runs from any install prefix.
 
@@ -2253,11 +2567,16 @@ def _make_relocatable(ctx: BuildContext) -> None:
 
     Split out of :func:`run_build` because it has to run for DELEGATED builds
     too, and those return early.
+
+    Files the recipe lists in ``package.keep_unmodified`` are left exactly as
+    the build script staged them (see :func:`_kept_unmodified`).
     """
-    temp_prefixes = (ctx.prefix, ctx.build_prefix, ctx.install_dir)
+    temp_prefixes = (ctx.prefix, ctx.build_prefix, ctx.host_prefix, ctx.install_dir)
     shared = ctx.link == "shared"
+    keep = _kept_unmodified(ctx.install_dir, ctx.recipe.keep_unmodified)
+    kw: dict[str, Any] = {"keep": keep} if keep else {}
     if ctx.platform == "macos":
-        _patch_macos_install_names(ctx.install_dir, (ctx.prefix,), temp_prefixes)
+        _patch_macos_install_names(ctx.install_dir, (ctx.prefix,), temp_prefixes, **kw)
     elif ctx.platform in _ELF_RPATH_PLATFORMS or ctx.platform == "openbsd":
         patchelf = _find_patchelf(ctx.build_prefix, ctx.prefix)
         # The $ORIGIN pass prepends $ORIGIN with patchelf, which always grows
@@ -2275,8 +2594,8 @@ def _make_relocatable(ctx: BuildContext) -> None:
             and patchelf is not None
         )
         if lib_pass:
-            _patch_elf_rpath(ctx.install_dir, patchelf)
-        _relativize_elf_needed(ctx.install_dir, temp_prefixes)
+            _patch_elf_rpath(ctx.install_dir, patchelf, **kw)
+        _relativize_elf_needed(ctx.install_dir, temp_prefixes, **kw)
         lib_dir = ctx.install_dir / "lib"
         _scrub_elf_rpaths(
             ctx.install_dir,
@@ -2284,12 +2603,15 @@ def _make_relocatable(ctx: BuildContext) -> None:
             patchelf,
             platform=ctx.platform,
             # _patch_elf_rpath already owns lib/**/*.so* (its own $ORIGIN rule).
-            skip=lambda p: lib_pass and ".so" in p.name and lib_dir in p.parents,
+            skip=lambda p: (
+                (lib_pass and ".so" in p.name and lib_dir in p.parents)
+                or (keep is not None and keep(p))
+            ),
         )
         if ctx.platform in _linkage.REACH_PLATFORMS:
             required = _required_names(runtime_dependencies(ctx.recipe, ctx.platform))
             dep_libs = _runtime_dep_libraries((ctx.prefix,), required)
-            _complete_elf_rpaths(ctx.install_dir, dep_libs, patchelf)
+            _complete_elf_rpaths(ctx.install_dir, dep_libs, patchelf, **kw)
 
 
 def run_build(
@@ -2369,6 +2691,11 @@ def run_build(
     print(f"cvcpkg: install dir: {ctx.install_dir}")
     if log_callback:
         log_callback(f"{header}\n")
+    tmp_warning = _tmpdir_socket_warning(env.get("TMPDIR", "")) if sets_build_tmpdir() else ""
+    if tmp_warning:
+        print(tmp_warning)
+        if log_callback:
+            log_callback(f"{tmp_warning}\n")
 
     if log_callback:
         # Stream output line-by-line so it reaches the server in real time.
@@ -2605,6 +2932,10 @@ def run_test(
     env["CVC_INSTALL_DIR"] = ctx.install_dir.as_posix()
     env["CVC_DEPS_PREFIX"] = ctx.prefix.as_posix()
     env["CVC_BUILD_PREFIX"] = test_build_prefix.as_posix()
+    if ctx.host_prefix is not None:
+        env["CVC_HOST_PREFIX"] = ctx.host_prefix.as_posix()
+    else:
+        env.pop("CVC_HOST_PREFIX", None)
     env["CVC_PLATFORM"] = ctx.platform
 
     # Mark host-delegated Windows cross builds so test scripts can
@@ -2637,6 +2968,7 @@ def run_test(
     # A test that passes only because the machine happens to have a tool is
     # not testing the bundle, so this is worth keeping in lockstep.
     bin_dirs = [
+        *(() if ctx.host_prefix is None else ((ctx.host_prefix / "bin").as_posix(),)),
         (test_build_prefix / "bin").as_posix(),
         (ctx.prefix / "bin").as_posix(),
         (ctx.install_dir / "bin").as_posix(),
@@ -2813,8 +3145,29 @@ def runtime_dependencies(recipe: Recipe, platform: str) -> list[dict[str, str]]:
     Uses ``depends.runtime``, falling back to ``depends.build`` for recipes
     that haven't adopted the runtime/build split yet.  A dep whose
     ``platforms:`` list excludes *platform* is dropped.
+
+    The fallback is kept for recipes outside this repo, where a build-only
+    recipe may rely on it for deps it really links, but it is wrong whenever
+    the build deps are tools or source packages: published rows recorded
+    ``f2c-src``, ``meson`` and ``pyinstaller-cp312`` as runtime deps through
+    it.  ``cvcpkg validate`` therefore requires ``depends.runtime`` beside a
+    non-empty ``depends.build`` (:func:`falls_back_to_build_deps`), and
+    :func:`generate_manifest` warns when a pack still takes the fallback.
     """
     return runtime_dependencies_from_raw(recipe.raw, platform)
+
+
+def falls_back_to_build_deps(raw: dict[str, Any]) -> bool:
+    """True when :func:`runtime_dependencies` would read ``depends.build``.
+
+    That is a recipe with a non-empty ``depends.build`` and no
+    ``depends.runtime`` key.  ``runtime: []`` counts as declared: it says the
+    package needs nothing at run time.
+    """
+    depends_block = (raw or {}).get("depends") or {}
+    if not isinstance(depends_block, dict):
+        return False
+    return bool(depends_block.get("build")) and "runtime" not in depends_block
 
 
 def runtime_dependencies_from_raw(raw: dict[str, Any], platform: str) -> list[dict[str, str]]:
@@ -2892,6 +3245,15 @@ def generate_manifest(
     pkg_config = recipe.raw.get("package", {}).get("pkg_config", [])
     abi = recipe.raw.get("abi", {})
     dep_list = runtime_dependencies(recipe, platform)
+    if falls_back_to_build_deps(recipe.raw):
+        names = ", ".join(d["name"] for d in dep_list) or "nothing on this platform"
+        print(
+            f"cvcpkg: warning: recipe '{recipe.name}' has depends.build but no "
+            f"depends.runtime, so this bundle records its build deps as runtime "
+            f"deps ({names}); declare depends.runtime ([] when it needs nothing "
+            f"at run time) -- cvcpkg validate requires it",
+            file=sys.stderr,
+        )
 
     recipe_block = recipe.raw.get("recipe", {})
     description = recipe_block.get("description", "")
@@ -2936,6 +3298,10 @@ def generate_manifest(
             if recipe.requires_capabilities
             else {}
         ),
+        # The recipe's ``conflicts:``, so the catalog (via publish) and the
+        # installed prefix both know what may not share a prefix with this
+        # bundle without needing the recipe.
+        **({"conflicts": list(recipe.conflicts)} if recipe.conflicts else {}),
         "integrity": {
             "sha256": "",
             "size_bytes": 0,
@@ -3140,6 +3506,35 @@ def enforce_declared_files(
         "recipe over-declares.\n"
         "Set CVCPKG_STRICT_GLOBS=0, or pass --no-strict-globs, to downgrade "
         "this to a warning."
+    )
+
+
+def enforce_wasm_exceptions(install_dir: Path, platform: str, recipe_name: str) -> None:
+    """Refuse to pack a wasm or wasm-mt bundle with JS exceptions or JS longjmp in it.
+
+    Every wasm package is built with ``-fwasm-exceptions`` (``EMCC_CFLAGS`` in
+    ``_common/env-wasm.sh``). An object built with Emscripten's JS exception
+    handling or JS longjmp can't link into a program built like that, and the
+    reverse fails too. So one stale package breaks every consumer's link (see
+    :mod:`cvcpkg.wasm_eh`).
+    """
+    if platform not in ("wasm", "wasm-mt"):
+        return
+    from cvcpkg.wasm_eh import check_wasm_exceptions
+
+    problems, notes = check_wasm_exceptions(install_dir)
+    for note in notes:
+        print(f"cvcpkg: wasm exceptions -- {note}")
+    if not problems:
+        return
+    listed = "\n  ".join(problems)
+    raise BuildError(
+        f"{recipe_name}: this {platform} bundle has objects built with Emscripten's JS "
+        f"exception handling or JS setjmp/longjmp:\n  {listed}\n"
+        "cvcpkg builds every wasm package with -fwasm-exceptions, and these objects can't "
+        "link with ones built that way. env-wasm.sh passes the flag through EMCC_CFLAGS, so "
+        "look for a build step that clears EMCC_CFLAGS, or one that passes "
+        "-sSUPPORT_LONGJMP=emscripten or -sDISABLE_EXCEPTION_CATCHING=0."
     )
 
 
@@ -3349,20 +3744,101 @@ def check_relocatable(
     ``$ORIGIN`` RUNPATH, or the host's copy is loaded instead.  Those
     dependencies are *runtime_deps* and everything they require, as installed
     in *dep_prefixes* (:func:`_runtime_dep_libraries`); ``None`` counts every
-    library in *dep_prefixes*.  Runs on the staged tree, after the relocation
+    library in *dep_prefixes*.
+
+    With *dep_prefixes*, a library loaded by name that neither the bundle nor
+    that closure ships fails the pack too, on every platform: a Mach-O
+    ``@rpath/`` load, or an ELF NEEDED that only some other package in
+    *dep_prefixes* ships -- ffmpeg-lgpl 7.1.2+cvc.1 linked
+    ``@rpath/libiconv.2.dylib`` from the shared pack-all prefix on macOS and
+    never declared iconv (:func:`cvcpkg.linkage.undeclared_libs`).  Packing
+    natively, the names in the OS's own library directories count as the OS's;
+    on a BSD, an ELF NEEDED that only the host's ports or pkgsrc have
+    (``/usr/local/lib``, ``/usr/pkg/lib``) fails the pack as well -- OpenBSD's
+    ffmpeg-lgpl linked the ports ``libiconv.so.7.1``.
+    An ELF RUNPATH/RPATH entry that is neither absolute nor ``$ORIGIN``-relative
+    fails the pack on every platform, as does an empty one beside others
+    (:func:`cvcpkg.linkage.elf_rpath_entry_problem`): the ``RIGIN`` that an
+    autotools build's ``-Wl,-rpath,$ORIGIN`` becomes when make expands ``$O``
+    shipped in libxext, libxshmfence and openssh, on NetBSD in every package,
+    because no patchelf pass hides it there.
+    A runtime dependency whose installed manifest lists no files may own any
+    library in *dep_prefixes* that no other manifest lists, so those count as
+    shipped for this check.  Runs on the staged tree, after the relocation
     pass (:func:`_make_relocatable`) has rewritten everything it can.
     """
     platform = str(bundle.get("platform", ""))
-    dep_libs = (
-        _runtime_dep_libraries(dep_prefixes, runtime_deps)
-        if platform in _linkage.REACH_PLATFORMS
-        else None
+    prefixes = [p for p in dep_prefixes if p]
+    dep_libs: dict[str, set[str]] | None = None
+    prefix_libs: dict[str, set[str]] | None = None
+    unlisted_libs: dict[str, set[str]] | None = None
+    system_libs: frozenset[str] = frozenset()
+    host_libs: dict[str, set[str]] | None = None
+    listed: dict[str, list[str]] | None = None
+    if platform not in _linkage.NO_LOADER_PATHS and prefixes:
+        unlisted: list[str] = []
+        dep_libs = _runtime_dep_libraries(prefixes, runtime_deps, unlisted)
+        prefix_libs = _linkage.library_index(prefixes)
+        if unlisted:
+            listed = _listed_files(prefixes)
+            unlisted_libs = _unlisted_libraries(prefix_libs, listed)
+            print(
+                f"cvcpkg: runtime dependencies {', '.join(sorted(unlisted))} list no installed "
+                "files; a deps-prefix library no manifest lists counts as theirs"
+            )
+        if detect_platform() == platform:
+            system_libs = _linkage.system_libraries(platform)
+            if platform in _linkage.HOST_PACKAGE_ROOTS:
+                # Absolute RUNPATH dirs too: ports' libperl is in perl5/.../CORE.
+                rpaths = {e for _o, link in _linkage.iter_objects(root) for e in link.rpaths}
+                host_libs = _linkage.host_package_libraries(platform, extra_dirs=rpaths)
+    result = _linkage.audit_tree(
+        root,
+        platform,
+        temp_prefixes,
+        allow,
+        dep_libs=dep_libs,
+        prefix_libs=prefix_libs,
+        unlisted_libs=unlisted_libs,
+        system_libs=system_libs,
+        host_libs=host_libs,
     )
-    result = _linkage.audit_tree(root, platform, temp_prefixes, allow, dep_libs=dep_libs)
     if result.ok:
         if result.objects:
             print(f"cvcpkg: relocatable OK — {result.objects} binary object(s) checked")
         return
+    undeclared = ""
+    if result.undeclared:
+        owners = _library_owners(listed or _listed_files(prefixes), result.undeclared)
+        shipped_by = "; ".join(f"{n} is {', '.join(owners[n])}'s" for n in sorted(owners))
+        undeclared = (
+            "\nA library that neither the bundle nor a runtime dependency ships was "
+            "linked from whatever the build prefix held (a shared one holds unrelated "
+            "packages): declare the package that ships it in depends.runtime, or keep "
+            "the build from finding it. "
+            + (f"In the build prefix, {shipped_by}. " if shipped_by else "")
+        )
+    if result.host_packages:
+        undeclared += (
+            "\nA library only the build host's packages have "
+            f"({', '.join(sorted(result.host_packages))}) is missing wherever that "
+            "package is not installed: build against cvcpkg's package and declare it, "
+            "or without the feature that needs it. "
+        )
+    if undeclared:
+        undeclared += (
+            "A library the consumer must supply goes in package.linkage_allow, as "
+            "reported (@rpath/libX.dylib, libX.so.N) or a prefix of it."
+        )
+    malformed = ""
+    if any(f.malformed for f in result.findings):
+        malformed = (
+            "\nA malformed RUNPATH/RPATH entry is searched from the current directory, "
+            "never from the object. `RIGIN` is a `$ORIGIN` that make expanded: the "
+            "build's LDFLAGS held a bare `-Wl,-rpath,$ORIGIN`, which ./configure copied "
+            "into the Makefiles. Put `$(cvc_make_origin_rpath)` in LDFLAGS instead "
+            "(recipes/_common/rewrite-install-paths.sh) so they spell it `$$ORIGIN`. "
+        )
     raise PackError(
         f"{bundle.get('name', '?')} ({platform}/{bundle.get('arch', '?')}): "
         f"{len(result.findings)} loader path(s) will not exist where the bundle is "
@@ -3374,22 +3850,32 @@ def check_relocatable(
         "prefixes and adds the $ORIGIN entries shipped libraries need, so anything "
         "left is either another build's directory or a library the build host "
         "provides (patchelf / install_name_tool missing also leaves them). See "
-        "src/cvcpkg/linkage.py."
+        "src/cvcpkg/linkage.py." + undeclared + malformed
     )
 
 
-def _build_deterministic_tar(staging_dir: Path) -> bytes:
-    """Build an uncompressed tar of *staging_dir* in memory, deterministically.
+#: Read size when copying a staged file into an archive member.
+_ARCHIVE_COPY_BUFSIZE = 1 << 20
+
+
+def _write_deterministic_tar(staging_dir: Path, fileobj: BinaryIO) -> None:
+    """Stream an uncompressed tar of *staging_dir* into *fileobj*, deterministically.
 
     Zeroes mtime/uid/gid/uname/gname on every member over a sorted rglob so the
     byte stream is reproducible across machines.  Shared by every tar-based
     writer; the compressor wrapped around it (gzip/xz/bz2) must itself embed no
     timestamp for the resulting archive SHA-256 to stay reproducible.
-    """
-    import io
 
-    tar_buf = io.BytesIO()
-    with tarfile.open(fileobj=tar_buf, mode="w") as tf:
+    *fileobj* is the compressor writing to the output file, so member data goes
+    through in ``_ARCHIVE_COPY_BUFSIZE`` pieces and packing needs no more memory
+    than the compressor's own state, whatever the bundle's size.  (Building the
+    tar in a BytesIO first held the whole payload, then a second copy of it, and
+    killed small builders packing multi-GB noarch models.)  The archive bytes do
+    not change: zlib, liblzma and libbz2 emit the same stream however the input
+    is split when nothing flushes in between, and tarfile writes the same blocks
+    to any file object.
+    """
+    with tarfile.open(fileobj=fileobj, mode="w", copybufsize=_ARCHIVE_COPY_BUFSIZE) as tf:
         for entry in sorted(staging_dir.rglob("*")):
             arcname = str(entry.relative_to(staging_dir))
             info = tf.gettarinfo(str(entry), arcname=arcname)
@@ -3404,7 +3890,6 @@ def _build_deterministic_tar(staging_dir: Path) -> bytes:
                     tf.addfile(info, fobj)
             else:
                 tf.addfile(info)
-    return tar_buf.getvalue()
 
 
 def _archive_tar_gz(staging_dir: Path, output: Path) -> str:
@@ -3412,10 +3897,10 @@ def _archive_tar_gz(staging_dir: Path, output: Path) -> str:
     import gzip
 
     # gzip with mtime=0 so the gzip header is reproducible across machines.
-    raw = _build_deterministic_tar(staging_dir)
+    # The header also names the output file (fileobj's name, minus .gz).
     with open(output, "wb") as f_out:
         with gzip.GzipFile(fileobj=f_out, mode="wb", mtime=0) as gz:
-            gz.write(raw)
+            _write_deterministic_tar(staging_dir, gz)
     return _sha256_file(output)
 
 
@@ -3424,8 +3909,11 @@ def _archive_tar_xz(staging_dir: Path, output: Path) -> str:
     import lzma
 
     # xz embeds no per-stream timestamp, so compressing the deterministic tar
-    # bytes is itself reproducible.
-    output.write_bytes(lzma.compress(_build_deterministic_tar(staging_dir)))
+    # bytes is itself reproducible.  LZMAFile's defaults (FORMAT_XZ, CRC64,
+    # preset 6) are lzma.compress()'s, which earlier releases used.
+    with open(output, "wb") as f_out:
+        with lzma.LZMAFile(f_out, mode="wb") as xz:
+            _write_deterministic_tar(staging_dir, xz)
     return _sha256_file(output)
 
 
@@ -3434,8 +3922,11 @@ def _archive_tar_bz2(staging_dir: Path, output: Path) -> str:
     import bz2
 
     # bz2 embeds no per-stream timestamp, so compressing the deterministic tar
-    # bytes is itself reproducible.
-    output.write_bytes(bz2.compress(_build_deterministic_tar(staging_dir)))
+    # bytes is itself reproducible.  BZ2File's default level (9) is
+    # bz2.compress()'s, which earlier releases used.
+    with open(output, "wb") as f_out:
+        with bz2.BZ2File(f_out, mode="wb") as bz:
+            _write_deterministic_tar(staging_dir, bz)
     return _sha256_file(output)
 
 
@@ -3448,8 +3939,12 @@ def _archive_zip(staging_dir: Path, output: Path) -> str:
                 # Zero timestamp for reproducibility
                 info = zipfile.ZipInfo(arcname, date_time=(2000, 1, 1, 0, 0, 0))
                 info.compress_type = zipfile.ZIP_DEFLATED
-                with open(entry, "rb") as f:
-                    zf.writestr(info, f.read())
+                # Stream the file in rather than writestr() it whole.  Setting
+                # file_size first is what writestr() does too: ZipFile picks
+                # zip64 from it, so the bytes match what writestr() wrote.
+                info.file_size = entry.stat().st_size
+                with open(entry, "rb") as src, zf.open(info, mode="w") as dst:
+                    shutil.copyfileobj(src, dst, _ARCHIVE_COPY_BUFSIZE)
     return _sha256_file(output)
 
 
@@ -4164,12 +4659,18 @@ def build_recipe(
     host_tools_prefix: Path | None = None,
     incremental: bool = False,
     log_callback: Callable[[str], None] | None = None,
+    tmp_dir: Path | None = None,
+    host_prefix: Path | None = None,
 ) -> BuildContext:
     """Build a single recipe. Returns the BuildContext.
 
     *work_dir_root*, when given, is the parent directory in which the
     temporary work directory is created.  Otherwise the system temp
     directory (``$TMPDIR`` / ``/tmp``) is used.
+
+    *tmp_dir*, when given, is the build's TMPDIR in place of
+    ``<work dir>/tmp`` (:attr:`BuildContext.tmp_dir`).  The caller owns it and
+    removes it.
 
     *incremental* keeps a STABLE work/build tree keyed by (recipe name,
     platform, config, link) under *work_dir_root* (or :func:`_incremental_root`
@@ -4184,6 +4685,10 @@ def build_recipe(
     deliverable *prefix* ships only the runtime closure.  *host_tools_prefix*
     is a deprecated alias retained for callers written against the earlier
     host-tools-only separation.
+
+    *host_prefix* is a cross build's host tools, resolved for the build machine
+    (:attr:`BuildContext.host_prefix`); unlike *build_prefix* it never holds the
+    target's closure.
     """
     if build_prefix is None:
         build_prefix = host_tools_prefix
@@ -4259,9 +4764,14 @@ def build_recipe(
             host_platform=host_platform,
             cross_toolchain_env=cross_toolchain_env or {},
             build_prefix=build_prefix,
+            host_prefix=host_prefix,
+            tmp_dir=tmp_dir,
         )
 
         run_build(ctx, log_callback=log_callback)
+        # Before the tree is tested, mirrored into a prefix or packed, so the
+        # texts reach every one of those.
+        collect_licenses(recipe, source_dir, install_dir)
 
         if recipe.test_script:
             run_test(ctx, log_callback=log_callback)
@@ -4310,12 +4820,17 @@ def pack_recipe(
     cross_toolchain_env: dict[str, str] | None = None,
     cvc_revision: int | None = None,
     strict_globs: bool = True,
+    tmp_dir: Path | None = None,
+    host_prefix: Path | None = None,
 ) -> tuple[Path, str, int]:
     """Build + package a recipe. Returns (archive_path, sha256, size).
 
     *cvc_revision*, when set, overrides the recipe's committed revision for
     this bundle's manifest and archive name (``cvcpkg pack --bump``).  The
     recipe on disk is not modified.
+
+    *tmp_dir* is the build's TMPDIR, as for :func:`build_recipe`; so is
+    *host_prefix*, a cross build's host tools.
 
     A platform-independent recipe (all matrix entries ``platform: any``) is
     always packaged as a single ``any``/``noarch`` bundle, regardless of the
@@ -4373,6 +4888,8 @@ def pack_recipe(
         log_callback=log_callback,
         host_platform=host_platform,
         cross_toolchain_env=cross_toolchain_env,
+        tmp_dir=tmp_dir,
+        host_prefix=host_prefix,
     )
 
     # Stamp the bundle at the caller-chosen revision (``--bump``).  Recipe is a
@@ -4435,6 +4952,7 @@ def pack_recipe(
         strict=strict_globs,
     )
     enforce_noarch_wheels(ctx.install_dir, pkg_platform, ctx.recipe.name)
+    enforce_wasm_exceptions(ctx.install_dir, pkg_platform, ctx.recipe.name)
 
     manifest = generate_manifest(
         ctx.recipe,
@@ -4457,7 +4975,7 @@ def pack_recipe(
         manifest,
         staging,
         recipe_dir=ctx.recipe.recipe_dir,
-        temp_prefixes=(ctx.prefix, ctx.build_prefix, ctx.install_dir),
+        temp_prefixes=(ctx.prefix, ctx.build_prefix, ctx.host_prefix, ctx.install_dir),
         linkage_allow=ctx.recipe.linkage_allow,
         dep_prefixes=(ctx.prefix,),
     )
@@ -4617,6 +5135,7 @@ def pack_from_prefix(
         strict=strict_globs,
     )
     enforce_noarch_wheels(prefix, platform, recipe.name)
+    enforce_wasm_exceptions(prefix, platform, recipe.name)
 
     manifest = generate_manifest(
         recipe,
@@ -4629,6 +5148,15 @@ def pack_from_prefix(
         org_slug=org_slug,
     )
 
+    # Licence texts go into the staged copy and the manifest, never the
+    # caller's prefix (see _from_prefix_licenses).
+    extra_licenses = _from_prefix_licenses(recipe, prefix)
+    if extra_licenses:
+        contents = manifest.setdefault("contents", {})
+        contents["files"] = sorted(
+            set(contents.get("files") or []) | {rel for _, rel in extra_licenses}
+        )
+
     staging = Path(tempfile.mkdtemp(prefix=f"cvcpkg-pack-{recipe.name}-"))
     try:
         stage_bundle(
@@ -4639,6 +5167,16 @@ def pack_from_prefix(
             temp_prefixes=(prefix,),
             linkage_allow=recipe.linkage_allow,
         )
+        for src_file, rel in extra_licenses:
+            target = staging / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_file, target)
+            os.chmod(target, 0o644)
+        if extra_licenses:
+            print(
+                f"cvcpkg: licence texts: share/licenses/{recipe.name}/ "
+                f"({', '.join(Path(rel).name for _, rel in extra_licenses)})"
+            )
         archive_path, sha256, size = create_archive(
             staging,
             output_dir,
@@ -4719,17 +5257,30 @@ def _dep_names_for_role(recipe: Recipe, role: str, platform: str = "") -> set[st
     entries (``platforms: [...]``) that exclude *platform* are skipped, matching
     :func:`_dep_names`.
     """
+    return set(_dep_specs_for_role(recipe, role, platform))
+
+
+def _dep_specs_for_role(recipe: Recipe, role: str, platform: str = "") -> dict[str, list[str]]:
+    """Dependency names of *recipe* for a single role, with their version constraints.
+
+    Maps each name :func:`_dep_names_for_role` returns to the ``version:``
+    strings its entries carry (``"==4.0.14+cvc.2"``, ``"^3.0"``), in recipe
+    order and without repeats; an unpinned dependency maps to ``[]``.
+    """
     entries = recipe.raw.get("depends", {}).get(role, []) or []
-    names: set[str] = set()
+    specs: dict[str, list[str]] = {}
     for d in entries:
         if isinstance(d, str):
-            names.add(d)
+            specs.setdefault(d, [])
         elif isinstance(d, dict):
             plats = d.get("platforms")
             if plats and platform and platform not in plats and "any" not in plats:
                 continue
-            names.add(_dep_qualified_name(d))
-    return names
+            have = specs.setdefault(_dep_qualified_name(d), [])
+            spec = str(d.get("version") or "").strip()
+            if spec and spec not in have:
+                have.append(spec)
+    return specs
 
 
 def resolve_dep_closures(
@@ -4957,7 +5508,10 @@ def _detect_arch_for_platform(platform: str) -> str:
     """Return the architecture string for a given platform."""
     if platform == "any":
         return "noarch"
-    if platform in ("wasm", "wasm-mt"):
+    # wasi too: every wasi bundle is wasm32 (the fleet's jobs say so), and without it a local
+    # `pack --platform wasi` or a `pack --from-prefix --platform wasi` was tagged with the host's
+    # arch, which no `install --platform wasi --arch wasm32` ever matches.
+    if platform in ("wasm", "wasm-mt", "wasi"):
         return "wasm32"
     from cvcpkg.platform import detect_arch
 

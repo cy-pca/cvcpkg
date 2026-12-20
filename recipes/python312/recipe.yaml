@@ -104,7 +104,70 @@ recipe:
   # ... is missing" and left them out.  _common/python-externals.targets takes
   # them from the deps' share/licenses/ (bzip2 cvc.7, libffi cvc.7, openssl
   # cvc.10).  Other platforms rebuild unchanged.
-  cvc_revision: 19
+  # Bumped 19 -> 20: netbsd-ctypes-alloca.patch.  On NetBSD, _ctypes called
+  # libc's alloca() instead of the compiler builtin (NetBSD's <stdlib.h> leaves
+  # that to the compiler, and -std=c11 turns it off), and every ctypes foreign
+  # call segfaulted.  glibc, macOS, FreeBSD and OpenBSD already define the
+  # macro, so other platforms rebuild unchanged.
+  # Bumped 20 -> 21: Windows ships python312.dll and python3.dll in bin\ too
+  # (_common/build-python.ps1 step 3b).  The layout keeps them at the prefix root beside
+  # python.exe, where an executable in bin\ that embeds Python (libcvc's arix and
+  # ariglx, volrover3) could not load python312.dll and would not start, and where its
+  # abi3 extension modules did not find python3.dll.  Other platforms rebuild unchanged.
+  #
+  # Bumped 21 -> 22: Windows ships its own python3.dll again.  +cvc.21's, at the
+  # root and in bin\, was python313's: step 2's DLL walk copied it from the deps
+  # prefix (the python313 PCbuild runs with) because PCbuild's abi3 test modules
+  # import python3.dll.  It forwarded the limited API to python313.dll, so no abi3
+  # extension module imported (cryptography's _rust: "DLL load failed").  The walk
+  # now skips python3*.dll, and the layout checks the forwarder's target.  Other
+  # platforms rebuild unchanged.
+  #
+  # Bumped 22 -> 23 (wasm, wasm-mt): libpython3.12.a carries the expat and
+  # SHA-2 code its builtin pyexpat and _sha2 call.  The published wasm cvc.13
+  # archive left 52 PyExpat_XML_* and 12 python_hashlib_Hacl_Hash_SHA2_*
+  # symbols undefined.  CPython links that code from Modules/expat/libexpat.a
+  # and Modules/_hacl/libHacl_Hash_SHA2.a, which never reach libpython, and
+  # cvc.11's HACL fold went only into the config-3.12-wasm32-emscripten/ copy
+  # of the archive, not lib/'s.  An app embedding libpython had to link with
+  # -sERROR_ON_UNDEFINED_SYMBOLS=0, and then xml.parsers.expat,
+  # hashlib.sha256() and random.seed(str) aborted it.  _common/build-python.sh
+  # now folds Modules/expat/*.o and Modules/_hacl/*.o into every installed
+  # copy, and fails the build if a bundled-library symbol is still undefined.
+  # Other platforms rebuild unchanged.
+  #
+  # Still 23 (wasm, wasm-mt), since no cvc.23 bundle was published anywhere: its
+  # first populate packed neither column.  wasm failed the pack's file check on
+  # bin/pip3.12*, which no wasm bundle has ever had (ensurepip put pip in the
+  # builder's ~/.local, never the bundle), and wasm-mt's make died with
+  # "gmake: write error: stdout" (node had made the builder's pipe
+  # non-blocking).  The wasm columns no longer declare pip, configure with
+  # --with-ensurepip=no, and send make's output to a file.
+  #
+  # Bumped 23 -> 24 (linux x86_64, the BSDs, wasm, wasm-mt): the stdlib ships its
+  # .pyc again.  make install's compileall -j0 starts a forkserver, whose AF_UNIX
+  # socket goes under TMPDIR, and a fleet build's TMPDIR (in its job dir since
+  # cvcpkg 2.5.2) made that path too long.  compileall died and the Makefile
+  # ignored it, so linux cvc.20, the BSDs' cvc.19 and cvc.20, and wasm and wasm-mt
+  # cvc.23 have no stdlib .pyc (linux cvc.20 is 52 MB, cvc.19 85 MB).
+  # _common/build-python.sh compiles serially now, and fails the build if the
+  # stdlib is not byte-compiled.  macOS, linux arm64 and Windows were not affected
+  # and rebuild unchanged.
+  # Also in cvc.24 (FreeBSD, OpenBSD): nothing from the build host's /usr/local,
+  # which the builders' linkage gate now refuses to pack.  cvc.20 needs ports'
+  # libintl.so.8, and on OpenBSD its bin/python3.12 linked the ports python's
+  # libpython3.12.so.0.0 and _blake2 ports' libb2.  _common/build-python.sh drops
+  # -L/usr/local/lib, keeps pkg-config to the deps prefix and turns libintl off.
+  #
+  # Bumped 24 -> 25 (wasm, wasm-mt): libpython3.12.a's expat is wholly
+  # namespaced.  pyexpatns.h leaves two expat 2.7 internals bare
+  # (_INTERNAL_trim_to_complete_utf8_characters, g_reparseDeferralEnabledDefault),
+  # and VTK's bundled expat defines the same two, so since cvc.23 archived expat a
+  # static link with both failed on duplicate symbols (libcvc's pycvc_gl wasm
+  # host, transfix/libcvc#1075).  _common/build-python.sh renames them, and fails
+  # the build if expat defines any other global outside PyExpat_*.  Every other
+  # column is unchanged.
+  cvc_revision: 25
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -123,7 +186,9 @@ source:
   type: package
   package: python312-src
 
-patches: []
+patches:
+  # NetBSD: map alloca to __builtin_alloca in _ctypes (see cvc_revision).
+  - netbsd-ctypes-alloca.patch
 
 depends:
   build:
@@ -249,7 +314,7 @@ package:
   files:
     # POSIX layout (autotools `make install`).
     - { glob: "bin/python3.12*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm, wasm-mt] }
-    - { glob: "bin/pip3.12*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm, wasm-mt] }
+    - { glob: "bin/pip3.12*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi] }
     - { glob: "bin/idle3.12*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm, wasm-mt] }
     - { glob: "bin/pydoc3.12*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm, wasm-mt] }
     - { glob: "lib/libpython3.12*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm, wasm-mt] }
@@ -269,6 +334,11 @@ package:
     # abi3 extension module names python3.dll in its import table, so without
     # this the prefix cannot load a single stable-ABI wheel.
     - { glob: "python3.dll", platforms: [windows] }
+    # Copies of the interpreter's DLLs in bin\, where cvcpkg keeps a prefix's shared
+    # libraries and an executable that embeds Python finds them
+    # (_common/build-python.ps1 step 3b).
+    - { glob: "bin/python312.dll", platforms: [windows] }
+    - { glob: "bin/python3.dll", platforms: [windows] }
     - { glob: "vcruntime140*.dll", platforms: [windows] }
     - { glob: "DLLs/", platforms: [windows] }
     - { glob: "Lib/", platforms: [windows] }

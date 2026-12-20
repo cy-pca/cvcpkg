@@ -176,7 +176,12 @@ its own recipes with `cvcpkg validate ./cvcpkg/recipes/<name>` or
   the build prefix and are stripped on install unless `--keep-build-prefix`.
   A build-only tool filed under `runtime` will wrongly ship; a linked library
   filed under `build` will wrongly not ship. `platforms: [linux, macos]` on a
-  dep scopes it.
+  dep scopes it. A recipe with a non-empty `depends.build` must also have a
+  `depends.runtime` key, `runtime: []` when the package needs nothing at run
+  time, and `cvcpkg validate` fails without it. When the key is missing,
+  publish records the build deps as the bundle's runtime deps, so every
+  install pulls in the build's tools and source packages. (Published rows of
+  f2c listed `f2c-src`, and xkbcommon's listed meson, ninja and bison.)
 - **`package.files`** — glob patterns DECLARING what the bundle ships. They do
   **not** select it: `stage_bundle` archives the entire `$CVC_INSTALL_DIR` tree,
   so anything the build installs ships whether or not it is listed here. To keep
@@ -208,20 +213,59 @@ its own recipes with `cvcpkg validate ./cvcpkg/recipes/<name>` or
   counts — `depends.runtime` and what those packages require in turn, read
   from their installed manifests. Build dependencies share the job's prefix but
   are not installed beside the bundle, so their libraries (the gfortran
-  toolchain's `lib64/libgcc_s.so.1`) are never reached for. The fix is almost
-  always in the recipe: link the dependency from `$CVC_DEPS_PREFIX`, declare it in
-  `depends.runtime`, and do not let an optional feature pick up whatever the
-  build host has installed (see `recipes/boost/build.sh`). For a library at a
-  fixed system location the bundle cannot carry, list its prefix under
-  **`package.linkage_allow`**; that never excuses a build-machine path.
+  toolchain's `lib64/libgcc_s.so.1`) are never reached for. On every platform,
+  a library an object loads by name must be shipped by the bundle or that
+  closure, or belong to the OS: a Mach-O `@rpath/` load neither carries fails
+  the pack, and so does an ELF NEEDED name that only some other package in the
+  build prefix ships (`libc.so.6`, `libgcc_s.so.1` and the rest of what the OS
+  provides are never reported). That is a dependency the build found in a
+  shared prefix, pack-all's, and never declared: ffmpeg-lgpl 7.1.2+cvc.1 linked
+  `@rpath/libiconv.2.dylib` on macOS, gettext `libiconv.so.2` on linux/arm64.
+  On a BSD, the build environment also puts the host's ports or pkgsrc on the
+  search path (`/usr/local`, `/usr/pkg`). So a NEEDED name that only the host's
+  packages have fails a native pack too, as OpenBSD ffmpeg-lgpl's ports
+  `libiconv.so.7.1` would have; the base system's libraries are fine. A weak
+  Mach-O load fails only when the build prefix has the library.
+  An ELF RUNPATH/RPATH entry must be absolute or `$ORIGIN`-relative: one that is
+  neither (`RIGIN`, `lib`, `/../lib`), or an empty one beside others, is searched
+  from the process's current directory and fails the pack on every platform. The
+  usual cause is a `-Wl,-rpath,\$ORIGIN` in an autotools recipe's `LDFLAGS`:
+  ./configure copies it into the Makefiles, make reads `$O` as an empty variable
+  and the library is linked with the RPATH `RIGIN` (libxshmfence and libXext
+  shipped it; Linux and FreeBSD packs usually hid it by rewriting `lib/*.so`
+  with patchelf, NetBSD has no such pass). In a build that runs through make,
+  use `cvc_make_origin_rpath` from `recipes/_common/rewrite-install-paths.sh`
+  (it prints `-Wl,-rpath,\$$ORIGIN`; `cvc_make_origin_rpath ../lib .` for two
+  entries). Assign its output on a line of its own, so a missing helper stops
+  the build, and put the variable in LDFLAGS (see `recipes/libxext/build.sh`).
+  Meson, CMake and a direct compiler command take the plain `$ORIGIN`.
+  The fix is almost always in the recipe: link the dependency from
+  `$CVC_DEPS_PREFIX`, declare it in `depends.runtime`, and do not let an
+  optional feature pick up whatever the build host or prefix has installed
+  (see `recipes/boost/build.sh`). For a library at a fixed system location the
+  bundle cannot carry, list its prefix under **`package.linkage_allow`**; for
+  one the consumer supplies, list the value the gate reports
+  (`@rpath/libvulkan.1.dylib`, `libX11.so.6`) or a prefix of it. Neither ever
+  excuses a build-machine path.
+- **`package.keep_unmodified`** — globs, relative to the install tree, for
+  vendor binaries that the post-build relocation passes must not edit: no
+  RPATH/RUNPATH, NEEDED or install-name rewrite, no ad hoc re-signing. A glob
+  naming a directory keeps its whole tree, and one that matches nothing fails
+  the build. Mozilla's Linux Firefox libraries are the example
+  (`recipes/firefox-esr`): they apply their own packed relocations from
+  dynamic tags patchelf does not know, and once the `$ORIGIN` pass had grown
+  libxul.so, Firefox exited without a word. Only use it for a tree that already
+  finds its own libraries; the pack-time gate still checks it.
 - **`redistributable: false`** — for a vendor payload whose license forbids
   publishing the built tree. The NVIDIA CUDA toolkit is the example
   (`recipes/cuda-toolkit`): its EULA lets a developer ship a few runtime
   libraries inside an application, never nvcc or the SDK as a stand-alone
   product. Such a recipe is built only on the machine that installs it:
   `cvcpkg install <name>` builds it from the recipe (no `--fallback-to-source`
-  needed), its build script downloads the payload from the vendor and checks
-  pinned sha256s, and nothing is ever published. Every path that would make a
+  needed), after putting its `depends.build` and runtime deps in the prefix
+  (firefox-esr's geckodriver, used only by its test), its build script
+  downloads the payload from the vendor and checks pinned sha256s, and
+  nothing is ever published. Every path that would make a
   bundle or a fleet job refuses it: `cvcpkg pack` (before building), `pack
   --from-prefix`, `pack-all` (builds it, does not pack it), build-all's
   `--server-cache-push`, `builds submit-dag` (skips it, and never auto-adds it
@@ -258,6 +302,30 @@ its own recipes with `cvcpkg validate ./cvcpkg/recipes/<name>` or
   input is the dispatcher's own yes. A builder agent that builds such a recipe
   as a job dependency (see above) gets no prompt: the build script refuses
   unless the builder's own environment sets `<env>=1`.
+- **Licence texts** — every bundle carries its upstream licence texts in
+  `share/licenses/<name>/`, without the recipe doing anything. After the build
+  script runs, cvcpkg copies every top-level `LICENSE*`, `LICENCE*`,
+  `COPYING*`, `COPYRIGHT*`, `NOTICE*` and `UNLICENSE` file of the source tree
+  there (gmp's `COPYING`, `COPYING.LESSERv3`, `COPYINGv2`; Boost's
+  `LICENSE_1_0.txt`), plus a REUSE-style `LICENSES/` directory, and the build
+  log names what it took. Two cases need the recipe:
+  - the texts are not at the top of the tree: list them, relative to the
+    source root, in **`package.license_files`**. Globs are allowed, and an
+    entry that matches nothing fails the build:
+
+    ```yaml
+    package:
+      files: [lib/, include/]
+      license_files: [docs/LICENSE.TXT, docs/FTL.TXT, docs/GPLv2.TXT]
+    ```
+  - the recipe installs `share/licenses/<name>/` itself (eigen, pegtl): cvcpkg
+    then leaves that directory alone.
+
+  A build that finds nothing says so with a `WARNING` line. The texts are what
+  lets anyone redistribute the bundle: an application that ships the
+  libraries, as F2Dock's packages do, copies `share/licenses/` along with them.
+  Like any change to a bundle's contents, adding or fixing them reaches
+  consumers only with a `cvc_revision` bump.
 - **Python packages** are a special case: they use the `python_wheel` /
   `python_sdist` source types plus a `python:` block naming the target
   interpreter and ABI, and every Python package is published as a matrix of
@@ -271,6 +339,11 @@ Two kinds of build-time tooling exist, and they are treated differently:
 - **`depends.host_tools`** — tools that must be on `PATH` during *this*
   recipe's build (e.g. `cmake`, `ninja`). They are resolved and made
   available for the build but are not part of the recipe's own output.
+  On a cross build they are resolved for the **build machine**, even when
+  the tool also builds for the target: the fleet builder installs them
+  into `CVC_HOST_PREFIX` (a cross toolchain such as `emsdk` excepted; it
+  installs as a toolchain), so `python312` there is a native interpreter,
+  not the target's wasm bundle.
 - **`cross_toolchain`** — declared by a recipe that *is itself* a cross
   toolchain (e.g. `emsdk`, a bazel-based toolchain). It lists the target
   platforms it enables and any env vars to export into dependent builds:
@@ -307,6 +380,7 @@ Build scripts run with these environment variables set:
 | `CVC_INSTALL_DIR` | Where to install (the staged prefix). |
 | `CVC_DEPS_PREFIX` | Install prefix — this recipe's **runtime** deps (headers/libs you link). |
 | `CVC_BUILD_PREFIX` | Build prefix — the **build** closure: host tools on `PATH`, staged source packages at `src/<name>`. |
+| `CVC_HOST_PREFIX` | Cross builds only: this recipe's `depends.host_tools` built for the **build machine** (a native `python3.12` beside the target's wasm `python312`), with the runtime deps they run with. Its `bin/` comes first on `PATH`. Unset on native builds. |
 | `CVC_JOBS` | Parallelism (`-j`). |
 | `CVC_PLATFORM` | `linux`, `macos`, `windows`, a BSD, `wasm`, … |
 
@@ -322,7 +396,11 @@ cvc_cmake_build -DMYLIB_BUILD_TESTS=OFF     # extra -D flags as needed
 ```
 
 `cvc_cmake_build` (bash) and `Invoke-CvcCMakeBuild` (PowerShell) configure,
-build, and install with the right prefix and dependency paths. Meson and
+build, and install with the right prefix and dependency paths. The env scripts
+also export `CMAKE_PREFIX_PATH` as an environment variable, which CMake reads
+like `PATH`: on Linux it holds `CVC_DEPS_PREFIX` and `CVC_BUILD_PREFIX`
+`:`-separated (`;` on Windows). In a `build.sh`, prepend to it with `:`. To pass it on as a
+CMake list instead, write `-DCMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH//:/;}"`. Meson and
 Autotools scaffolds call `meson`/`./configure` directly against the
 `CVC_*` variables — see the scaffolded `build.sh` for the exact commands.
 

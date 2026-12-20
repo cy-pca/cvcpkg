@@ -1,6 +1,6 @@
 """cvcpkg install-deps installs a recipe's build+runtime dependency closure
-(not its host_tools) by forwarding the names to `install`. Platform-scoped deps
-are filtered to the target platform."""
+(not its host_tools) by forwarding the names, and their version: pins, to
+`install`. Platform-scoped deps are filtered to the target platform."""
 
 from unittest import mock
 
@@ -230,3 +230,167 @@ def test_native_build_keeps_depends_build_tools(tmp_path):
     assert len(calls) == 1
     comps = set(_find_call(calls, "linux")["components"])
     assert {"cmake", "ninja", "wasmgen", "zlib", "tiff"} == comps
+
+
+# ── version: pins reach the resolver ────────────────────────────────────────
+#
+# install-deps forwarded bare names, so `install` took the newest bundle of every
+# dep whatever the recipe pinned.  txwtf-cp312 pins libcvc ==4.0.14+cvc.2 and
+# pycvc-cp312 ==4.0.14+cvc.1; on a CUDA host install-deps resolved 4.0.15 of both,
+# libcvc as its libcvc-cuda provider, and arisrvx 4.0.14 could then not join the
+# prefix (2026-12-10).
+
+
+def _pinned_recipe(tmp_path, depends):
+    d = tmp_path / "consumer"
+    d.mkdir()
+    (d / "recipe.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "recipe": {"name": "consumer", "upstream_version": "1.0", "cvc_revision": 1},
+                "depends": depends,
+                "source": {"type": "vendored", "path": "."},
+                "build": {"matrix": [{"platform": "linux", "script": "build.sh"}]},
+            }
+        )
+    )
+    return d
+
+
+def test_forwards_the_recipe_version_pins(tmp_path):
+    recipe = _pinned_recipe(
+        tmp_path,
+        {
+            "build": [{"name": "gen", "version": "^3.0"}, {"name": "both", "version": ">=1.0"}],
+            "runtime": [
+                {"name": "pinned", "version": "==4.0.14+cvc.2"},
+                {"name": "free"},
+                {"name": "both", "version": "<2.0"},
+                {"name": "orgdep", "org": "cvc", "version": "==1.2.3"},
+                {"name": "winpin", "version": "==9.9", "platforms": ["windows"]},
+            ],
+        },
+    )
+    (call,) = _run_capturing_calls([str(recipe), "--platform", "linux", "--host-platform", "linux"])
+    assert set(call["components"]) == {"gen", "both", "pinned", "free", "cvc/orgdep"}
+    # One constraint per pinned name, a name pinned under two roles ANDs both;
+    # unpinned and other-platform deps carry none.
+    assert dict(call["constraints"]) == {
+        "gen": "^3.0",
+        "both": ">=1.0,<2.0",
+        "pinned": "==4.0.14+cvc.2",
+        "cvc/orgdep": "==1.2.3",
+    }
+
+
+def _row(name, version, *, deps=(), provides=(), caps=()):
+    return {
+        "name": name,
+        "version": version,
+        "upstream_version": version.split("+")[0],
+        "platform": "linux",
+        "arch": "x86_64",
+        "build_type": "release",
+        "link": "shared",
+        "sha256": f"{name}-{version}",
+        "size_bytes": 1,
+        "archive_url": "",
+        "source_release": "",
+        "required_deps": [{"name": n, "version": v} for n, v in deps],
+        "provides": list(provides),
+        "requires_capabilities": list(caps),
+    }
+
+
+def _libcvc_catalog(tmp_path, *, with_4014=True):
+    rows = [
+        _row("libcvc", "4.0.15+cvc.1"),
+        _row("libcvc-cuda", "4.0.15+cvc.1", provides=["libcvc"], caps=["cuda"]),
+        _row("pycvc", "4.0.15+cvc.1", deps=[("libcvc", "==4.0.15")]),
+        _row("zlib", "1.3.0+cvc.1"),
+        _row("zlib", "1.3.1+cvc.1"),
+    ]
+    if with_4014:
+        rows += [
+            _row("libcvc", "4.0.14+cvc.2"),
+            _row("libcvc-cuda", "4.0.14+cvc.1", provides=["libcvc"], caps=["cuda"]),
+            _row("pycvc", "4.0.14+cvc.1", deps=[("libcvc", "==4.0.14")]),
+        ]
+    p = tmp_path / "catalog.yaml"
+    p.write_text(yaml.safe_dump({"schema_version": 1, "revision": 1, "bundles": rows}))
+    return p
+
+
+def _resolved(tmp_path, cat, *argv):
+    """Run `cvcpkg *argv` against *cat* for linux/x86_64; return (exit code,
+    {bundle name: version}) of what would be installed."""
+    with mock.patch("cvcpkg.installer.install_entry") as inst:
+        ret = main(
+            [
+                *argv,
+                "--catalog",
+                str(cat),
+                "--prefix",
+                str(tmp_path / "prefix"),
+                "--platform",
+                "linux",
+                "--arch",
+                "x86_64",
+            ]
+        )
+    return ret, {c.args[0].name: c.args[0].version for c in inst.call_args_list}
+
+
+def test_install_deps_resolves_the_pinned_versions(tmp_path, monkeypatch):
+    monkeypatch.setenv("CVCPKG_CAPABILITIES", "cuda")
+    recipe = _pinned_recipe(
+        tmp_path,
+        {
+            "runtime": [
+                {"name": "libcvc", "version": "==4.0.14+cvc.2"},
+                {"name": "pycvc", "version": "==4.0.14+cvc.1"},
+                {"name": "zlib"},
+            ]
+        },
+    )
+    ret, got = _resolved(
+        tmp_path, _libcvc_catalog(tmp_path), "install-deps", str(recipe), "--host-platform", "linux"
+    )
+    assert ret == 0
+    # The pins hold, so no libcvc-cuda (its 4.0.14 is +cvc.1); unpinned zlib is newest.
+    assert got == {"libcvc": "4.0.14+cvc.2", "pycvc": "4.0.14+cvc.1", "zlib": "1.3.1+cvc.1"}
+
+
+def test_install_deps_fails_on_a_pin_nothing_meets(tmp_path, capsys):
+    recipe = _pinned_recipe(tmp_path, {"runtime": [{"name": "libcvc", "version": "==4.0.14"}]})
+    ret, got = _resolved(
+        tmp_path,
+        _libcvc_catalog(tmp_path, with_4014=False),
+        "install-deps",
+        str(recipe),
+        "--host-platform",
+        "linux",
+    )
+    assert ret != 0 and not got
+    out = capsys.readouterr()
+    assert "==4.0.14" in out.out + out.err
+
+
+def test_install_constraint_option(tmp_path, monkeypatch):
+    monkeypatch.setenv("CVCPKG_CAPABILITIES", "")
+    cat = _libcvc_catalog(tmp_path)
+    ret, got = _resolved(tmp_path, cat, "install", "libcvc", "--constraint", "libcvc", "<4.0.15")
+    assert ret == 0 and got == {"libcvc": "4.0.14+cvc.2"}
+    # ANDed with a pin in the spec itself: nothing is both.
+    ret, got = _resolved(
+        tmp_path, cat, "install", "libcvc==4.0.15+cvc.1", "--constraint", "libcvc", "<4.0.15"
+    )
+    assert ret != 0 and not got
+
+
+def test_install_constraint_must_name_a_requested_component(tmp_path):
+    ret, got = _resolved(
+        tmp_path, _libcvc_catalog(tmp_path), "install", "zlib", "--constraint", "libcvc", "==1.0"
+    )
+    assert ret == 2 and not got

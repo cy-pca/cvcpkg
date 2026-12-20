@@ -5,7 +5,16 @@ recipe:
   # Deliberately NOT bumped for the -cpXX matrix change (python: block added):
   # build-environment-only edit — the packed artifact and its runtime manifest
   # are byte-identical to the published bundle.
-  cvc_revision: 1
+  # cvc.2: vtk-gpu-volume-finish-every-render.patch, as the base `vtk` recipe
+  # (cvc.5), so the wrappers are generated from the same headers as the C++
+  # libraries they load and expose Set/GetFinishEveryRender.
+  # cvc.3: vtk-renderer-lighting-uniforms-every-render.patch, as the base `vtk`
+  # recipe (cvc.7), so the wrappers match the C++ libraries again and expose
+  # vtkOpenGLRenderer's Set/GetUpdateLightingUniformsEveryRender.
+  # cvc.4: vtk-gpu-volume-transfer-functions-per-property.patch, as the base
+  # `vtk` recipe (cvc.8), so the wrappers match the C++ libraries again and expose
+  # Set/GetTransferFunctionsPerProperty.
+  cvc_revision: 4
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -35,7 +44,23 @@ python:
   interpreter: python311
   abi: cp311
 
-patches: []
+patches:
+  # vtkGPUVolumeRayCastMapper::FinishEveryRender (and vtkSmartVolumeMapper's): opt-in, off
+  # lets a render that does not adjust its sample distance return without glFinish, so the
+  # CPU and the GPU overlap. Default on: VTK's behaviour is unchanged. Written for upstream
+  # (see the patch header).
+  - vtk-gpu-volume-finish-every-render.patch
+  # vtkOpenGLRenderer::UpdateLightingUniformsEveryRender: opt-in, on makes a renderer set
+  # its light uniforms in each shader program once per render, so it never draws with the
+  # lights of another renderer of the same window. Default off: VTK's behaviour is
+  # unchanged. Written for upstream (see the patch header).
+  - vtk-renderer-lighting-uniforms-every-render.patch
+  # vtkGPUVolumeRayCastMapper::TransferFunctionsPerProperty (and vtkSmartVolumeMapper's):
+  # opt-in, on lets one mapper be drawn by several vtkVolumes with properties of their own
+  # (one dataset in several views, each with its own transfer function), uploading its input
+  # once and keeping each property's transfer-function tables. Default off: VTK's behaviour is
+  # unchanged. Written for upstream (see the patch header).
+  - vtk-gpu-volume-transfer-functions-per-property.patch
 
 depends:
   build:
@@ -70,14 +95,24 @@ depends:
     - python311
 
 build:
-  # cvcGL + VTK Python are consumed on linux + windows (the pycvc-gl platforms;
-  # no macOS VTK bundle yet). Add macos when the vtk package gains a macOS build
-  # that pycvc-gl consumes.
+  # It rebuilds all of VTK with the Python wrapping, more than the vtk recipe's own
+  # build: on linux and windows it ran past the server's 2h default twice (populate
+  # dag populate-20261118-022056, "exceeded 7200s timeout", building from the start).
+  # 4h, as vtk. A build-metadata change, not a cvc_revision bump: it changes no
+  # bundle.
+  timeout_seconds: 14400
+  # cvcGL + VTK Python are consumed on linux, macos and windows (volrover3's
+  # pycvc-gl closure; vtk 9.5.0 has macOS bundles).
   matrix:
     - platform: linux
       script: build.sh
       env:
         CXXFLAGS: "-O2 -fPIC -std=c++17"
+    - platform: macos
+      script: build.sh
+      env:
+        CXXFLAGS: "-O2 -std=c++17"
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
     - platform: windows
       script: build.ps1
 
@@ -88,12 +123,15 @@ package:
   files:
     # Python wrapping libraries (libvtkWrappingPythonCore, libvtkPythonInterpreter,
     # libvtkPythonContext2D) — linux/macOS .so, windows import .lib + bin .dll.
-    - lib/libvtk*Python*
+    # The lib/libvtk*Python* glob is the Unix name; MSVC names them vtk*Python*.lib
+    # (the .lib entry below), so on windows it matched nothing and strict globs failed
+    # the pack (2026-11-18). Scoped as cp312 and cp313 have it.
+    - { glob: "lib/libvtk*Python*", platforms: [linux, macos] }
     - lib/vtk*Python*.lib
     - bin/vtk*Python*
     # The importable Python package (site-packages layout differs per platform).
-    - { glob: "lib/python*/site-packages/vtkmodules/", platforms: [linux] }
-    - { glob: "lib/python*/site-packages/vtk.py", platforms: [linux] }
+    - { glob: "lib/python*/site-packages/vtkmodules/", platforms: [linux, macos] }
+    - { glob: "lib/python*/site-packages/vtk.py", platforms: [linux, macos] }
     - { glob: "Lib/site-packages/vtkmodules/", platforms: [windows] }
     - { glob: "Lib/site-packages/vtk.py", platforms: [windows] }
     # C++↔Python bridge headers (only emitted with VTK_WRAP_PYTHON=ON) — they land

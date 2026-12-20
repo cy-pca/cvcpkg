@@ -591,15 +591,15 @@ def _age_yanked_at(name, version, days):
     asyncio.run(_t())
 
 
-# ── 8. purge decrements org storage_used_bytes by exactly size_bytes ──
+# ── 8. an org's usage falls by size_bytes at the yank, and stays there ──
 
 
 def test_08_purge_decrements_org_storage_once(db_env):
-    """Publish into an org, yank, purge → the org counter falls by size_bytes.
+    """Publish into an org, yank, purge → the org's usage falls by size_bytes, once.
 
-    The store method returns the dicts; the ADMIN gc/yanked endpoint owns the
-    decrement, so this exercises the endpoint (still a fast in-process client,
-    no uvicorn) and reads the counter back through DbOrgStore.
+    Org usage counts live bundles, so the yank frees the bytes and the purge
+    (the ADMIN gc/yanked endpoint, a fast in-process client, no uvicorn) must
+    not take them off a second time.  Read back through DbOrgStore.
     """
     client, admin, _pa, _pb, tmp_path = db_env
     from cvcpkg.server.db_stores import DbOrgStore
@@ -620,6 +620,7 @@ def test_08_purge_decrements_org_storage_once(db_env):
 
     r = client.post("/v1/packages/orgpkg/1.0.0/yank", headers=_hdr(admin))
     assert r.status_code == 200
+    assert asyncio.run(DbOrgStore().get("acme")).storage_used_bytes == 0
 
     _age_yanked_at("orgpkg", "1.0.0", days=10)
 

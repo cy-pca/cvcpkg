@@ -22,7 +22,18 @@ recipe:
   #
   # Bumped 7 -> 8: quadmath on linux x86_64 only.  GCC has no libquadmath for
   # aarch64, and forcing it ON failed linux/arm64 (quadmath.h not found).
-  cvc_revision: 8
+  #
+  # Bumped 8 -> 9: declare iconv on OpenBSD and macOS.  +cvc.8's libboost_locale
+  # linked an undeclared libiconv there: the OpenBSD build host's ports
+  # libiconv.so.7.1 from /usr/local, and on macOS cvcpkg's from a shared prefix
+  # (@rpath/libiconv.2.dylib).  build.sh now names the declared copy.
+  # cvc.10: licence texts in share/licenses/boost/ (cvcpkg#576)
+  # cvc.11: wasm and wasm-mt rebuilt with -fwasm-exceptions (EMCC_CFLAGS in _common/env-wasm.sh).
+  #   The published wasm objects use Emscripten's JS setjmp/longjmp, which can't link with
+  #   wasm-exceptions code.
+  # wasi (still cvc.11): Boost.Iostreams pinned to zlib, as build.sh does.  No bump: boost was
+  #   never published for wasi (the 2026-12-14 populate failed on a stray zstd CMake config).
+  cvc_revision: 11
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -53,6 +64,12 @@ depends:
     # $ORIGIN run paths, so the libraries load gcc-runtime's libquadmath.
     - name: patchelf
       platforms: [linux]
+    # cvcpkg's GNU libiconv for Boost.Locale on OpenBSD, whose libc has no
+    # iconv, and on macOS, as gettext and ffmpeg-lgpl link it there.  Linux and
+    # the other BSDs use libc's.  See build.sh.
+    - name: iconv
+      version: ">=1.17"
+      platforms: [openbsd, macos]
   runtime:
     - name: zlib
       version: "^1.3"
@@ -60,6 +77,9 @@ depends:
     - name: gcc-runtime
       version: "^11.4"
       platforms: [linux]
+    - name: iconv
+      version: ">=1.17"
+      platforms: [openbsd, macos]
   host_tools: []
 
 build:
@@ -133,14 +153,14 @@ notes:
   - title: "Wasi-excluded libraries"
     platforms: [wasi]
     description: >-
-      wasm32-wasip1 is single-threaded and has no signal handlers, no
-      process control, no BSD sockets and no dynamic loading, so the wasi
-      build excludes everything the wasm build excludes plus thread,
-      contract, test, locale, wave and filesystem.  BOOST_HAS_PTHREADS is
-      deliberately NOT defined here: unlike Emscripten, wasi-libc's
-      pthread_create fails at runtime on wasip1, so Boost is left to pick
-      its single-threaded code paths.  Boost.Filesystem is dropped because
-      wasip1 resolves every path relative to a preopened directory, which
-      does not match the absolute-path semantics the library assumes.
-      CGAL — the only cvcpkg consumer of boost on wasi — uses Boost
-      header-only (graph, property_map, variant, multiprecision).
+      wasm32-wasip1 has no signal handlers, no process control, no BSD
+      sockets and no dynamic loading, so the wasi build excludes everything
+      the wasm build excludes plus contract, test, locale and wave.  thread
+      and filesystem are built (libcvc links them): mutexes and condition
+      variables work on wasi-libc's single-threaded pthreads, starting a
+      boost::thread throws thread_resource_error, and filesystem paths
+      resolve through the runtime's preopened directories.  Like the rest
+      of the wasi column it uses wasm exception handling, so a program
+      linking it runs with `wasmtime run -W exceptions=y`.  mapped_file
+      and process_cpu_clock link wasi-libc's mman and process-clock
+      emulations (-lwasi-emulated-mman, -lwasi-emulated-process-clocks).

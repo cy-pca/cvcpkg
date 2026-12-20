@@ -157,6 +157,29 @@ class PackageRow(Base):
         server_default="[]",
     )
 
+    # Host capabilities a bundle needs to be usable (JSON-encoded list of
+    # names, e.g. ["cuda"] on libcvc-cuda, which provides libcvc).  The
+    # resolver drops a provider whose capabilities the installing host lacks,
+    # so a plain host asking for libcvc never gets the CUDA build.  Not the
+    # build-job routing column of the same idea (BuildJobRow.required_capabilities).
+    requires_capabilities: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="[]",
+        server_default="[]",
+    )
+
+    # Packages this bundle may not share a prefix with (JSON-encoded list of
+    # names: its recipe's conflicts:, e.g. ["mujoco"] on mujoco3).  Served in
+    # the catalog so `cvcpkg install` refuses the pair whatever recipes the
+    # client bundles (migration 038).
+    conflicts: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="[]",
+        server_default="[]",
+    )
+
     # Base URL of the upstream this bundle was imported from, or "" when it was
     # published here.  Populate reconciliation follows upstream's yank/nuke
     # decisions, and it must only ever act on rows it imported: an edge hosts
@@ -339,6 +362,10 @@ class OrganizationRow(Base):
         nullable=False,
         default=10 * 1024 * 1024 * 1024,
     )
+    # Legacy counter (bytes published, yanked ones included, until deleted).
+    # Nothing reads it any more: an org's usage is summed live from its
+    # non-yanked ``packages`` rows (DbOrgStore._live_used).  Still maintained
+    # so a rollback finds it right; drop it in a later release.
     storage_used_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),
@@ -369,6 +396,30 @@ class OrgMemberRow(Base):
         UniqueConstraint("org_id", "token_name", name="uq_org_member"),
         Index("ix_org_members_org_id", "org_id"),
         Index("ix_org_members_token_name", "token_name"),
+    )
+
+
+class ServerSettingRow(Base):
+    """One server-wide setting an admin stored with ``PATCH /v1/admin/settings``.
+
+    A row wins over the setting's environment variable, which wins over the
+    built-in default; a setting with no row falls through to the env var.  The
+    keys are ``global_cache_storage_limit_bytes`` (the cap on all non-yanked
+    bytes) and ``org_storage_limit_bytes`` (the cap a new organization starts
+    with; each org's own cap is ``organizations.storage_limit_bytes``).
+    """
+
+    __tablename__ = "server_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_by: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", server_default=""
     )
 
 
@@ -546,6 +597,11 @@ class CliAuthCodeRow(Base):
     redirect_uri: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     device_label: Mapped[str] = mapped_column(
         String(128), nullable=False, default="", server_default=""
+    )
+    # The client the code was issued to; the token endpoint redeems it only for
+    # that client (RFC 6749 §4.1.3).  '' on codes issued before migration 040.
+    client_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
     )
     used: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()

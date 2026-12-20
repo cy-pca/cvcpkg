@@ -4,7 +4,19 @@ recipe:
   upstream_version: "18.4"
   # cvc.2: pass the deps prefix as extra_include_dirs/extra_lib_dirs so
   # meson finds cvcpkg's libintl on macOS and the BSDs.
-  cvc_revision: 2
+  # cvc.3: declare libxml2, and build without what nothing declares.  cvc.2
+  # linked whatever meson found: cvcpkg's libcurl (libpq-oauth-18, every
+  # platform), libxml2 and libxslt (linux, macOS), and NetBSD's pkgsrc
+  # libldap and libxml2.  XML support stays, on the declared libxml2; OAuth and
+  # libxslt are off; LDAP stays only on macOS (the OS's own); PL/Perl stays on
+  # macOS and OpenBSD and PL/Tcl on macOS, against the OS's /usr/bin/perl and
+  # Tcl.  The BSDs search the deps prefix ahead of ports/pkgsrc.  See build.sh.
+  # cvc.4: build without ICU, which cvc.3 missed.  Its linux postgres and
+  # initdb linked the builder's libicuuc.so.70 and libicui18n.so.70 (Ubuntu
+  # 22.04's), so neither ran on Ubuntu 24.04 (ICU 74).  libnuma, liburing,
+  # SELinux, systemd and (on linux) PAM are pinned off too: no bundle linked
+  # them yet, only because no builder had their headers.  See build.sh.
+  cvc_revision: 4
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -43,6 +55,9 @@ depends:
       version: "^1.0"
     - name: krb5
       version: "^1.21"
+    # The xml type, XMLTABLE and xpath() in postgres, and contrib/xml2's pgxml.
+    - name: libxml2
+      version: "^2.12"
   host_tools:
     - meson
     - ninja

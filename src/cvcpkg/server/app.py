@@ -33,6 +33,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Annotated
 
 import yaml
 from fastapi import (
@@ -48,6 +49,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import (
@@ -59,6 +61,8 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
+from pydantic import AfterValidator
+from starlette.datastructures import Headers, MutableHeaders
 
 from cvcpkg import __version__
 from cvcpkg.platform import (
@@ -128,6 +132,7 @@ from cvcpkg.server.models import (
     RegistrationRequest,
     RegistrationResponse,
     SearchFacets,
+    SearchPackageGroup,
     SearchResponse,
     TagCreateRequest,
     TagInfo,
@@ -160,6 +165,14 @@ from cvcpkg.server import sessions as _sessions_mod
 from cvcpkg.server.oidc import OidcConfig as _OidcConfig
 from cvcpkg.server.oidc import load_providers as _oidc_load_providers
 from cvcpkg.server.oidc import validate_registry as _oidc_validate_registry
+from cvcpkg.server.search_rank import group_sort_key, relevance_rank, summarize_group
+from cvcpkg.server.search_sort import (
+    check_sort_group,
+    parse_sort,
+    sort_bundles,
+    sort_groups,
+    validate_sort_param,
+)
 
 # ── State ───────────────────────────────────────────────────────
 
@@ -199,6 +212,40 @@ ORG_STORAGE_LIMIT_BYTES = parse_size(
 GLOBAL_CACHE_STORAGE_LIMIT_BYTES = parse_size(
     os.environ.get("CVCPKG_GLOBAL_CACHE_STORAGE_LIMIT_BYTES", ""), default=100 * 1024 * 1024 * 1024
 )
+
+# Server-wide settings an admin can change without a redeploy (PATCH
+# /v1/admin/settings), by key: the module global holding the setting's
+# env-var-or-default value, and that env var.  On a server with the database
+# that is not a mirror, a value an admin stored in ``server_settings`` wins
+# over both (see _server_setting).  Elsewhere a PATCH rebinds the module
+# global, in memory only, as it always has.
+_SERVER_SETTINGS: dict[str, tuple[str, str]] = {
+    "global_cache_storage_limit_bytes": (
+        "GLOBAL_CACHE_STORAGE_LIMIT_BYTES",
+        "CVCPKG_GLOBAL_CACHE_STORAGE_LIMIT_BYTES",
+    ),
+    "org_storage_limit_bytes": ("ORG_STORAGE_LIMIT_BYTES", "CVCPKG_ORG_STORAGE_LIMIT_BYTES"),
+}
+
+
+def _env_setting_source(env_var: str) -> str:
+    """``env`` when *env_var* holds a size the server uses, else ``default``.
+
+    The globals above fall back to the default on an empty or unparseable
+    value, so a set but mistyped env var still leaves the default in force.
+    """
+    try:
+        parse_size(os.environ.get(env_var, ""))
+    except ValueError:
+        return "default"
+    return "env"
+
+
+# Where each setting's module global came from: "env" or "default", or
+# "runtime" once a PATCH rebinds it in memory (a mirror, or no database).
+_SERVER_SETTING_SOURCES: dict[str, str] = {
+    key: _env_setting_source(env_var) for key, (_glob, env_var) in _SERVER_SETTINGS.items()
+}
 
 # CORS allowed origins (comma-separated, empty = deny all cross-origin)
 CORS_ALLOWED_ORIGINS = [
@@ -372,6 +419,37 @@ def _json_list_param(field: str, query_value: str, body_value: object) -> str:
     return raw
 
 
+def _name_list_param(field: str, query_value: str, body_value: object) -> str:
+    """*field* as stored: a JSON list of non-empty names.
+
+    Stricter than ``_json_list_param``, for lists the client compares by name.
+    """
+    raw = _json_list_param(field, query_value, body_value)
+    names = json.loads(raw)
+    if not all(isinstance(n, str) and n for n in names):
+        raise HTTPException(422, f"{field} entries must be non-empty names")
+    return raw
+
+
+def _capability_list_param(query_value: str, body_value: object) -> str:
+    """``requires_capabilities`` as stored: a JSON list of non-empty names.
+
+    The resolver compares these names with the host's capability set, so an
+    entry that is not a string can never be met and would hide the bundle from
+    every host.
+    """
+    return _name_list_param("requires_capabilities", query_value, body_value)
+
+
+def _conflicts_list_param(query_value: str, body_value: object) -> str:
+    """``conflicts`` as stored: a JSON list of non-empty package names.
+
+    ``cvcpkg install`` compares them with the names it installs and the names
+    already in the prefix; an entry that is not a name could never match.
+    """
+    return _name_list_param("conflicts", query_value, body_value)
+
+
 def _edge_public_publish_warning(org: str) -> str:
     """Advise (or, in strict mode, forbid) a local public publish on an edge.
 
@@ -521,6 +599,7 @@ _db_audit = None  # DbAuditLog when using DB backend
 _db_packages = None  # DbPackageIndex when using DB backend
 _db_orgs = None  # DbOrgStore when using DB backend
 _db_principals = None  # DbPrincipalStore when using DB backend
+_db_settings = None  # DbServerSettingsStore when using DB backend
 
 
 def _acts_as(actor: TokenRecord, name: str) -> bool:
@@ -599,11 +678,13 @@ def _get_state() -> ServerState:
 
 
 async def _release_org_storage(removed: list[dict]) -> None:
-    """Take *removed* bundles' bytes off their orgs' storage counters.
+    """Take *removed* bundles' bytes off their orgs' legacy storage counters.
 
-    Publish adds a bundle's size to its org's counter and yank leaves it there,
-    so whatever finally deletes the row (delete, cache GC, nuke, retention)
-    subtracts it, once per org.
+    Org caps no longer read ``organizations.storage_used_bytes``: they count
+    the org's live bytes from ``packages`` (``DbOrgStore._live_used``), so a
+    yank frees room at once.  The counter is still kept as before -- publish
+    adds, whatever finally deletes the row subtracts -- only so a rollback to
+    a release that reads it finds it right.  Drop it in a later release.
     """
     if _db_orgs is None:
         return
@@ -614,6 +695,60 @@ async def _release_org_storage(removed: list[dict]) -> None:
             deltas[slug] = deltas.get(slug, 0) + int(d.get("size_bytes") or 0)
     for slug, delta in deltas.items():
         await _db_orgs.update_storage_used(slug, -delta)
+
+
+def _settings_in_db() -> bool:
+    """True when admin settings live in the ``server_settings`` table.
+
+    That is a server with the database that is not a mirror.  A mirror (it
+    takes no publishes) and a server without the database keep the old
+    behaviour: a PATCH changes a setting in memory until the next restart.
+    """
+    return _use_db and _db_settings is not None and not MIRROR_MODE
+
+
+def _env_setting(key: str) -> int:
+    """Setting *key*'s env-var-or-default value (its module global)."""
+    return globals()[_SERVER_SETTINGS[key][0]]
+
+
+async def _server_setting(key: str) -> int:
+    """The value of server-wide setting *key* in force now.
+
+    A value an admin stored in the database wins, then the env var, then the
+    built-in default.  Read on each use rather than cached, so a PATCH reaches
+    every worker at once.
+    """
+    if _settings_in_db():
+        stored = await _db_settings.get(key)
+        if stored is not None:
+            return stored
+    return _env_setting(key)
+
+
+# Largest value a server_settings row (BIGINT) can hold.
+_SETTING_MAX = 2**63 - 1
+
+
+def _parse_setting_value(key: str, raw: object) -> int:
+    """A PATCHed setting value in bytes: a count, or a size like ``"250GiB"``."""
+    val: int | None = None
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        val = raw
+    elif isinstance(raw, float) and raw.is_integer():
+        val = int(raw)
+    elif isinstance(raw, str):
+        try:
+            val = parse_size(raw)
+        except ValueError:
+            val = None
+    if val is None:
+        raise HTTPException(422, f"{key} must be a byte count or a size such as '250GiB'")
+    if val < 0:
+        raise HTTPException(422, f"{key} must be >= 0")
+    if val > _SETTING_MAX:
+        raise HTTPException(422, f"{key} must be at most {_SETTING_MAX}")
+    return val
 
 
 class _AuditCtx:
@@ -724,6 +859,8 @@ class UploadSession:
     tags: str = ""
     required_deps: str = "[]"
     provides: str = "[]"
+    requires_capabilities: str = "[]"
+    conflicts: str = "[]"
     org: str = ""
     hasher: hashlib._Hash = field(default_factory=lambda: hashlib.sha256())
     bytes_received: int = 0
@@ -792,6 +929,26 @@ def _local_search_filter(bundles: list[dict], search: str) -> list[dict]:
                 out.append(b)
                 break
     return out
+
+
+def _local_rank_bundles(bundles: list[dict], q: str) -> list[dict]:
+    """*bundles* grouped by package (org/name), best match for *q* first.
+
+    The file-index twin of the DB backend's relevance order (tiers in
+    :mod:`cvcpkg.server.search_rank`); a package ranks at its best bundle's
+    tier, and the sort is stable, so bundles keep their order within one.
+    """
+    best: dict[tuple[str, str], int] = {}
+    for b in bundles:
+        key = (b.get("org") or "", b.get("name") or "")
+        rank = relevance_rank(key[1], b.get("tags") or "", q)
+        best[key] = min(rank, best.get(key, rank))
+
+    def _order(b: dict) -> tuple:
+        org, name = b.get("org") or "", b.get("name") or ""
+        return group_sort_key(best[(org, name)], name, org)
+
+    return sorted(bundles, key=_order)
 
 
 def _local_compute_facets(
@@ -2140,6 +2297,81 @@ class _GZipExceptArchives:
             await self.gzip(scope, receive, send)
 
 
+class _PublicReadCORS:
+    """Cross-origin GET and HEAD of the public package reads, from any origin.
+
+    The catalog, the package listings and the archive downloads are what a
+    browser client reads: the libcvc web gallery fetches a document's data
+    packages from here.  On those paths a GET or HEAD answers
+    ``Access-Control-Allow-Origin: *``, and their preflight is answered here.
+    So does the OAuth metadata (``/.well-known/...``), which a browser page
+    signing in reads before anything else.
+
+    * GET and HEAD only.  Publishing, yanking and deleting (POST and DELETE
+      under /v1/packages) keep the allowlist (``CVCPKG_CORS_ORIGINS``).
+    * No credentials.  The wildcard rules them out, and the preflight does not
+      allow ``Authorization``, so a page elsewhere reads only what an anonymous
+      client may: a private org's packages stay hidden.
+    * An allowlisted origin is left to CORSMiddleware, as before.
+    * The header goes out with or without an Origin header, so a response a
+      shared cache stored for a non-browser client is one a browser may read.
+    """
+
+    _ALLOW_HEADERS = "Accept, If-None-Match, If-Modified-Since, Range, X-Cvcpkg-Version"
+    _EXPOSE_HEADERS = "ETag, Content-Length, Content-Disposition"
+
+    def __init__(self, app, allowlisted=()) -> None:
+        self.app = app
+        self.allowlisted = frozenset(allowlisted)
+
+    _METADATA = ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration")
+
+    @staticmethod
+    def is_public_read(path: str) -> bool:
+        return (
+            path in ("/v1/catalog", "/v1/packages")
+            or path in _PublicReadCORS._METADATA
+            or path.startswith(("/v1/packages/", "/v1/download/"))
+        )
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or not self.is_public_read(scope.get("path", "")):
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        origin = headers.get("origin")
+        if origin is not None and origin in self.allowlisted:
+            await self.app(scope, receive, send)
+            return
+        method = scope["method"]
+        wanted = headers.get("access-control-request-method", "").upper()
+        if method == "OPTIONS" and origin is not None and wanted in ("GET", "HEAD"):
+            preflight = Response(
+                status_code=204,
+                headers={
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Methods": "GET, HEAD",
+                    "Access-Control-Allow-Headers": self._ALLOW_HEADERS,
+                    "Access-Control-Max-Age": "86400",
+                },
+            )
+            await preflight(scope, receive, send)
+            return
+        if method not in ("GET", "HEAD"):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_readable(message) -> None:
+            if message["type"] == "http.response.start":
+                out = MutableHeaders(scope=message)
+                if "access-control-allow-origin" not in out:
+                    out["Access-Control-Allow-Origin"] = "*"
+                    out["Access-Control-Expose-Headers"] = self._EXPOSE_HEADERS
+            await send(message)
+
+        await self.app(scope, receive, send_readable)
+
+
 def _safe_archive_filename(
     name: str, version: str, platform: str, arch: str, build_type: str, link: str
 ) -> str:
@@ -2149,6 +2381,39 @@ def _safe_archive_filename(
         c if c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+" else "_"
         for c in fname
     )
+
+
+def _sha_qualified_archive_filename(filename: str, sha256: str) -> str:
+    """*filename* with the first 16 hex digits of *sha256* before ``.tar.zst``,
+    for a populate import or a publish whose conventional name another row's
+    archive has.
+
+    A dot, not a hyphen, so ``_archive_coords_from_name`` still reads the
+    coordinates off the five hyphen-separated fields.
+    """
+    return f"{filename.removesuffix('.tar.zst')}.{sha256[:16]}.tar.zst"
+
+
+async def _publish_archive_filename(filename: str, sha256: str) -> str | None:
+    """The name a publish stores its archive under: *filename*, its
+    conventional name, unless another row's archive has it; then the
+    sha-qualified name.  None when that is another row's archive too.
+
+    The duplicate check is per coordinate, and another row can have the name:
+    one at other coordinates that migration 036 relabelled (it moved rows to
+    none/none and kept their ``...-release-shared.tar.zst`` names), or an org's
+    twin of a public package, which the insert allows (its key includes the
+    org) and which is named alike.  Storing over its file left that row serving
+    bytes that fail its sha256: dev's six traitlets/traittypes windows rows,
+    2026-10-31.
+    """
+    if not await _db_packages.archive_is_referenced(filename):
+        return filename
+    qualified = _sha_qualified_archive_filename(filename, sha256)
+    if await _db_packages.archive_is_referenced(qualified):
+        return None
+    logger.info("publish: %s is another row's archive; storing as %s", filename, qualified)
+    return qualified
 
 
 _ARCHIVE_NAME_VERSION = _re.compile(r"(?P<name>.+?)-(?P<version>\d.*)")
@@ -2311,12 +2576,38 @@ async def _populate_sync_once() -> int:
                 )
                 continue
 
+            # Never the file another row stores.  No row has this coordinate, but
+            # one at other coordinates can have its name: a relabelled row (dev's
+            # migration 036 moved noarch rows to none/none and kept their names),
+            # or an org's package, which /v1/publish names as it would a public
+            # one.  Replacing that file left 1,443 live rows on dev serving bytes
+            # that fail their sha256.  A sha-qualified name, not a refusal: that
+            # would leave the coordinate unmirrored for good, over a row the
+            # import cannot resolve.
             safe_filename = _safe_archive_filename(*key)
+            if await _db_packages.archive_is_referenced(safe_filename):
+                taken = safe_filename
+                safe_filename = _sha_qualified_archive_filename(taken, h.hexdigest())
+                if await _db_packages.archive_is_referenced(safe_filename):
+                    tmp_path.unlink(missing_ok=True)
+                    logger.warning(
+                        "populate: %s==%s (%s/%s): %s and %s are both other rows' "
+                        "archives — skipping",
+                        key[0],
+                        key[1],
+                        key[2],
+                        key[3],
+                        taken,
+                        safe_filename,
+                    )
+                    continue
+                logger.info(
+                    "populate: %s is another row's archive; importing %s==%s (%s/%s/%s/%s) as %s",
+                    taken,
+                    *key,
+                    safe_filename,
+                )
             dest = state.archives_dir() / safe_filename
-            # Path.replace, not rename: on Windows rename() raises
-            # FileExistsError if dest exists (e.g. republish after delete);
-            # replace() has POSIX overwrite semantics on every platform.
-            tmp_path.replace(dest)
 
             try:
                 await _db_packages.add_package(
@@ -2341,14 +2632,24 @@ async def _populate_sync_once() -> int:
                     published_by=f"populate:{upstream}",
                     required_deps=json.dumps(b.get("required_deps") or []),
                     provides=json.dumps(b.get("provides") or []),
+                    requires_capabilities=json.dumps(b.get("requires_capabilities") or []),
+                    conflicts=json.dumps(b.get("conflicts") or []),
                     # Provenance, so reconciliation may later follow upstream's
                     # yank/nuke decisions for this row -- and only this row.
                     origin_upstream=upstream,
                 )
             except ValueError:
                 # A concurrent local publish won the race — keep theirs.
-                dest.unlink(missing_ok=True)
+                tmp_path.unlink(missing_ok=True)
                 continue
+
+            # Only once the row is ours, as /v1/publish does: moving the file in
+            # first let a lost race overwrite the winner's archive, and the
+            # unlink above then deleted it.
+            # Path.replace, not rename: on Windows rename() raises
+            # FileExistsError if dest exists (e.g. republish after delete);
+            # replace() has POSIX overwrite semantics on every platform.
+            tmp_path.replace(dest)
 
             await _db_audit.record(
                 action=AuditAction.publish,
@@ -2419,6 +2720,9 @@ async def _reconcile_with_upstream(client, upstream: str, upstream_bundles: list
     """
     present: set[tuple[str, str, str, str, str, str]] = set()
     yanked_up: set[tuple[str, str, str, str, str, str]] = set()
+    # The bytes upstream lists for each present bundle: a yank here is lifted
+    # only if they are the ones held here.
+    listed_sha256: dict[tuple[str, str, str, str, str, str], str] = {}
     for b in upstream_bundles:
         key = _bundle_key(b)
         if not all(key) or b.get("org"):
@@ -2428,6 +2732,8 @@ async def _reconcile_with_upstream(client, upstream: str, upstream_bundles: list
         # upstream_yanked=true; reading only ``yanked`` here would let that hop
         # launder the origin's ruling into a clean unyank for everyone below it.
         (yanked_up if (b.get("yanked") or b.get("upstream_yanked")) else present).add(key)
+        if key in present:
+            listed_sha256[key] = b.get("sha256") or ""
 
     mirrored = await _db_packages.mirrored_keys(upstream)
     if not mirrored:
@@ -2466,6 +2772,7 @@ async def _reconcile_with_upstream(client, upstream: str, upstream_bundles: list
         upstream_yanked=yanked_up,
         upstream_present=present,
         upstream_tombstoned=tombstoned,
+        upstream_sha256=listed_sha256,
     )
     # Guard on exactly what is printed.  ``overridden`` re-counts a standing
     # dissent on every single sync, so including it here logged a line whose
@@ -2484,12 +2791,28 @@ async def _reconcile_with_upstream(client, upstream: str, upstream_bundles: list
     if counts["ambiguous"]:
         # Loud on purpose: upstream dropped a bundle without a tombstone, so we
         # yanked rather than tombstoned.  A transient upstream fault looks
-        # exactly like this, and `cvcpkg unyank` is the recovery.
+        # exactly like this; the first sync that finds the bundle listed again
+        # lifts the yank.
         logger.warning(
             "populate: %d bundle(s) vanished from %s with no tombstone; yanked "
-            "locally but NOT tombstoned — unyank them if upstream was merely "
-            "unavailable",
+            "locally but NOT tombstoned — lifted when upstream lists them again",
             counts["ambiguous"],
+            upstream,
+        )
+    if counts["unyanked"]:
+        logger.info(
+            "populate: %s serves %d bundle(s) again; lifted their yank here",
+            upstream,
+            counts["unyanked"],
+        )
+    if counts.get("mismatched"):
+        # Upstream lists the coordinate again with other bytes (a nuke and a
+        # republish), and populate never re-imports a coordinate it holds.
+        # Re-counted every sync until resolved, like ``overridden``.
+        logger.warning(
+            "populate: %d bundle(s) %s lists again hold other bytes here; left "
+            "yanked — nuke them here so populate imports upstream's",
+            counts["mismatched"],
             upstream,
         )
 
@@ -2571,7 +2894,10 @@ async def _enforce_mirror_budget() -> int:
             "package.deleted", removed, actor="mirror-evict", reason="mirror-evict"
         )
         for fname in groups[cand.key]["archives"]:
-            (state.archives_dir() / fname).unlink(missing_ok=True)
+            # Not a file a surviving row still stores: since migration 036, dev
+            # has 2,473 archive files that two rows share.
+            if not await _db_packages.archive_is_referenced(fname):
+                (state.archives_dir() / fname).unlink(missing_ok=True)
         if _db_audit is not None:
             await _db_audit.record(
                 action=AuditAction.delete,
@@ -2659,6 +2985,7 @@ def create_app(
         global _db_recipes
         global _db_webhooks
         global _db_events, _live_hub
+        global _db_settings
         _START_TIME = time.monotonic()
         sd = state_dir or Path(os.environ.get("CVCPKG_SERVER_STATE_DIR", "/var/lib/cvcpkg-server"))
 
@@ -2687,6 +3014,7 @@ def create_app(
                 DbPackageEventStore,
                 DbPackageIndex,
                 DbRecipeStore,
+                DbServerSettingsStore,
                 DbTagStore,
                 DbTelemetryStore,
                 DbTokenRequestStore,
@@ -2700,6 +3028,7 @@ def create_app(
             _db_audit = DbAuditLog()
             _db_packages = DbPackageIndex()
             _db_orgs = DbOrgStore()
+            _db_settings = DbServerSettingsStore()
             from cvcpkg.server.cli_auth import DbCliAuthStore
             from cvcpkg.server.identities import DbPrincipalStore
             from cvcpkg.server.sessions import DbSessionStore
@@ -2803,6 +3132,8 @@ def create_app(
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
     )
+    # Outside it: any origin may GET the public reads (see _PublicReadCORS).
+    app.add_middleware(_PublicReadCORS, allowlisted=CORS_ALLOWED_ORIGINS)
     # Compress large responses -- chiefly /v1/catalog, which every `cvcpkg install` fetches. The
     # catalog cache + ETag/304 above handle repeat and unchanged-client fetches, but a COLD client
     # (every fresh CI job) still pulled the full ~6 MB body UNCOMPRESSED; gzip takes that to a few
@@ -4080,15 +4411,80 @@ def create_app(
             alias="facets",
             description="Compute facet buckets over the filtered result set.",
         ),
+        group: str = Query(
+            "build",
+            pattern="^(build|package)$",
+            description=(
+                "What limit and offset count. 'build' (the default) pages bundle "
+                "rows in `packages`; 'package' pages one summary per package "
+                "(org/name) in `groups` and leaves `packages` empty."
+            ),
+        ),
+        # Query inside Annotated, not as the default: with `= Query(...)`,
+        # FastAPI silently skips the AfterValidator (an unknown key passed).
+        sort: Annotated[
+            str,
+            Query(
+                description=(
+                    "Order the whole result by one key before limit/offset page "
+                    "it; a leading '-' sorts descending (`sort=-size`). Empty: "
+                    "best match first with a `q`, else by name. group=build "
+                    "keys: name, version, platform, arch, build_type, link, "
+                    "size (size_bytes), published (published_at), org. "
+                    "group=package keys: name, org, version (the newest "
+                    "matching one), builds, size (their total size_bytes). "
+                    "Text compares case-insensitively; versions in version "
+                    "order (1.10 after 1.9). Ties keep the default order, then "
+                    "a unique id, so pages never repeat or skip a row. Facets "
+                    "and totals do not depend on it. An unknown key is a 422."
+                ),
+            ),
+            AfterValidator(validate_sort_param),
+        ] = "",
         caller: TokenRecord | None = Depends(optional_token),
     ):
         """Search the package catalog with optional facets.
 
-        Designed to back the landing-page search box: server-side text
-        matching + filters + pagination + aggregated facet buckets so the
-        client never needs to hold the full catalog in memory.
+        Designed to back the search page: server-side text matching + filters +
+        pagination + aggregated facet buckets so the client never needs to hold
+        the full catalog in memory.  With a query, packages come best match
+        first: the package named *q*, then names starting with it, names
+        containing it, tags containing it, and last the packages that only
+        mention it (``cvcpkg.server.search_rank``).  The search page asks for
+        ``group=package`` so that each "Load more" adds whole packages.
+
+        ``sort`` orders the whole result by one key instead, before it is
+        paged (``cvcpkg.server.search_sort``), so a table sorted by a column
+        header pages through every match in that order.
         """
+        q = q.strip()
         db_release = "" if release == "live" else release
+        by_package = group == "package"
+        order = parse_sort(sort)
+        try:
+            check_sort_group(order, group)
+        except ValueError as exc:
+            raise RequestValidationError(
+                [{"type": "value_error", "loc": ("query", "sort"), "msg": str(exc), "input": sort}]
+            ) from None
+        sort_echo = str(order) if order else ""
+
+        def _facets_model(raw_facets: dict) -> SearchFacets:
+            return SearchFacets(
+                **{
+                    key: [FacetBucket(value=v, count=c) for v, c in raw_facets[key]]
+                    for key in (
+                        "platforms",
+                        "archs",
+                        "build_types",
+                        "links",
+                        "releases",
+                        "orgs",
+                        "tags",
+                        "licenses",
+                    )
+                }
+            )
 
         def _apply_tag_filter(pkgs: list[PackageInfo]) -> list[PackageInfo]:
             if not tag:
@@ -4101,6 +4497,55 @@ def create_app(
             ]
 
         # Mirror mode: serve from the sync-maintained index, like /v1/packages.
+        if _use_db and not MIRROR_MODE and by_package:
+            groups, package_count, total, total_size_bytes = (
+                await _db_packages.search_package_groups(
+                    search=q,
+                    platform=platform,
+                    release=db_release,
+                    live_only=(release == "live"),
+                    tag=tag,
+                    org_slug=org,
+                    include_yanked=include_yanked,
+                    recipe_version=recipe_version,
+                    arch=arch,
+                    build_type=build_type,
+                    link=link,
+                    caller_token_name=(caller.name if caller else ""),
+                    limit=limit,
+                    offset=offset,
+                    sort=order,
+                )
+            )
+            facets_model = SearchFacets()
+            if include_facets:
+                raw_facets, _, _, _ = await _db_packages.get_search_facets(
+                    platform=platform,
+                    release=db_release,
+                    search=q,
+                    include_yanked=include_yanked,
+                    recipe_version=recipe_version,
+                    arch=arch,
+                    build_type=build_type,
+                    link=link,
+                    org_slug=org,
+                    caller_token_name=(caller.name if caller else ""),
+                )
+                facets_model = _facets_model(raw_facets)
+            return SearchResponse(
+                total=total,
+                package_count=package_count,
+                total_size_bytes=total_size_bytes,
+                packages=[],
+                groups=[SearchPackageGroup(**g) for g in groups],
+                group=group,
+                sort=sort_echo,
+                limit=limit,
+                offset=offset,
+                query=q,
+                facets=facets_model,
+            )
+
         if _use_db and not MIRROR_MODE:
             packages, total = await _db_packages.get_bundles(
                 platform=platform,
@@ -4115,6 +4560,8 @@ def create_app(
                 link=link,
                 org_slug=org,
                 caller_token_name=(caller.name if caller else ""),
+                relevance=True,
+                sort=order,
             )
             if release == "live":
                 packages = [p for p in packages if not p.release_tag]
@@ -4137,6 +4584,8 @@ def create_app(
                     link=link,
                     org_slug=org,
                     caller_token_name=(caller.name if caller else ""),
+                    relevance=True,
+                    sort=order,
                 )
                 more = _apply_tag_filter(more)
                 total = len(more)
@@ -4173,18 +4622,7 @@ def create_app(
                     package_count = distinct_names
                     total = total_bundles
                     total_size_bytes = total_size
-                facets_model = SearchFacets(
-                    platforms=[FacetBucket(value=v, count=c) for v, c in raw_facets["platforms"]],
-                    archs=[FacetBucket(value=v, count=c) for v, c in raw_facets["archs"]],
-                    build_types=[
-                        FacetBucket(value=v, count=c) for v, c in raw_facets["build_types"]
-                    ],
-                    links=[FacetBucket(value=v, count=c) for v, c in raw_facets["links"]],
-                    releases=[FacetBucket(value=v, count=c) for v, c in raw_facets["releases"]],
-                    orgs=[FacetBucket(value=v, count=c) for v, c in raw_facets["orgs"]],
-                    tags=[FacetBucket(value=v, count=c) for v, c in raw_facets["tags"]],
-                    licenses=[FacetBucket(value=v, count=c) for v, c in raw_facets["licenses"]],
-                )
+                facets_model = _facets_model(raw_facets)
             else:
                 package_count = len({p.name for p in packages})
                 total_size_bytes = sum(p.size_bytes for p in packages)
@@ -4194,6 +4632,7 @@ def create_app(
                 package_count=package_count,
                 total_size_bytes=total_size_bytes,
                 packages=packages,
+                sort=sort_echo,
                 limit=limit,
                 offset=offset,
                 query=q,
@@ -4234,32 +4673,49 @@ def create_app(
             ]
         if q:
             bundles = _local_search_filter(bundles, q)
+        if q or by_package:
+            bundles = _local_rank_bundles(bundles, q)
+        if order is not None and not by_package:
+            # Stable: rows that tie on the key keep the order above, and then
+            # their place in the index.
+            bundles = sort_bundles(bundles, order)
 
         total = len(bundles)
         package_count = len({b.get("name", "") for b in bundles})
         total_size_bytes = sum(int(b.get("size_bytes") or 0) for b in bundles)
-        page = bundles[offset : offset + limit] if limit else []
-        packages = [_index_package_info(b) for b in page]
+        packages: list[PackageInfo] = []
+        groups: list[SearchPackageGroup] = []
+        if by_package:
+            by_key: dict[tuple[str, str], list[dict]] = {}
+            for b in bundles:
+                by_key.setdefault((b.get("org") or "", b.get("name") or ""), []).append(b)
+            package_count = len(by_key)
+            summaries: dict[tuple[str, str], dict] = {}
+
+            def _summary(key: tuple[str, str]) -> dict:
+                if key not in summaries:
+                    summaries[key] = summarize_group(key[1], key[0], by_key[key])
+                return summaries[key]
+
+            ordered = list(by_key) if order is None else sort_groups(by_key, _summary, order)
+            page_keys = ordered[offset : offset + limit] if limit else []
+            groups = [SearchPackageGroup(**_summary(key)) for key in page_keys]
+        else:
+            page = bundles[offset : offset + limit] if limit else []
+            packages = [_index_package_info(b) for b in page]
 
         facets_model = SearchFacets()
         if include_facets:
-            raw_facets = _local_compute_facets(bundles)
-            facets_model = SearchFacets(
-                platforms=[FacetBucket(value=v, count=c) for v, c in raw_facets["platforms"]],
-                archs=[FacetBucket(value=v, count=c) for v, c in raw_facets["archs"]],
-                build_types=[FacetBucket(value=v, count=c) for v, c in raw_facets["build_types"]],
-                links=[FacetBucket(value=v, count=c) for v, c in raw_facets["links"]],
-                releases=[FacetBucket(value=v, count=c) for v, c in raw_facets["releases"]],
-                orgs=[FacetBucket(value=v, count=c) for v, c in raw_facets["orgs"]],
-                tags=[FacetBucket(value=v, count=c) for v, c in raw_facets["tags"]],
-                licenses=[FacetBucket(value=v, count=c) for v, c in raw_facets["licenses"]],
-            )
+            facets_model = _facets_model(_local_compute_facets(bundles))
 
         return SearchResponse(
             total=total,
             package_count=package_count,
             total_size_bytes=total_size_bytes,
             packages=packages,
+            groups=groups,
+            group=group,
+            sort=sort_echo,
             limit=limit,
             offset=offset,
             query=q,
@@ -4331,6 +4787,8 @@ def create_app(
             key_fingerprint=b.get("key_fingerprint", ""),
             required_deps=b.get("required_deps") or [],
             provides=b.get("provides") or [],
+            requires_capabilities=b.get("requires_capabilities") or [],
+            conflicts=b.get("conflicts") or [],
         )
 
     @app.get("/v1/packages/{name}/latest", response_model=PackageInfo, tags=["packages"])
@@ -4742,9 +5200,27 @@ def create_app(
             caller.role == TokenRole.admin or await _db_orgs.is_member(org, caller.name)
         )
 
+    async def _archive_cache_headers(caller: TokenRecord | None, safe_name: str) -> dict[str, str]:
+        """A download's cache headers: its sha256 as a strong ETag, revalidated each time.
+
+        Not ``immutable``.  A name keeps its bytes for as long as a row has it,
+        yanked rows included (a publish that would reuse it gets a sha-qualified
+        name), but a nuke deletes the rows, and a later publish of the variant
+        can store new bytes under the name.  A client holding the old bytes for
+        a year would keep the nuked build.  Revalidating costs a bodiless 304;
+        the bytes still cross the wire once.
+        """
+        headers = {"Cache-Control": "private, no-cache" if caller else "no-cache"}
+        if _use_db and _db_packages is not None:
+            sha256 = await _db_packages.get_archive_sha256(safe_name)
+            if sha256:
+                headers["ETag"] = f'"{sha256}"'
+        return headers
+
     @app.head("/v1/download/{filename}", tags=["packages"])
     async def head_download_archive(
         filename: str,
+        request: Request,
         caller: TokenRecord | None = Depends(optional_token),
     ):
         """HEAD support so clients can check size before downloading."""
@@ -4765,7 +5241,11 @@ def create_app(
             raise HTTPException(404, f"archive not found: {safe_name}")
         if not await _archive_is_visible(caller, safe_name):
             raise HTTPException(404, f"archive not found: {safe_name}")
-        headers = {"Content-Type": "application/octet-stream"}
+        cache = await _archive_cache_headers(caller, safe_name)
+        tag = cache.get("ETag")
+        if tag and etag_matches(request.headers.get("if-none-match", ""), tag):
+            return Response(status_code=304, headers=cache)
+        headers = {"Content-Type": "application/octet-stream", **cache}
         archive_size = archive_store.size(state.storage_uri, safe_name)
         if archive_size >= 0:
             headers["Content-Length"] = str(archive_size)
@@ -4816,6 +5296,13 @@ def create_app(
         # never confirms a private archive's existence to an outsider.
         if not await _archive_is_visible(caller, safe_name):
             raise HTTPException(404, f"archive not found: {safe_name}")
+
+        # A client that holds these bytes (its If-None-Match names the sha256)
+        # gets a bodiless 304, and it is not counted as a download.
+        cache = await _archive_cache_headers(caller, safe_name)
+        tag = cache.get("ETag")
+        if tag and etag_matches(request.headers.get("if-none-match", ""), tag):
+            return Response(status_code=304, headers=cache)
 
         # Record download event for analytics
         if _use_db and _db_downloads is not None:
@@ -4871,7 +5358,7 @@ def create_app(
                 while chunk := f.read(1 << 20):
                     yield chunk
 
-        headers = {"Content-Disposition": f'attachment; filename="{safe_name}"'}
+        headers = {"Content-Disposition": f'attachment; filename="{safe_name}"', **cache}
         if archive_size >= 0:
             headers["Content-Length"] = str(archive_size)
         return StreamingResponse(
@@ -4921,6 +5408,14 @@ def create_app(
             "[]",
             description="JSON-encoded list of virtual slot names this package fills",
         ),
+        requires_capabilities: str = Query(
+            "[]",
+            description="JSON-encoded list of host capabilities the bundle needs, e.g. ['cuda']",
+        ),
+        conflicts: str = Query(
+            "[]",
+            description="JSON-encoded list of packages this one may not share a prefix with",
+        ),
         required_deps_form: str | None = Form(
             None,
             alias="required_deps",
@@ -4930,6 +5425,18 @@ def create_app(
             None,
             alias="provides",
             description="provides as a multipart field; wins over the query parameter",
+        ),
+        requires_capabilities_form: str | None = Form(
+            None,
+            alias="requires_capabilities",
+            description=(
+                "requires_capabilities as a multipart field; wins over the query parameter"
+            ),
+        ),
+        conflicts_form: str | None = Form(
+            None,
+            alias="conflicts",
+            description="conflicts as a multipart field; wins over the query parameter",
         ),
         actor: TokenRecord = Depends(
             require_role(TokenRole.publisher, TokenRole.admin, allow_grace=True)
@@ -4942,6 +5449,10 @@ def create_app(
             )
         required_deps = _json_list_param("required_deps", required_deps, required_deps_form)
         provides = _json_list_param("provides", provides, provides_form)
+        requires_capabilities = _capability_list_param(
+            requires_capabilities, requires_capabilities_form
+        )
+        conflicts = _conflicts_list_param(conflicts, conflicts_form)
         edge_warning = _edge_public_publish_warning(org)
         if edge_warning:
             logger.warning("publish %s==%s (public): %s", name, version, edge_warning)
@@ -5019,11 +5530,7 @@ def create_app(
         # large archives in memory.
         h = hashlib.sha256()
         total_size = 0
-        safe_filename = f"{name}-{version}-{platform}-{arch}-{build_type}-{link}.tar.zst"
-        safe_filename = "".join(
-            c if c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+" else "_"
-            for c in safe_filename
-        )
+        safe_filename = _safe_archive_filename(name, version, platform, arch, build_type, link)
         # Write to a temp file first.  It is committed to the storage backend
         # (archive_store.store) only AFTER the catalog row is written: the DB
         # unique index (or the file-backed dup check) is the arbiter between
@@ -5062,9 +5569,10 @@ def create_app(
 
         if _use_db:
             # Check global cache storage limit
-            if GLOBAL_CACHE_STORAGE_LIMIT_BYTES > 0:
+            global_cap = await _server_setting("global_cache_storage_limit_bytes")
+            if global_cap > 0:
                 total_used = await _db_packages.total_storage_bytes()
-                if total_used + size_bytes > GLOBAL_CACHE_STORAGE_LIMIT_BYTES:
+                if total_used + size_bytes > global_cap:
                     tmp_path.unlink(missing_ok=True)
                     raise HTTPException(413, "global cache storage limit exceeded")
 
@@ -5089,6 +5597,21 @@ def create_app(
                     f" org={org or 'public'}"
                 ),
             ):
+                # Never the file another row stores.  Decided before the insert,
+                # so the row's archive_url names the file, and inside the
+                # transaction: its audit lock serializes this worker's
+                # publishes, so a concurrent one's committed row is seen.
+                stored_as = await _publish_archive_filename(safe_filename, sha256)
+                if stored_as is None:
+                    tmp_path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        409,
+                        f"{name}=={version} ({platform}/{arch}/{build_type}/{link}): "
+                        f"{safe_filename} and its sha-qualified name are both other "
+                        "packages' archives",
+                    )
+                safe_filename = stored_as
+                archive_url = f"/v1/download/{safe_filename}"
                 try:
                     await _db_packages.add_package(
                         name=name,
@@ -5113,6 +5636,8 @@ def create_app(
                         published_by=actor.name,
                         required_deps=required_deps,
                         provides=provides,
+                        requires_capabilities=requires_capabilities,
+                        conflicts=conflicts,
                     )
                 except ValueError as exc:
                     # Lost the race to a concurrent publish of the same
@@ -5155,6 +5680,8 @@ def create_app(
                 "org": org,
                 "required_deps": json.loads(required_deps),
                 "provides": json.loads(provides),
+                "requires_capabilities": json.loads(requires_capabilities),
+                "conflicts": json.loads(conflicts),
             }
             async with _audit_txn(
                 AuditAction.publish,
@@ -5220,6 +5747,12 @@ def create_app(
         pkg_tags: str = Query("", alias="tags"),
         required_deps: str = Query("[]", description="JSON-encoded runtime deps"),
         provides: str = Query("[]", description="JSON-encoded virtual slot names"),
+        requires_capabilities: str = Query(
+            "[]", description="JSON-encoded host capabilities the bundle needs"
+        ),
+        conflicts: str = Query(
+            "[]", description="JSON-encoded packages this one may not share a prefix with"
+        ),
         org: str = Query(
             "",
             description="Organization slug. Empty for official/public packages.",
@@ -5244,6 +5777,10 @@ def create_app(
             "required_deps", required_deps, metadata.required_deps if metadata else None
         )
         provides = _json_list_param("provides", provides, metadata.provides if metadata else None)
+        requires_capabilities = _capability_list_param(
+            requires_capabilities, metadata.requires_capabilities if metadata else None
+        )
+        conflicts = _conflicts_list_param(conflicts, metadata.conflicts if metadata else None)
         # Strict-mode edges reject here (fail before the upload); non-strict
         # edges accept and surface the divergence warning at /complete.
         _edge_public_publish_warning(org)
@@ -5335,6 +5872,8 @@ def create_app(
             tags=pkg_tags,
             required_deps=required_deps,
             provides=provides,
+            requires_capabilities=requires_capabilities,
+            conflicts=conflicts,
             actor_name=actor.name,
             temp_path=tmp_path,
             total_size=total_size,
@@ -5498,13 +6037,13 @@ def create_app(
         # destination only AFTER the catalog row is committed — the DB
         # unique index is the arbiter between racing duplicate publishes,
         # and the loser must never touch (or delete) the winner's archive.
-        safe_filename = (
-            f"{session.name}-{session.version}-{session.platform}-{session.arch}"
-            f"-{session.build_type}-{session.link}.tar.zst"
-        )
-        safe_filename = "".join(
-            c if c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+" else "_"
-            for c in safe_filename
+        safe_filename = _safe_archive_filename(
+            session.name,
+            session.version,
+            session.platform,
+            session.arch,
+            session.build_type,
+            session.link,
         )
         dest = state.archives_dir() / safe_filename
 
@@ -5523,9 +6062,10 @@ def create_app(
             # known — parity with /v1/publish.  The chunked path previously
             # skipped these, so large org uploads bypassed the org quota (and
             # the global cap) and went unaccounted in org storage usage.
-            if GLOBAL_CACHE_STORAGE_LIMIT_BYTES > 0:
+            global_cap = await _server_setting("global_cache_storage_limit_bytes")
+            if global_cap > 0:
                 total_used = await _db_packages.total_storage_bytes()
-                if total_used + size_bytes > GLOBAL_CACHE_STORAGE_LIMIT_BYTES:
+                if total_used + size_bytes > global_cap:
                     session.temp_path.unlink(missing_ok=True)
                     _upload_sessions.pop(upload_id, None)
                     raise HTTPException(413, "global cache storage limit exceeded")
@@ -5538,6 +6078,21 @@ def create_app(
             async with _audit_txn(
                 AuditAction.publish, actor.name, _publish_target, _publish_detail
             ):
+                # Never the file another row stores (as in /v1/publish).
+                stored_as = await _publish_archive_filename(safe_filename, sha256)
+                if stored_as is None:
+                    session.temp_path.unlink(missing_ok=True)
+                    _upload_sessions.pop(upload_id, None)
+                    raise HTTPException(
+                        409,
+                        f"{session.name}=={session.version} ({session.platform}/"
+                        f"{session.arch}/{session.build_type}/{session.link}): "
+                        f"{safe_filename} and its sha-qualified name are both other "
+                        "packages' archives",
+                    )
+                safe_filename = stored_as
+                dest = state.archives_dir() / safe_filename
+                archive_url = f"/v1/download/{safe_filename}"
                 try:
                     await _db_packages.add_package(
                         name=session.name,
@@ -5562,6 +6117,8 @@ def create_app(
                         published_by=actor.name,
                         required_deps=session.required_deps,
                         provides=session.provides,
+                        requires_capabilities=session.requires_capabilities,
+                        conflicts=session.conflicts,
                     )
                 except ValueError as exc:
                     # Lost the race to a concurrent publish — roll back,
@@ -5603,6 +6160,8 @@ def create_app(
                 "org": session.org,
                 "required_deps": json.loads(session.required_deps),
                 "provides": json.loads(session.provides),
+                "requires_capabilities": json.loads(session.requires_capabilities),
+                "conflicts": json.loads(session.conflicts),
             }
             async with _audit_txn(
                 AuditAction.publish, actor.name, _publish_target, _publish_detail
@@ -5810,10 +6369,15 @@ def create_app(
         org: str = Query("", description="Owning org slug ('' for the public namespace)"),
         actor: TokenRecord = Depends(require_role(TokenRole.admin)),
     ):
-        """Fill one published variant's EMPTY required_deps / provides.
+        """Fill one published variant's EMPTY required_deps / provides /
+        requires_capabilities / conflicts.
 
         Rows published before #152 reached the catalog with no edges, so the
-        resolver installs them without their runtime dependencies.  This fills
+        resolver installs them without their runtime dependencies; rows
+        published before migration 037 lack requires_capabilities, so the
+        resolver picks a CUDA-only provider on hosts without CUDA; rows
+        published before migration 038 lack conflicts, so ``cvcpkg install``
+        lets a conflicting pair share a prefix.  This fills
         a column only while it is still ``[]`` -- a row that records its edges
         is never rewritten -- and addresses exactly one variant: every key is
         required, so no request can touch more than the variant it names.
@@ -5830,8 +6394,14 @@ def create_app(
                 )
         if any(not p for p in body.provides):
             raise HTTPException(422, "provides entries must be non-empty names")
+        if any(not c for c in body.requires_capabilities):
+            raise HTTPException(422, "requires_capabilities entries must be non-empty names")
+        if any(not c for c in body.conflicts):
+            raise HTTPException(422, "conflicts entries must be non-empty names")
         required_json = json.dumps(body.required_deps)
         provides_json = json.dumps(body.provides)
+        caps_json = json.dumps(body.requires_capabilities)
+        conflicts_json = json.dumps(body.conflicts)
         expect_json = (
             None if body.expect_required_deps is None else json.dumps(body.expect_required_deps)
         )
@@ -5844,6 +6414,8 @@ def create_app(
             actor.name,
             target,
             f"required_deps={required_json} provides={provides_json}"
+            + (f" requires_capabilities={caps_json}" if body.requires_capabilities else "")
+            + (f" conflicts={conflicts_json}" if body.conflicts else "")
             + ("" if expect_json is None else f" expect_required_deps={expect_json}"),
         ):
             if _use_db:
@@ -5857,11 +6429,18 @@ def create_app(
                     org_slug=org,
                     required_deps=required_json,
                     provides=provides_json,
+                    requires_capabilities=caps_json,
+                    conflicts=conflicts_json,
                     expect_required_deps=expect_json,
                 )
             else:
                 state = _get_state()
-                counts = {"required_deps": 0, "provides": 0}
+                counts = {
+                    "required_deps": 0,
+                    "provides": 0,
+                    "requires_capabilities": 0,
+                    "conflicts": 0,
+                }
                 for b in state.index.get("bundles", []):
                     if (
                         b.get("name"),
@@ -5883,6 +6462,12 @@ def create_app(
                     if body.provides and not b.get("provides"):
                         b["provides"] = body.provides
                         counts["provides"] += 1
+                    if body.requires_capabilities and not b.get("requires_capabilities"):
+                        b["requires_capabilities"] = body.requires_capabilities
+                        counts["requires_capabilities"] += 1
+                    if body.conflicts and not b.get("conflicts"):
+                        b["conflicts"] = body.conflicts
+                        counts["conflicts"] += 1
                 state.save_index()
         return {"message": f"backfilled {target}", "count": counts}
 
@@ -7015,7 +7600,7 @@ def create_app(
                     homepage=body.homepage,
                     is_private=body.is_private,
                     created_by=actor.name,
-                    storage_limit_bytes=ORG_STORAGE_LIMIT_BYTES,
+                    storage_limit_bytes=await _server_setting("org_storage_limit_bytes"),
                 )
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
@@ -8159,55 +8744,108 @@ def create_app(
 
     # ── Admin settings ──────────────────────────────────────
 
+    async def _admin_settings_report() -> dict:
+        """Each server-wide setting's value in force and where it came from."""
+        stored = await _db_settings.get_all() if _settings_in_db() else {}
+        settings: dict[str, dict] = {}
+        for key, (_glob, env_var) in _SERVER_SETTINGS.items():
+            fallback = {"value": _env_setting(key), "source": _SERVER_SETTING_SOURCES[key]}
+            row = stored.get(key)
+            if row is None:
+                settings[key] = {**fallback, "env_var": env_var}
+                continue
+            settings[key] = {
+                "value": row.value,
+                "source": "db",
+                "env_var": env_var,
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+                "updated_by": row.updated_by,
+                # What applies again if the stored value is dropped (PATCH null).
+                "fallback": fallback,
+            }
+        return {
+            **{key: entry["value"] for key, entry in settings.items()},
+            "max_upload_bytes": MAX_UPLOAD_BYTES,
+            "rate_limit_rpm": RATE_LIMIT_RPM,
+            "persistent": _settings_in_db(),
+            "settings": settings,
+        }
+
     @app.get("/v1/admin/settings", tags=["admin"])
     async def get_admin_settings(
         actor: TokenRecord = Depends(require_role(TokenRole.admin)),
     ):
-        """Return current server-wide settings (admin-only)."""
-        return {
-            "global_cache_storage_limit_bytes": GLOBAL_CACHE_STORAGE_LIMIT_BYTES,
-            "org_storage_limit_bytes": ORG_STORAGE_LIMIT_BYTES,
-            "max_upload_bytes": MAX_UPLOAD_BYTES,
-            "rate_limit_rpm": RATE_LIMIT_RPM,
-        }
+        """Return current server-wide settings (admin-only).
+
+        The top-level keys keep their old shape (the value in force).
+        ``settings`` adds, for each setting a PATCH can change, its ``source``:
+        ``db`` (an admin stored it), ``env`` (its env var), ``default``, or
+        ``runtime`` (changed in memory on a mirror or a server without the
+        database).  ``persistent`` says whether a PATCH here is stored.
+        """
+        return await _admin_settings_report()
 
     @app.patch("/v1/admin/settings", tags=["admin"])
     async def update_admin_settings(
         request: Request,
         actor: TokenRecord = Depends(require_role(TokenRole.admin)),
     ):
-        """Update server-wide settings at runtime (admin-only).
+        """Update server-wide settings (admin-only).
 
-        Accepts a JSON body with one or more of:
-        ``global_cache_storage_limit_bytes``, ``org_storage_limit_bytes``.
-        Changes take effect immediately but are **not** persisted across
-        server restarts — use environment variables for permanent config.
+        Accepts a JSON object with one or more of
+        ``global_cache_storage_limit_bytes`` and ``org_storage_limit_bytes``,
+        each a byte count, a size such as ``"250GiB"``, or ``null`` to drop the
+        stored value so the env var (or the default) applies again.
+
+        On a server with the database that is not a mirror, the values are
+        stored in ``server_settings``: they win over the env vars and survive
+        restarts and deploys.  A mirror, or a server without the database,
+        changes them in memory only, until the next restart, and refuses
+        ``null``.
         """
-        global GLOBAL_CACHE_STORAGE_LIMIT_BYTES, ORG_STORAGE_LIMIT_BYTES  # noqa: PLW0603
-
-        body = await request.json()
-        changed: dict[str, int] = {}
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(422, "request body must be a JSON object") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(422, "request body must be a JSON object")
+        unknown = sorted(set(body) - set(_SERVER_SETTINGS))
+        if unknown:
+            raise HTTPException(
+                422,
+                f"not a setting this endpoint changes: {', '.join(unknown)} "
+                f"(it changes {', '.join(_SERVER_SETTINGS)})",
+            )
+        if not body:
+            raise HTTPException(422, "no recognised settings in request body")
+        persist = _settings_in_db()
+        changed: dict[str, int | None] = {}
+        for key, raw in body.items():
+            if raw is None:
+                if not persist:
+                    raise HTTPException(
+                        422,
+                        f"{key}: null drops a stored value, and this server stores none "
+                        "(it is a mirror or has no database)",
+                    )
+                changed[key] = None
+            else:
+                changed[key] = _parse_setting_value(key, raw)
         async with _audit_txn(
             AuditAction.admin_settings_update,
             actor.name,
             "settings",
         ) as ac:
-            if "global_cache_storage_limit_bytes" in body:
-                val = int(body["global_cache_storage_limit_bytes"])
-                if val < 0:
-                    raise HTTPException(422, "global_cache_storage_limit_bytes must be >= 0")
-                GLOBAL_CACHE_STORAGE_LIMIT_BYTES = val
-                changed["global_cache_storage_limit_bytes"] = val
-            if "org_storage_limit_bytes" in body:
-                val = int(body["org_storage_limit_bytes"])
-                if val < 0:
-                    raise HTTPException(422, "org_storage_limit_bytes must be >= 0")
-                ORG_STORAGE_LIMIT_BYTES = val
-                changed["org_storage_limit_bytes"] = val
-            if not changed:
-                raise HTTPException(422, "no recognised settings in request body")
-            ac.detail = str(changed)
-        return {"message": "settings updated", "updated": changed}
+            for key, val in changed.items():
+                if not persist:
+                    globals()[_SERVER_SETTINGS[key][0]] = val
+                    _SERVER_SETTING_SOURCES[key] = "runtime"
+                elif val is None:
+                    await _db_settings.unset(key)
+                else:
+                    await _db_settings.set(key, val, actor.name)
+            ac.detail = f"{changed} stored={'db' if persist else 'memory'}"
+        return {"message": "settings updated", "updated": changed, "persisted": persist}
 
     # ── Org HTML pages ──────────────────────────────────────
 
@@ -8436,6 +9074,9 @@ def create_app(
             "token_type": "Bearer",
             "expires_in": max(0, int((minted.expires_at - now).total_seconds())),
             "refresh_token": minted.refresh,
+            # The role granted, as the OAuth scope (RFC 6749 §5.1: it may be
+            # narrower than the one asked for).
+            "scope": minted.role,
             "refresh_expires_in": max(0, int((minted.refresh_expires_at - now).total_seconds())),
             "max_lifetime_at": minted.max_lifetime_at.isoformat(),
             "principal": principal.name,
@@ -8455,7 +9096,7 @@ def create_app(
     async def auth_device_start(body: DeviceAuthRequest, request: Request):
         """Begin a device-pairing login; returns a user code to approve."""
         _require_broker_db()
-        if body.client_id not in _cli_auth_mod.CLI_CLIENTS:
+        if not _cli_auth_mod.CLI_CLIENTS.get(body.client_id, {}).get("pairing"):
             raise HTTPException(400, "unknown client_id")
         cfg = _cli_cfg()
         user_code = _pairing_mod.new_user_code()
@@ -8483,11 +9124,22 @@ def create_app(
             "interval": cfg["poll_interval"],
         }
 
-    def _oauth_error(error: str, *, interval: int | None = None, status: int = 400):
+    # RFC 6749 §5.1: a reply that carries (or refuses) tokens must not be cached.
+    _no_store = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+    def _oauth_error(
+        error: str,
+        *,
+        interval: int | None = None,
+        status: int = 400,
+        description: str = "",
+    ):
         body: dict = {"error": error}
+        if description:
+            body["error_description"] = description
         if interval is not None:
             body["interval"] = interval
-        return JSONResponse(status_code=status, content=body)
+        return JSONResponse(status_code=status, content=body, headers=_no_store)
 
     @app.post("/v1/auth/device/token", tags=["auth"])
     async def auth_device_token(body: DevicePollRequest):
@@ -8556,6 +9208,47 @@ def create_app(
         """
         return {"providers": _oidc_provider_choices()}
 
+    def _oauth_issuer(request: Request) -> str:
+        """This authorization server's issuer: ``CVCPKG_PUBLIC_URL``, else where it was reached.
+
+        An OAuth client compares it, exactly, with the issuer it was given and
+        with the ``iss`` of every authorization reply (RFC 8414 §3.3, RFC 9207),
+        so a deployment sets ``CVCPKG_PUBLIC_URL``.
+        """
+        public = os.environ.get("CVCPKG_PUBLIC_URL", "").strip().rstrip("/")
+        return public or str(request.base_url).rstrip("/")
+
+    @app.get("/.well-known/oauth-authorization-server", tags=["auth"])
+    @app.get("/.well-known/openid-configuration", tags=["auth"])
+    async def oauth_metadata(request: Request):
+        """OAuth 2.0 authorization server metadata (RFC 8414) for the CLI-login broker.
+
+        The same document answers at ``openid-configuration``, where OpenID
+        Connect clients look (Ariadne's ``oidc-sign-in`` among them; RFC 8414
+        §5).  It is not an OpenID provider's: no ID token, no JWKS, no
+        ``openid`` scope.  A client asks for a role as its scope instead.
+        """
+        if not (_use_db and _db_cli_auth is not None and _db_sessions is not None):
+            raise HTTPException(404, "this server has no sign-in (it needs the database backend)")
+        issuer = _oauth_issuer(request)
+        return JSONResponse(
+            {
+                "issuer": issuer,
+                "authorization_endpoint": f"{issuer}/v1/auth/authorize",
+                "token_endpoint": f"{issuer}/v1/auth/token",
+                "revocation_endpoint": f"{issuer}/v1/auth/token/revoke",
+                "response_types_supported": ["code"],
+                "response_modes_supported": ["query"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported": ["none"],
+                "revocation_endpoint_auth_methods_supported": ["none"],
+                "scopes_supported": list(_cli_auth_mod.SCOPES),
+                "authorization_response_iss_parameter_supported": True,
+            },
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
     @app.get("/v1/auth/authorize", tags=["auth"])
     async def auth_authorize(
         request: Request,
@@ -8564,20 +9257,46 @@ def create_app(
         code_challenge: str = Query(...),
         code_challenge_method: str = Query("S256"),
         state: str = Query(""),
+        response_type: str = Query("code"),
+        scope: str = Query(""),
         role: str = Query(""),
         device: str = Query(""),
         provider: str = Query(""),
     ):
-        """Loopback grant: park the request, then send the browser to sign in."""
+        """Loopback grant: park the request, then send the browser to sign in.
+
+        ``role`` (the CLI's) or ``scope`` (an OAuth client's: the highest of
+        ``reader``, ``publisher``, ``admin`` it names) picks the role asked
+        for; ``role`` wins when both are given.
+        """
         _require_broker_db()
         if client_id not in _cli_auth_mod.CLI_CLIENTS:
             raise HTTPException(400, "unknown client_id")
+        if not _cli_auth_mod.redirect_ok(client_id, redirect_uri):
+            raise HTTPException(
+                400,
+                "redirect_uri must be an http loopback-IP /callback, "
+                "or a page registered for this client",
+            )
         if code_challenge_method != "S256" or not _cli_auth_mod.valid_code_challenge(
             code_challenge
         ):
             raise HTTPException(400, "code_challenge must be S256 (43-char base64url)")
-        if not _cli_auth_mod.loopback_redirect_ok(redirect_uri):
-            raise HTTPException(400, "redirect_uri must be an http loopback-IP /callback")
+        # From here the redirect URI is known good, so errors go back to it
+        # (RFC 6749 §4.1.2.1) and the client can say why.
+        if response_type != "code":
+            return _authorize_error(
+                request,
+                redirect_uri,
+                state,
+                "unsupported_response_type",
+                "only 'code' is supported",
+            )
+        try:
+            scope_role = _cli_auth_mod.role_from_scope(scope)
+        except ValueError as exc:
+            return _authorize_error(request, redirect_uri, state, "invalid_scope", str(exc))
+        role = role or scope_role
         if role and role not in (r.value for r in TokenRole):
             raise HTTPException(400, f"unknown role: {role}")
         # A named provider is validated here so the CLI gets a clean 400 rather
@@ -8602,6 +9321,17 @@ def create_app(
             _login_next += f"&provider={quote(provider, safe='')}"
         return RedirectResponse(_login_next, status_code=303)
 
+    def _authorize_error(request: Request, redirect_uri: str, state: str, error: str, why: str):
+        """Send an authorization error back to a redirect URI already checked good."""
+        from urllib.parse import urlencode
+
+        params = {"error": error, "error_description": why}
+        if state:
+            params["state"] = state
+        params["iss"] = _oauth_issuer(request)
+        sep = "&" if "?" in redirect_uri else "?"
+        return RedirectResponse(f"{redirect_uri}{sep}{urlencode(params)}", status_code=302)
+
     @app.get("/v1/auth/resume/{txn_id}", tags=["auth"])
     async def auth_resume(request: Request, txn_id: str):
         """After the browser signs in, issue the loopback code and bounce back."""
@@ -8624,11 +9354,14 @@ def create_app(
             code_challenge=txn.code_challenge,
             redirect_uri=txn.redirect_uri,
             device_label=txn.device_label,
+            client_id=txn.client_id,
         )
         from urllib.parse import urlencode
 
         sep = "&" if "?" in txn.redirect_uri else "?"
-        params = urlencode({"code": code, "state": txn.cli_state})
+        # iss (RFC 9207) lets an OAuth client tell this server's reply from
+        # another's; the metadata says it is always sent.
+        params = urlencode({"code": code, "state": txn.cli_state, "iss": _oauth_issuer(request)})
         return RedirectResponse(f"{txn.redirect_uri}{sep}{params}", status_code=302)
 
     @app.post("/v1/auth/token", tags=["auth"])
@@ -8636,20 +9369,30 @@ def create_app(
         grant_type: str = Form(...),
         code: str = Form(""),
         code_verifier: str = Form(""),
-        client_id: str = Form("cvcpkg-cli"),
+        client_id: str = Form(""),
         redirect_uri: str = Form(""),
         refresh_token: str = Form(""),
     ):
-        """Exchange a loopback code, or rotate a refresh token, for a session."""
+        """Exchange a loopback code, or rotate a refresh token, for a session.
+
+        A public client names itself with ``client_id`` (no secret).  A code is
+        redeemed only by the client it was issued to, and a refresh only by
+        its session's client; a request without ``client_id`` is the CLI's.
+        """
         _require_broker_db()
+        if client_id and client_id not in _cli_auth_mod.CLI_CLIENTS:
+            return _oauth_error("invalid_client", status=401, description="unknown client_id")
         cfg = _cli_cfg()
         if grant_type == "authorization_code":
+            client_id = client_id or "cvcpkg-cli"
             row = await _db_cli_auth.redeem_auth_code(code)
             if row is None:
                 return _oauth_error("invalid_grant")
             if not _cli_auth_mod.verify_pkce_s256(code_verifier, row.code_challenge):
                 return _oauth_error("invalid_grant")
             if redirect_uri != row.redirect_uri:
+                return _oauth_error("invalid_grant")
+            if row.client_id and row.client_id != client_id:
                 return _oauth_error("invalid_grant")
             principal = await _db_principals.by_id(row.principal_id)
             if principal is None or principal.disabled:
@@ -8668,22 +9411,54 @@ def create_app(
                     action=AuditAction.login,
                     actor=principal.name,
                     target="cli",
-                    detail=f"loopback login (role={minted.role}, device={row.device_label})",
+                    detail=(
+                        f"loopback login (role={minted.role}, device={row.device_label}, "
+                        f"client={client_id})"
+                    ),
                 )
-            return _cli_token_response(minted, principal, device=row.device_label)
+            return JSONResponse(
+                _cli_token_response(minted, principal, device=row.device_label),
+                headers=_no_store,
+            )
         if grant_type == "refresh_token":
             minted = await _db_sessions.rotate(
                 refresh_token,
                 ttl_seconds=cfg["access_ttl"],
                 refresh_ttl_seconds=cfg["refresh_ttl"],
+                client_id=client_id,
             )
             if minted is None:
                 return _oauth_error("invalid_grant")
             principal = await _db_principals.by_name(minted.principal_name)
             if principal is None:
                 return _oauth_error("invalid_grant")
-            return _cli_token_response(minted, principal)
+            return JSONResponse(_cli_token_response(minted, principal), headers=_no_store)
         return _oauth_error("unsupported_grant_type")
+
+    @app.post("/v1/auth/token/revoke", tags=["auth"])
+    async def auth_token_revoke(
+        token: str = Form(""),
+        token_type_hint: str = Form(""),
+        client_id: str = Form(""),
+    ):
+        """Revoke a sign-in by one of its tokens (RFC 7009), for a client signing out.
+
+        The ``cvcses_`` access or ``cvcref_`` refresh token is the proof, as
+        ``/v1/auth/revoke``'s bearer is; the whole sign-in goes (every rotation
+        of it).  Any other token, or one already dead, answers 200 too
+        (RFC 7009 §2.2): an API token is revoked on the account page.
+        ``token_type_hint`` is accepted and not needed: the prefix says which.
+        """
+        _require_broker_db()
+        del token_type_hint
+        if client_id and client_id not in _cli_auth_mod.CLI_CLIENTS:
+            return _oauth_error("invalid_client", status=401, description="unknown client_id")
+        outcome = await _db_sessions.revoke_by_token(token, client_id=client_id)
+        if outcome == "other_client":
+            return _oauth_error(
+                "unauthorized_client", description="the token was issued to another client"
+            )
+        return Response(status_code=200, headers=_no_store)
 
     @app.post("/v1/auth/revoke", tags=["auth"])
     async def auth_revoke(
@@ -11351,7 +12126,16 @@ def create_app(
         org_slug: str = Query(""),
         actor: TokenRecord = Depends(require_role(TokenRole.publisher, TokenRole.admin)),
     ):
-        """Download a recipe bundle (tar.gz)."""
+        """Download a recipe bundle (tar.gz).
+
+        With ``org_slug``, the org's own recipe of that name, else the public
+        one: an org holds only the recipes it owns, and the rest of what they
+        depend on is public. ``X-Cvcpkg-Recipe-Org`` names the namespace that
+        answered ("" for public). A builder resolves a job's dependency closure
+        by fetching each dep's recipe in the job's org, and drops the deps of
+        any recipe it cannot fetch: before this fallback, a cvc-org job lost
+        everything freetype needs (brotli), and NetBSD's libcvc failed to link.
+        """
         _require_db_recipes()
         if org_slug and _db_orgs is not None and actor.role != TokenRole.admin:
             _o = await _db_orgs.get(org_slug)
@@ -11361,16 +12145,21 @@ def create_app(
                 and not await _db_orgs.is_member(org_slug, actor.name)
             ):
                 raise HTTPException(404, f"recipe '{name}' not found")
+        served_org = org_slug
         info = await _db_recipes.get(name, org_slug=org_slug)
+        if info is None and org_slug:
+            served_org = ""
+            info = await _db_recipes.get(name, org_slug="")
         if info is None:
             raise HTTPException(404, f"recipe '{name}' not found")
-        bundle_path = await _db_recipes.get_bundle_path(name, org_slug=org_slug)
+        bundle_path = await _db_recipes.get_bundle_path(name, org_slug=served_org)
         if bundle_path is None or not Path(bundle_path).is_file():
             raise HTTPException(404, f"recipe bundle for '{name}' not found on disk")
         return FileResponse(
             bundle_path,
             media_type="application/gzip",
             filename=f"{name}.tar.gz",
+            headers={"X-Cvcpkg-Recipe-Org": served_org},
         )
 
     @app.delete(

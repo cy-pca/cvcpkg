@@ -93,6 +93,29 @@ case "${CVC_PLATFORM}" in
         export CXXFLAGS="${CXXFLAGS//-I\/usr\/local\/include/}"
         ;;
 esac
+# FreeBSD and OpenBSD: the same for the link and for pkg-config, which the
+# builders' linkage gate (cvcpkg 2.5.12) refuses to pack otherwise.  env-<platform>.sh
+# also adds -L/usr/local/lib, and the published python312 cvc.20, python313 cvc.11
+# and python313t cvc.13 carry what it let in:
+#   - configure's AC_CHECK_LIB([intl]) found ports' gettext there, so python3.X and
+#     libpython3.X.so need /usr/local/lib/libintl.so.8 (and use nothing from it:
+#     libintl.h was already out of reach);
+#   - CPython links bin/python3.X with LDFLAGS ahead of its own -L. -lpython3.X, and
+#     OpenBSD's linker takes the first directory that has a libpython3.12.so.M.N, so
+#     python312 there linked the ports python's libpython3.12.so.0.0, not its own;
+#   - pkg-config searches /usr/local/lib/pkgconfig by default, so OpenBSD's _blake2
+#     linked ports' libb2.so.0.0.
+# Drop the -L, keep pkg-config to CVC_DEPS_PREFIX (PKG_CONFIG_LIBDIR replaces the
+# default search path, as the cffi recipes do), and turn libintl off below.  _blake2
+# then builds its vendored copy.  sysconfig's LDSHARED loses the -L too, which every
+# C extension built against this interpreter inherited (cffi cvc.4 had to strip it).
+# NetBSD's libintl.so.1 is in base, and its pkgsrc flags are handled next.
+case "${CVC_PLATFORM}" in
+    freebsd|openbsd)
+        export LDFLAGS="${LDFLAGS//-L\/usr\/local\/lib/}"
+        export PKG_CONFIG_LIBDIR="${CVC_DEPS_PREFIX}/lib/pkgconfig:${CVC_DEPS_PREFIX}/share/pkgconfig"
+        ;;
+esac
 # NetBSD: the same for pkgsrc's /usr/pkg, and for the link too.  CPython bakes
 # its build flags into sysconfig (CFLAGS, LDFLAGS, LDSHARED), and setuptools
 # puts those FIRST on every extension's command line, ahead of the extension's
@@ -226,15 +249,28 @@ fi
 # /usr/local/opt/mpdecimal/lib/libmpdec.4.dylib, and aborted on any Mac without
 # them.  Say so explicitly, so a local build on a developer's Mac is as clean as
 # CI's: no libintl (CPython only uses it for locale.bindtextdomain & co.), the
-# bundled libmpdec, _dbm on macOS's own ndbm, and no _gdbm.
+# bundled libmpdec (below, for every platform), _dbm on macOS's own ndbm, and no
+# _gdbm.
 if [ "${CVC_PLATFORM}" = "macos" ]; then
     CONFIGURE_ARGS+=(
         ac_cv_lib_intl_textdomain=no
-        --without-system-libmpdec
         --with-dbmliborder=ndbm
         py_cv_module__gdbm=n/a
     )
 fi
+# [freebsd, openbsd] No libintl either: base has none, and the one in ports'
+# /usr/local/lib is not where the bundle is installed (see the LDFLAGS scrub above).
+case "${CVC_PLATFORM}" in
+    freebsd|openbsd) CONFIGURE_ARGS+=(ac_cv_lib_intl_textdomain=no) ;;
+esac
+# The bundled libmpdec everywhere.  From 3.13, configure defaults to
+# --with-system-libmpdec and takes one wherever pkg-config or a plain -lmpdec finds
+# it, and cvcpkg has no mpdecimal package.  So the published python313 cvc.11 and
+# python313t cvc.13 _decimal on FreeBSD and NetBSD need the host's libmpdec.so.4
+# (ports, pkgsrc), and the builders' linkage gate refused NetBSD's: pkgsrc's
+# pkg-config finds /usr/pkg/lib/pkgconfig/libmpdec.pc.  3.11 and 3.12 already
+# default to the bundled copy.
+CONFIGURE_ARGS+=(--without-system-libmpdec)
 
 # [wasm] Disable _decimal. CPython's emscripten build archives _decimal.o into
 # the static libpython3.X.a but does NOT archive its bundled libmpdec objects
@@ -252,40 +288,174 @@ case "${CVC_PLATFORM}" in
         ;;
 esac
 
+# [wasm] No ensurepip (configure takes the last --with-ensurepip). `make install`
+# runs ensurepip with the NATIVE build python, whose own site-packages is not
+# writable, so pip "defaults to user installation": it lands in the builder
+# account's ~/.local, never in the bundle, and once ~/.local has a pip every later
+# build reports "Requirement already satisfied" instead. No published wasm python
+# has shipped pip, and a pip for the wasm interpreter would be of no use; the
+# recipes do not declare one for wasm.
+if [ "$IS_EMSCRIPTEN" = true ]; then
+    CONFIGURE_ARGS+=(--with-ensurepip=no)
+fi
+
+# [wasm] Namespace all of the bundled expat. pyexpatns.h renames expat's API to
+# PyExpat_*, so the copy folded into libpython below can share a static link with
+# another expat. It misses two internals of expat 2.6 and later (2.7.1 in 3.12.10):
+# _INTERNAL_trim_to_complete_utf8_characters and g_reparseDeferralEnabledDefault.
+# VTK's bundled expat (libvtkexpat-9.5.a) leaves the same two unmangled, so the
+# pycvc_gl wasm host, which links both, failed on duplicate symbols once python312
+# cvc.23 archived expat. Upstream's pyexpatns.h still lacks them (3.12, 3.13, main).
+# pyexpatns.h is included (through expat_external.h) before either name is declared,
+# so these rename every declaration, definition and use. The fold below checks that
+# expat defines nothing else outside PyExpat_*.
+if [ "$IS_EMSCRIPTEN" = true ] && [ -f Modules/expat/pyexpatns.h ] \
+    && ! grep -q 'PyExpat_g_reparseDeferralEnabledDefault' Modules/expat/pyexpatns.h; then
+    cat >> Modules/expat/pyexpatns.h <<'EOF'
+
+/* cvcpkg (recipes/_common/build-python.sh): two internals upstream leaves out. */
+#define _INTERNAL_trim_to_complete_utf8_characters \
+        PyExpat__INTERNAL_trim_to_complete_utf8_characters
+#define g_reparseDeferralEnabledDefault PyExpat_g_reparseDeferralEnabledDefault
+EOF
+fi
+
 # wasm builds must go through the emscripten compiler wrappers
 # (emconfigure/emmake), which put emcc/em++ on CC/CXX. env-wasm.sh only prepares
 # the emsdk PATH (so cmake toolchain files resolve) — it does NOT set CC=emcc, so
 # a bare ./configure builds CPython with native cc and dies compiling
 # Python/emscripten_signal.c (emscripten.h not found). wasi/cosmo set CC via their
 # own env, so they configure/make bare.
-_EMWRAP=""
-[ "$IS_EMSCRIPTEN" = true ] && _EMWRAP="emmake"
 if [ "$IS_EMSCRIPTEN" = true ]; then
     emconfigure ./configure "${CONFIGURE_ARGS[@]}"
 else
     ./configure "${CONFIGURE_ARGS[@]}"
 fi
 
-${_EMWRAP} $MAKE -j "${CVC_JOBS}"
-${_EMWRAP} $MAKE install
-
-# [wasm] Fold the bundled HACL crypto objects into the static libpython. Same class
-# of gap as _decimal/libmpdec: CPython's emscripten build archives the hash MODULE
-# objects (sha2module.o, sha3module.o, ...) into libpython3.X.a but NOT the HACL
-# primitives they call (Modules/_hacl/*.o), so libpython carries undefined
-# python_hashlib_Hacl_* symbols that break ANY static app embedding it (e.g. the
-# pycvc_gl wasm host). Archive them so the built-in hash modules are self-contained
-# (CPython builds in-source, so the objects sit under CVC_SOURCE_DIR/Modules/_hacl).
+# `make install` byte-compiles the stdlib serially (COMPILEALL_OPTS=-j1, from the
+# Makefile's -j0). From 3.12, compileall starts its worker pool through
+# multiprocessing's forkserver wherever the default start method is fork (Linux,
+# the BSDs, and the native build python a wasm install runs). The forkserver binds
+# an AF_UNIX socket at $TMPDIR/pymp-*/listener-*, and since cvcpkg 2.5.2 (#398) a
+# fleet build's TMPDIR is in its job dir, so that path is ~111 bytes, past
+# sun_path's 108 (104 on the BSDs). compileall died with "OSError: AF_UNIX path too
+# long", and CPython's Makefile ignores it (the line starts with `-`), so the
+# python312, python313 and python313t bundles built from 2026-10-19 on the BSDs,
+# 2026-11-02 on linux and 2026-11-08 on wasm have no stdlib .pyc at all (python312
+# linux cvc.19: 1,774 of 1,803 .py compiled, cvc.20: 0). Serially there is no pool
+# and nothing in TMPDIR, for a few seconds more. 3.11 never used the forkserver.
 if [ "$IS_EMSCRIPTEN" = true ]; then
-    _libpy="$(find "${CVC_INSTALL_DIR}" -name "libpython${PYTHON_MINOR}*.a" 2>/dev/null | head -1)"
-    _hacl_objs="$(find "${CVC_SOURCE_DIR}/Modules/_hacl" -name '*.o' 2>/dev/null || true)"
-    if [ -n "${_libpy}" ] && [ -n "${_hacl_objs}" ]; then
+    # [wasm] make writes to a file, printed when it finishes. emcc runs node, and a
+    # node that writes to an inherited stdout or stderr pipe sets O_NONBLOCK on that
+    # pipe until it exits. The flag belongs to the pipe, so make and the compilers
+    # writing to it at the same time get a non-blocking pipe too. A fleet builder
+    # reads build output through a pipe, and when it falls behind (it was packing
+    # another job), their next write fails with EAGAIN: python312 wasm-mt died with
+    # "gmake: write error: stdout" (populate run 42416701287). A regular file
+    # ignores O_NONBLOCK.
+    _make_log="${CVC_SOURCE_DIR}/cvcpkg-make.log"
+    for _make_args in "-j ${CVC_JOBS}" "install COMPILEALL_OPTS=-j1"; do
+        _make_rc=0
         # shellcheck disable=SC2086
-        emar rs "${_libpy}" ${_hacl_objs}
-        echo "build-python(wasm): archived $(printf '%s\n' ${_hacl_objs} | wc -l) HACL object(s) into $(basename "${_libpy}")"
-    else
-        echo "build-python(wasm): WARN — HACL objects or libpython not found; _sha2/_sha3 may leave undefined symbols" >&2
+        emmake $MAKE ${_make_args} > "${_make_log}" 2>&1 || _make_rc=$?
+        cat "${_make_log}"
+        if [ "${_make_rc}" -ne 0 ]; then
+            echo "build-python(wasm): make ${_make_args} failed (exit ${_make_rc})" >&2
+            exit "${_make_rc}"
+        fi
+    done
+else
+    $MAKE -j "${CVC_JOBS}"
+    $MAKE install COMPILEALL_OPTS=-j1
+fi
+
+# --- Byte-code check ---
+# Fail here when the stdlib went uncompiled, since nothing else notices: CPython's
+# Makefile ignores a failed compileall, and the pack ships whatever is there. A
+# full install has all three .pyc (compileall -o 0 -o 1 -o 2) for 98-99% of the
+# stdlib's .py files; the rest is test data that is not meant to compile
+# (bad_coding*, badsyntax_*, test_lib2to3/data) and config-3.X-*/python-config.py.
+# site-packages (pip) is compiled on its own and not counted.
+_STDLIB_DIR="${CVC_INSTALL_DIR}/lib/python${PYTHON_LDVERSION}"
+[ -d "${_STDLIB_DIR}" ] || _STDLIB_DIR="${CVC_INSTALL_DIR}/lib/python${PYTHON_MINOR}"
+_n_py=0
+_n_compiled=0
+while IFS= read -r _py; do
+    _n_py=$((_n_py + 1))
+    _stem="${_py##*/}"
+    _n_pyc=0
+    for _pyc in "${_py%/*}/__pycache__/${_stem%.py}".*.pyc; do
+        if [ -e "${_pyc}" ]; then _n_pyc=$((_n_pyc + 1)); fi
+    done
+    if [ "${_n_pyc}" -ge 3 ]; then _n_compiled=$((_n_compiled + 1)); fi
+done < <(find "${_STDLIB_DIR}" -path "${_STDLIB_DIR}/site-packages" -prune -o -name '*.py' -type f -print)
+echo "build-python.sh: ${_n_compiled} of ${_n_py} stdlib .py files have their .pyc"
+if [ "${_n_py}" -eq 0 ] || [ $((_n_compiled * 10)) -lt $((_n_py * 9)) ]; then
+    echo "build-python.sh: the stdlib under ${_STDLIB_DIR#"${CVC_INSTALL_DIR}/"} is not byte-compiled; see make install's compileall output above" >&2
+    exit 1
+fi
+
+# [wasm] Fold CPython's bundled expat and HACL objects into the static libpython.
+# Same class of gap as _decimal/libmpdec: CPython's emscripten build archives the
+# builtin MODULE objects (pyexpat.o, sha2module.o, ...) into libpython3.X.a, but
+# the bundled code two of them call goes into side archives that only python.js's
+# own link uses: Modules/expat/libexpat.a (expat, renamed PyExpat_XML_* by
+# pyexpatns.h) and Modules/_hacl/libHacl_Hash_SHA2.a (python_hashlib_Hacl_Hash_SHA2_*).
+# So libpython carries undefined symbols that break ANY static app embedding it
+# (the pycvc_gl and ariglx wasm hosts link with -sERROR_ON_UNDEFINED_SYMBOLS=0, and
+# then xml.parsers.expat or hashlib.sha256() aborts the page). Archive them so the
+# builtin modules are self-contained. CPython builds in-source, so the objects sit
+# under CVC_SOURCE_DIR/Modules/{expat,_hacl}. MD5, SHA-1 and SHA-3 compile their
+# HACL file as part of the module and are in libpython already; `emar rs` replaces
+# that member with the same object.
+#
+# `make install` writes libpython3.X.a twice, to lib/ and to
+# lib/python3.X/config-3.X-wasm32-emscripten/, and consumers link lib/'s. This
+# used to fold into `find | head -1` only, which on the builder was the config/
+# copy: python312's wasm cvc.13 shipped SHA-2 there and not in lib/. Fold into
+# every copy, then check each: a bundled-library symbol (expat, HACL, libmpdec)
+# that the archive leaves undefined fails the build here, not an app's link.
+if [ "$IS_EMSCRIPTEN" = true ]; then
+    _bundled_objs="$(find "${CVC_SOURCE_DIR}/Modules/expat" "${CVC_SOURCE_DIR}/Modules/_hacl" -name '*.o' 2>/dev/null || true)"
+    _libpys="$(find "${CVC_INSTALL_DIR}" -name "libpython${PYTHON_MINOR}*.a" 2>/dev/null || true)"
+    if [ -z "${_libpys}" ]; then
+        echo "build-python(wasm): no libpython${PYTHON_MINOR}*.a under ${CVC_INSTALL_DIR}" >&2
+        exit 1
     fi
+    _nm="${EMSDK}/upstream/bin/llvm-nm"
+    if [ ! -x "${_nm}" ]; then
+        echo "build-python(wasm): ${_nm} not found; cannot check libpython for undefined symbols" >&2
+        exit 1
+    fi
+    # The bundled expat must define nothing outside PyExpat_* (see pyexpatns.h above):
+    # a bare global clashes with any other expat in the same static link.
+    _expat_objs="$(find "${CVC_SOURCE_DIR}/Modules/expat" -name '*.o' 2>/dev/null || true)"
+    if [ -n "${_expat_objs}" ]; then
+        # shellcheck disable=SC2086
+        _bare="$("${_nm}" --defined-only --extern-only -j ${_expat_objs} 2>/dev/null \
+            | grep -vE '^$|:$|^PyExpat' | LC_ALL=C sort -u || true)"
+        if [ -n "${_bare}" ]; then
+            echo "build-python(wasm): the bundled expat defines $(printf '%s\n' "${_bare}" | wc -l) global(s) pyexpatns.h does not rename:" >&2
+            printf '  %s\n' ${_bare} >&2
+            exit 1
+        fi
+    fi
+    for _libpy in ${_libpys}; do
+        if [ -n "${_bundled_objs}" ]; then
+            # shellcheck disable=SC2086
+            emar rs "${_libpy}" ${_bundled_objs}
+            echo "build-python(wasm): archived $(printf '%s\n' ${_bundled_objs} | wc -l) bundled object(s) into ${_libpy#"${CVC_INSTALL_DIR}/"}"
+        fi
+        _gaps="$(LC_ALL=C comm -23 \
+            <("${_nm}" -u -j "${_libpy}" 2>/dev/null | LC_ALL=C sort -u) \
+            <("${_nm}" --defined-only -j "${_libpy}" 2>/dev/null | LC_ALL=C sort -u) \
+            | grep -E '^(PyExpat_|python_hashlib_|mpd_)' || true)"
+        if [ -n "${_gaps}" ]; then
+            echo "build-python(wasm): ${_libpy#"${CVC_INSTALL_DIR}/"} leaves $(printf '%s\n' "${_gaps}" | wc -l) bundled-library symbol(s) undefined:" >&2
+            printf '  %s\n' ${_gaps} >&2
+            exit 1
+        fi
+    done
 fi
 
 # --- Relocatable RPATH post-fixup (native only) ---
@@ -305,6 +475,19 @@ if [ "$IS_CROSS" = false ]; then
             exit 1
         fi
         patchelf --set-rpath '$ORIGIN/../lib' "${PY_BIN}"
+        # The shared libpython (libpython3.X.so.1.0, and libpython3.so) is linked
+        # by the same make-mangled flags and carried "RIGIN/../lib" too. NetBSD
+        # and OpenBSD packers have no $ORIGIN pass that could fix it (patchelf
+        # growing a NetBSD object adds a PT_LOAD it refuses), so the pack gate
+        # (cvcpkg.linkage.elf_rpath_entry_problem) would fail python311/312/313/313t
+        # there. A library's own directory is lib/, where its siblings are, so
+        # "$ORIGIN" is the whole entry -- and shorter than what it replaces, which
+        # patchelf rewrites in place.
+        for _lib in "${CVC_INSTALL_DIR}"/lib/libpython3*.so*; do
+            [ -f "${_lib}" ] && [ ! -L "${_lib}" ] || continue
+            patchelf --print-rpath "${_lib}" >/dev/null 2>&1 || continue
+            patchelf --set-rpath '$ORIGIN' "${_lib}"
+        done
         # Extension modules (lib/pythonX.Y/**): point each back at the prefix
         # lib/ (where libssl/libcrypto/libffi/... live). The depth varies —
         # stdlib C extensions sit at lib/pythonX.Y/lib-dynload/ (needs

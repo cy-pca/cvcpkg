@@ -27,6 +27,10 @@ class ResolveResult:
     # Names satisfied outside the catalog by *local_only*: recipes the
     # installer builds from source, dependencies before their dependents.
     local: list[str] = field(default_factory=list)
+    # Needed name -> the other bundle names that ranked ahead of the *prefer*
+    # bundle picked for it, i.e. the variants a fresh prefix would have tried
+    # first (libcvc -> [libcvc-cuda] on a CUDA host whose prefix holds libcvc).
+    kept: dict[str, list[str]] = field(default_factory=dict)
 
 
 def resolve(
@@ -36,6 +40,8 @@ def resolve(
     recommended: dict[str, str] | None = None,
     capabilities: set[str] | None = None,
     local_only: Callable[[str], list[str] | None] | None = None,
+    follow_deps: bool = True,
+    prefer: set[str] | None = None,
 ) -> ResolveResult:
     """Resolve *requirements* against *candidates*.
 
@@ -60,6 +66,19 @@ def resolve(
         never in the catalog -- or ``None`` when it cannot.  Such a name
         lands in ``ResolveResult.local`` and its dependencies are resolved
         like any other, so a catalog bundle may depend on one.
+    follow_deps:
+        ``False`` resolves the requested names alone (``install --no-deps``):
+        a pick's ``required_deps`` do not join the search, though the picks
+        must still accept one another's versions.
+    prefer:
+        Bundle names already in the target prefix.  Where a needed name has
+        candidates under more than one bundle name (a concrete package and
+        the providers of it), those named here rank first, ahead of the
+        capability rank; versions keep their order within a name.  A prefix
+        holding the CPU ``libcvc`` then keeps it when a dependency asks for
+        ``libcvc`` on a CUDA host, rather than getting ``libcvc-cuda`` beside
+        it.  When no preferred bundle fits, the next variant is picked as
+        before, and the installer's conflict check refuses it.
 
     Returns
     -------
@@ -78,6 +97,7 @@ def resolve(
     ResolveError if no consistent assignment exists.
     """
     recommended = recommended or {}
+    prefer = prefer or set()
     if capabilities is None:
         from cvcpkg.platform import host_capabilities
 
@@ -103,6 +123,8 @@ def resolve(
     # Sort candidates for every resolvable name — concrete component names
     # plus virtual provider names — applying the capability filter and rank.
     sorted_candidates: dict[str, list[CatalogEntry]] = {}
+    # Per name, the bundle names in the order they first rank without *prefer*.
+    unpreferred_order: dict[str, list[str]] = {}
     # Names whose whole candidate pool was filtered out by capabilities, mapped
     # to the capabilities the host would need, for a clear error message.
     capability_blocked: dict[str, set[str]] = {}
@@ -120,6 +142,11 @@ def resolve(
         # providers meeting more required capabilities to the front.
         ordered = _sort_candidates(selectable, recommended.get(name, ""))
         ordered.sort(key=lambda e: len(e.requires_capabilities), reverse=True)
+        if prefer:
+            unpreferred_order[name] = list(dict.fromkeys(e.name for e in ordered))
+            # A bundle already in the prefix fills this name without changing
+            # the prefix; another variant would have to replace it.
+            ordered.sort(key=lambda e: e.name in prefer, reverse=True)
         sorted_candidates[name] = ordered
 
     # Determine which components we need to resolve (user-requested + transitive).
@@ -151,11 +178,19 @@ def resolve(
         capability_blocked,
         local_only=lookup,
         local=local,
+        follow_deps=follow_deps,
     )
     if failure is not None:
         raise ResolveError("cannot satisfy requirements:\n  " + "\n  ".join(trail.report()))
 
-    return ResolveResult(picked=picked, local=_deps_first(local))
+    kept: dict[str, list[str]] = {}
+    for name, entry in picked.items():
+        if entry.name in prefer:
+            order = unpreferred_order.get(name, [])
+            ahead = [n for n in order[: order.index(entry.name)] if n not in prefer]
+            if ahead:
+                kept[name] = ahead
+    return ResolveResult(picked=picked, local=_deps_first(local), kept=kept)
 
 
 class _Trail:
@@ -309,6 +344,7 @@ def _backtrack(
     local_only: Callable[[str], list[str] | None] | None = None,
     local: dict[str, list[str]] | None = None,
     required_by: dict[str, frozenset[str]] | None = None,
+    follow_deps: bool = True,
 ) -> frozenset[str] | None:
     """Recursive resolver with conflict-directed backjumping.
 
@@ -356,6 +392,7 @@ def _backtrack(
                 local_only=local_only,
                 local=local,
                 required_by=_add_requirer(required_by, name, deps),
+                follow_deps=follow_deps,
             )
             if sub is None:
                 return None
@@ -391,7 +428,7 @@ def _backtrack(
         new_needed = set(needed)
         new_constraints = dict(constraints)
         dep_names = []
-        for dep in entry.required_deps:
+        for dep in entry.required_deps if follow_deps else ():
             new_needed.add(dep.name)
             dep_names.append(dep.name)
             if dep.version:
@@ -413,6 +450,7 @@ def _backtrack(
             local_only=local_only,
             local=local,
             required_by=_add_requirer(required_by, name, dep_names),
+            follow_deps=follow_deps,
         )
         if sub is None:
             return None

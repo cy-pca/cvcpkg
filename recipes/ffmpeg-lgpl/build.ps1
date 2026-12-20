@@ -7,8 +7,9 @@
 # H.264/HEVC DECODE still works via FFmpeg's native LGPL decoders (x264/x265
 # are GPL encoders only).  HTTPS/TLS uses SChannel, the OS-native Windows TLS
 # stack — no OpenSSL, no external TLS library, no license impact.  Kept: Opus,
-# MP3, Vorbis, VP8/VP9, AV1 (dav1d), WebP, freetype, fribidi, bzip2, lzma.
-# Given up vs `ffmpeg`: H.264/HEVC encode.
+# MP3, Vorbis, VP8/VP9, AV1 (dav1d), WebP, freetype, bzip2, lzma.
+# Given up vs `ffmpeg`: H.264/HEVC encode, and on Windows the parts that load
+# user32, gdi32 or ole32 (see the configure flags below).
 #
 # All codec/library dependencies must be pre-built and available in
 # CVC_DEPS_PREFIX (declared as depends.build in recipe.yaml).
@@ -80,6 +81,20 @@ $sharedFlags = if ($env:CVC_LINK -eq 'static') {
 # cvcpkg's Windows libvpx is a static MinGW libvpx.a whose thread code calls
 # pthreads, so configure's libvpx check failed with undefined pthread_* symbols.
 # Link winpthreads statically: cvcpkg ships no MinGW runtime DLLs.
+#
+# Nothing here may import user32, gdi32 or ole32, even through another DLL.
+# libcvc decodes media for sandboxed applications in a process of its own
+# (ari-sandbox-media) under win32k lockdown, which refuses to load user32 and
+# gdi32 (ole32 imports both).  cvc.3 had them: avutil imported user32 for DXVA2
+# (GetDesktopWindow), avcodec ole32 for Media Foundation, and avdevice user32,
+# gdi32, ole32 and avicap32 for its capture devices.  So, on Windows:
+#   - no DXVA2, D3D11VA or D3D12VA hardware decode, which also takes the
+#     ddagrab filter (Direct3D works through win32k, so it cannot run under
+#     the lockdown either).  The decoders run on the CPU, as everywhere else.
+#   - no Media Foundation codecs (h264_mf, hevc_mf, aac_mf, mp3_mf, ac3_mf).
+#   - no dshow, gdigrab or vfwcap input devices, and no SDL2 output device.
+# libcvc uses none of them; its recorder's H.264 comes from libx264/libopenh264
+# when an FFmpeg has them, and its camera capture is SDL3's.
 $configureCmd = @"
 $depsFlag mkdir -p '$msysBuild' && cd '$msysBuild' && \
   '$msysSource/configure' \
@@ -100,15 +115,18 @@ $depsFlag mkdir -p '$msysBuild' && cd '$msysBuild' && \
     --enable-libdav1d \
     --enable-libwebp \
     --enable-libfreetype \
-    --enable-libfribidi \
     --enable-schannel \
     --enable-zlib \
     --enable-bzlib \
     --enable-lzma \
     --enable-w32threads \
     --extra-libs=-l:libpthread.a \
-    --enable-dxva2 \
-    --enable-d3d11va \
+    --disable-dxva2 \
+    --disable-d3d11va \
+    --disable-d3d12va \
+    --disable-mediafoundation \
+    --disable-sdl2 \
+    --disable-indev=dshow,gdigrab,vfwcap \
   && make -j $jobs \
   && make install
 "@

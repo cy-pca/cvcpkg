@@ -7,6 +7,10 @@ recipe:
   # Bumped 2 -> 3: ships a cmake package config (lib/cmake/imgui/imguiConfig.cmake)
   # exposing the relocatable imgui::imgui imported target, so consumers
   # find_package(imgui) + link a target instead of a bare -limgui + manual -L.
+  # 1.92.9+cvc.4 (a 32-bit ImWchar) was yanked: packages built against cvc.3 name plain `imgui`
+  # with no revision, so an install resolved cvc.4 under them and failed to load (ImWchar's size
+  # changes ImGui's ABI). This recipe stays 16-bit, as those packages expect; the 32-bit build is
+  # its own package, imgui-w32, with its own headers, library and cmake names.
   cvc_revision: 3
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"

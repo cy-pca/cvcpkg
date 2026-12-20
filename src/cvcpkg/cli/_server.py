@@ -734,6 +734,166 @@ def server_backup(server: str, token: str):
     click.echo(f"  Size:     {_human_bytes(data.get('size_bytes', 0))}")
 
 
+# ── server-wide settings (client → /v1/admin/settings) ─────────
+
+# The settings `cvcpkg server settings set` changes, as the API names them.
+_SERVER_SETTING_KEYS = ("global_cache_storage_limit_bytes", "org_storage_limit_bytes")
+
+
+def _setting_key(key: str) -> str:
+    """The API name of *key* (dashes accepted for underscores)."""
+    norm = key.strip().replace("-", "_")
+    if norm not in _SERVER_SETTING_KEYS:
+        raise click.BadParameter(
+            f"unknown setting {key!r}; known: {', '.join(_SERVER_SETTING_KEYS)}",
+            param_hint="KEY",
+        )
+    return norm
+
+
+def _size_arg(value: str, param_hint: str) -> int:
+    """A size given on the command line (``250GiB`` or a byte count), in bytes."""
+    from cvcpkg.server.limits import parse_size
+
+    try:
+        return parse_size(value)
+    except ValueError as exc:
+        raise click.BadParameter(
+            f"{value!r} is not a size (try 250GiB, 512MB or a byte count)", param_hint=param_hint
+        ) from exc
+
+
+def _size_label(n) -> str:
+    """A byte count for people and for scripts: ``250.0 GiB (268435456000 bytes)``."""
+    return f"{_human_bytes(n)} ({n} bytes)"
+
+
+@server_group.group("settings")
+def server_settings_group() -> None:
+    """Show or change server-wide settings (admin token).
+
+    The global cache cap (``global_cache_storage_limit_bytes``) and the cap a
+    new organization starts with (``org_storage_limit_bytes``).  A value set
+    here is stored in the server's database and wins over the server's env
+    var; ``unset`` drops it so the env var (or the default) applies again.
+    On a mirror, or a server without a database, a change lasts until restart.
+    Change one organization's own cap with ``cvcpkg org set-storage-limit``.
+    """
+
+
+_SERVER_OPT = click.option(
+    "--server",
+    envvar="CVCPKG_SERVER_URL",
+    required=True,
+    metavar="URL",
+    help="cvcpkg-server URL.  [env: CVCPKG_SERVER_URL]",
+)
+_ADMIN_TOKEN_OPT = click.option(
+    "--token",
+    envvar="CVCPKG_TOKEN",
+    required=True,
+    metavar="TOKEN",
+    help="Admin bearer token.  [env: CVCPKG_TOKEN]",
+)
+
+
+def _print_settings(data: dict) -> None:
+    if data.get("persistent"):
+        click.echo("Server settings (changes are stored in the server's database)")
+    elif "persistent" in data:
+        click.echo(
+            "Server settings (this server stores none: it is a mirror or has no database, "
+            "so a change lasts until restart)"
+        )
+    else:
+        click.echo("Server settings (this server predates stored settings)")
+    details = data.get("settings") or {}
+    for key in _SERVER_SETTING_KEYS:
+        entry = details.get(key) or {"value": data.get(key, "?"), "source": "?"}
+        click.echo(f"  {key}")
+        value = entry.get("value")
+        label = _size_label(value) if isinstance(value, int) else str(value)
+        if key == "global_cache_storage_limit_bytes" and value == 0:
+            label += ", unlimited"
+        click.echo(f"    value:   {label}")
+        source = entry.get("source", "?")
+        if source == "db":
+            by = entry.get("updated_by") or "?"
+            at = entry.get("updated_at") or "?"
+            click.echo(f"    source:  db (set by {by} at {at})")
+            fb = entry.get("fallback") or {}
+            if "value" in fb:
+                click.echo(
+                    f"    unset:   would fall back to {_size_label(fb['value'])} "
+                    f"({fb.get('source', '?')}, {entry.get('env_var', 'env var')})"
+                )
+        elif source == "env":
+            click.echo(f"    source:  env ({entry.get('env_var', 'env var')})")
+        else:
+            click.echo(f"    source:  {source}")
+    if "max_upload_bytes" in data:
+        click.echo(f"  max_upload_bytes: {_size_label(data['max_upload_bytes'])}  (env only)")
+    if "rate_limit_rpm" in data:
+        click.echo(f"  rate_limit_rpm:   {data['rate_limit_rpm']}  (env only)")
+
+
+@server_settings_group.command("show")
+@_SERVER_OPT
+@_ADMIN_TOKEN_OPT
+@click.option("--json", "as_json", is_flag=True, help="Print the server's JSON as is.")
+def server_settings_show(server: str, token: str, as_json: bool):
+    """Show each setting's value and where it comes from (db, env or default)."""
+    data = _api_request("get", f"{server.rstrip('/')}/v1/admin/settings", token)
+    if as_json:
+        import json
+
+        click.echo(json.dumps(data, indent=2, sort_keys=True))
+        return
+    _print_settings(data)
+
+
+@server_settings_group.command("set")
+@_SERVER_OPT
+@_ADMIN_TOKEN_OPT
+@click.argument("key")
+@click.argument("size")
+def server_settings_set(server: str, token: str, key: str, size: str):
+    """Set KEY to SIZE (e.g. 250GiB, or a byte count; 0 = unlimited for the global cap).
+
+    \b
+    KEY is one of:
+      global_cache_storage_limit_bytes  cap on all non-yanked bytes
+      org_storage_limit_bytes           cap a new organization starts with
+    """
+    name = _setting_key(key)
+    value = _size_arg(size, "SIZE")
+    data = _api_request(
+        "patch", f"{server.rstrip('/')}/v1/admin/settings", token, json={name: value}
+    )
+    where = (
+        "stored in the database"
+        if data.get("persisted")
+        else "in memory only, until the server restarts"
+    )
+    click.echo(f"Set {name} to {_size_label(value)} ({where}).")
+
+
+@server_settings_group.command("unset")
+@_SERVER_OPT
+@_ADMIN_TOKEN_OPT
+@click.argument("key")
+def server_settings_unset(server: str, token: str, key: str):
+    """Drop KEY's stored value so the server's env var (or default) applies again."""
+    name = _setting_key(key)
+    base = server.rstrip("/")
+    _api_request("patch", f"{base}/v1/admin/settings", token, json={name: None})
+    data = _api_request("get", f"{base}/v1/admin/settings", token)
+    entry = (data.get("settings") or {}).get(name) or {}
+    now = entry.get("value", data.get(name))
+    label = _size_label(now) if isinstance(now, int) else str(now)
+    click.echo(f"Dropped the stored {name}; now {label} ({entry.get('source', '?')}).")
+
+
 # ── remote org member management (client → server API) ─────────
 
 
@@ -921,3 +1081,43 @@ def org_create(
     data = _api_request("post", f"{server.rstrip('/')}/v1/orgs", token, json=body)
     kind = "private" if data.get("is_private") else "public"
     click.echo(f"Created {kind} organization '{data.get('slug', slug)}' — you are its owner.")
+
+
+@org_group.command("set-storage-limit")
+@click.argument("slug")
+@click.argument("size")
+@click.option(
+    "--server",
+    envvar="CVCPKG_SERVER_URL",
+    required=True,
+    metavar="URL",
+    help="cvcpkg-server URL.  [env: CVCPKG_SERVER_URL]",
+)
+@click.option(
+    "--token",
+    envvar="CVCPKG_TOKEN",
+    default="",
+    help="Admin bearer token; falls back to your 'cvcpkg login' session.  [env: CVCPKG_TOKEN]",
+)
+def org_set_storage_limit(slug: str, size: str, server: str, token: str):
+    """Set organization SLUG's storage cap to SIZE (e.g. 50GiB or a byte count).
+
+    Admin only.  The cap is stored on the org's row, so it lasts across
+    restarts.  It counts the org's live bundles; a yanked bundle stops
+    counting.  New orgs start with the server's org_storage_limit_bytes (see
+    'cvcpkg server settings').
+    """
+    value = _size_arg(size, "SIZE")
+    token = _org_token(token, server)
+    data = _api_request(
+        "patch",
+        f"{server.rstrip('/')}/v1/orgs/{slug}",
+        token,
+        json={"storage_limit_bytes": value},
+    )
+    limit = data.get("storage_limit_bytes", value)
+    used = data.get("storage_used_bytes")
+    msg = f"Set '{data.get('slug', slug)}' storage limit to {_size_label(limit)}"
+    if isinstance(used, int):
+        msg += f"; {_human_bytes(used)} used"
+    click.echo(msg + ".")

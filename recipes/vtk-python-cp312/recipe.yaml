@@ -27,7 +27,27 @@ recipe:
   # VTK_INSTALL_PYTHON_EXES=OFF (wasm/wasm-mt) — see vtk-no-python-interpreter-exe.patch.
   # Unblocks the wasm-mt build (the fat exe link fails there and was tipping the job
   # over); the wrapper artifacts we actually ship are unchanged. No-op on native.
-  cvc_revision: 7
+  # cvc.8: vtk-python-static-module-init.patch. In the static (wasm/wasm-mt) build every
+  # module's init called the vtkmodules.on_vtk_module_init hook before __init__.py had
+  # defined it, and vtkPythonUtil::AddModule went on through the NULLs: wild reads, writes
+  # to address 0, and a TypeError left set ("Exception ignored in garbage collection" in
+  # any host that imports vtkmodules). The checks change nothing on native.
+  #   Before cvc.8's wasm/wasm-mt variants were first published (linux and windows were
+  #   already out), its wasm packaging was fixed without a bump; linux/windows are
+  #   unaffected. package.files no longer declares, for wasm, the bin/ wrap tools and the
+  #   unpacked vtkmodules/ + vtk.py that the prune drops (the strict glob check failed the
+  #   pack; no wasm revision after cvc.6 had published). The prune's listing no longer
+  #   ends in `| head`, whose SIGPIPE under pipefail failed the wasm-mt build (exit 141).
+  # cvc.9: vtk-gpu-volume-finish-every-render.patch, as the base `vtk` recipe (cvc.5),
+  # so the wrappers are generated from the same headers as the C++ libraries they
+  # load and expose Set/GetFinishEveryRender.
+  # cvc.10: vtk-renderer-lighting-uniforms-every-render.patch, as the base `vtk`
+  # recipe (cvc.7), so the wrappers match the C++ libraries again and expose
+  # vtkOpenGLRenderer's Set/GetUpdateLightingUniformsEveryRender.
+  # cvc.11: vtk-gpu-volume-transfer-functions-per-property.patch, as the base
+  # `vtk` recipe (cvc.8), so the wrappers match the C++ libraries again and expose
+  # Set/GetTransferFunctionsPerProperty.
+  cvc_revision: 11
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -73,6 +93,25 @@ patches:
   # fails on the static wasm CPython anyway (mpd_isspecial + HACL SHA2 undefs; on
   # wasm-mt also the threaded 16 MiB initial-memory cap). No-op on native (EXES ON).
   - vtk-no-python-interpreter-exe.patch
+  # vtkPythonUtil::AddModule checks its calls and clears a failure, and a static
+  # build loads its components after the hooks they call (see the patch header).
+  - vtk-python-static-module-init.patch
+  # vtkGPUVolumeRayCastMapper::FinishEveryRender (and vtkSmartVolumeMapper's): opt-in, off
+  # lets a render that does not adjust its sample distance return without glFinish, so the
+  # CPU and the GPU overlap. Default on: VTK's behaviour is unchanged. Written for upstream
+  # (see the patch header).
+  - vtk-gpu-volume-finish-every-render.patch
+  # vtkOpenGLRenderer::UpdateLightingUniformsEveryRender: opt-in, on makes a renderer set
+  # its light uniforms in each shader program once per render, so it never draws with the
+  # lights of another renderer of the same window. Default off: VTK's behaviour is
+  # unchanged. Written for upstream (see the patch header).
+  - vtk-renderer-lighting-uniforms-every-render.patch
+  # vtkGPUVolumeRayCastMapper::TransferFunctionsPerProperty (and vtkSmartVolumeMapper's):
+  # opt-in, on lets one mapper be drawn by several vtkVolumes with properties of their own
+  # (one dataset in several views, each with its own transfer function), uploading its input
+  # once and keeping each property's transfer-function tables. Default off: VTK's behaviour is
+  # unchanged. Written for upstream (see the patch header).
+  - vtk-gpu-volume-transfer-functions-per-property.patch
 
 depends:
   build:
@@ -121,14 +160,24 @@ depends:
     - python312
 
 build:
-  # cvcGL + VTK Python are consumed on linux + windows (the pycvc-gl platforms;
-  # no macOS VTK bundle yet). Add macos when the vtk package gains a macOS build
-  # that pycvc-gl consumes.
+  # It rebuilds all of VTK with the Python wrapping, more than the vtk recipe's own
+  # build: on linux and windows it ran past the server's 2h default twice (populate
+  # dag populate-20261118-022056, "exceeded 7200s timeout", building from the start).
+  # 4h, as vtk. A build-metadata change, not a cvc_revision bump: it changes no
+  # bundle.
+  timeout_seconds: 14400
+  # cvcGL + VTK Python are consumed on linux, macos and windows (pycvc-gl and the
+  # ariglx host; vtk 9.5.0 has macOS bundles). macos as vtk-python-cp311 has it.
   matrix:
     - platform: linux
       script: build.sh
       env:
         CXXFLAGS: "-O2 -fPIC -std=c++17"
+    - platform: macos
+      script: build.sh
+      env:
+        CXXFLAGS: "-O2 -std=c++17"
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
     - platform: windows
       script: build.ps1
     # GO/NO-GO SPIKE (WIP): can VTK_WRAP_PYTHON cross-compile to wasm statically?
@@ -159,17 +208,19 @@ package:
     # Python wrapping libraries (libvtkWrappingPythonCore, libvtkPythonInterpreter,
     # libvtkPythonContext2D) — linux/macOS .so, windows import .lib + bin .dll.
     # Unix name; MSVC names them vtk*Python*.lib (the .lib entry below).
-    - { glob: "lib/libvtk*Python*", platforms: [linux, wasm, wasm-mt] }
+    - { glob: "lib/libvtk*Python*", platforms: [linux, macos, wasm, wasm-mt] }
     - lib/vtk*Python*.lib
-    - bin/vtk*Python*
+    # The wrap tools and DLLs. build-wasm.sh's prune keeps none of bin/, so not on wasm.
+    - { glob: "bin/vtk*Python*", platforms: [linux, macos, windows] }
     # wasm STATIC build: the compiled modules aggregate into _vtkmodules_static.a
     # (registered via PyImport_AppendInittab), and the pure-Python stubs ship as
     # VTK's _vtk.zip rather than an unpacked vtkmodules/ tree.
     - { glob: "lib/_vtkmodules_static.a", platforms: [wasm, wasm-mt] }
     - { glob: "lib/python*/site-packages/_vtk.zip", platforms: [wasm, wasm-mt] }
-    # The importable Python package (site-packages layout differs per platform).
-    - { glob: "lib/python*/site-packages/vtkmodules/", platforms: [linux, wasm, wasm-mt] }
-    - { glob: "lib/python*/site-packages/vtk.py", platforms: [linux, wasm, wasm-mt] }
+    # The importable Python package (site-packages layout differs per platform). wasm ships
+    # it as _vtk.zip above, and the prune drops the unpacked tree.
+    - { glob: "lib/python*/site-packages/vtkmodules/", platforms: [linux, macos] }
+    - { glob: "lib/python*/site-packages/vtk.py", platforms: [linux, macos] }
     - { glob: "Lib/site-packages/vtkmodules/", platforms: [windows] }
     - { glob: "Lib/site-packages/vtk.py", platforms: [windows] }
     # C++↔Python bridge headers (only emitted with VTK_WRAP_PYTHON=ON) — they land

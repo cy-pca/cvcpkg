@@ -28,6 +28,836 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
 ---
 
+## v2.5.19
+
+**`pack` streams archives to disk, so a multi-GB package no longer needs
+several times its size in RAM to pack** (#681).
+
+- **Packing:** the tar.gz, tar.xz and tar.bz2 writers built the whole
+  uncompressed tar in memory and compressed it in one call, and the zip
+  writer read each file whole. Packing one 1 GiB file peaked at 3.1 GiB of
+  RAM. On 2026-12-15 that took down two small fleet builders (3.9 GB and
+  6 GB of RAM) while they packed the f16 whisper.cpp models. Every writer now
+  streams through its compressor to the output file. The same 1 GiB file
+  packs without the process using more than its own ~42 MiB baseline.
+- **Same archives:** a staged tree packs to the same bytes (same sha256) as
+  with 2.5.18, in every format, so nothing needs republishing.
+- **Signing:** `sign_file` and `verify_file` (`cvcpkg sign`, `cvcpkg verify`
+  and install's signature check) hash the archive in 1 MiB chunks instead of
+  reading it whole.
+
+## v2.5.18
+
+**A recipes-only release, so `cvcpkg install whisper-cpp-cuda` works.**
+whisper-cpp-cuda's runtime dependency `cuda-cublas` is `redistributable:
+false`, so it is never in the catalog. `install` builds it on the installing
+machine from a recipe it finds locally: `--recipes-dir`, or the recipes
+embedded in the client. 2.5.17's embedded recipes predate `cuda-cublas`, so
+without `--recipes-dir` it failed with "no candidate for 'cuda-cublas'".
+2.5.18 embeds them. The client code is unchanged since 2.5.17.
+
+- **whisper.cpp** (#677, #678, #679), live on cvcpkg.org since 2026-12-15.
+  - `whisper-cpp` 1.9.6: the CPU build, with ggml's CPU backend variants
+    (one is chosen at run time for the CPU), and the live-microphone programs
+    (`whisper-stream`, `whisper-command`) on SDL2. Published for linux
+    x86_64/arm64, macos arm64/x86_64, windows, freebsd, netbsd and openbsd.
+    A patch lets `ggml_backend_load_all()` find the CPU modules next to
+    libggml, so they load on the BSDs and from any working directory.
+  - `whisper-cpp-cuda` 1.9.6 (`requires_capabilities: [cuda]`, provides
+    `whisper-cpp`) for linux and windows x86_64. Its kernels cover ten GPU
+    architectures, and it links the CUDA runtime statically, so besides the
+    driver the only NVIDIA files it needs at run time come from `cuda-cublas`.
+  - `cuda-cublas`: cuBLAS and cuBLASLt from NVIDIA's redist archive
+    (`redistributable: false`, pinned in `redist.lock`). Its Windows script
+    runs under Windows PowerShell 5.1 when pwsh 7 is absent (#679), because
+    it runs on every machine that installs whisper-cpp-cuda.
+  - 41 model recipes, all noarch: every ggml model in `ggerganov/whisper.cpp`,
+    the tinydiarize small.en model, the Silero VAD models v5.1.2 and v6.2.0,
+    and five NVIDIA Parakeet TDT 0.6B v3 files from `ggml-org/parakeet-GGUF`.
+    Each is pinned to a Hugging Face commit and sha256 and installs to
+    `share/whisper-cpp/models/<upstream name>`. `scripts/whisper_cpp_models.py`
+    generates them.
+  - whisper-cpp-cuda's fleet build timeout is 6 h (#678).
+
+## v2.5.17
+
+**A release for libcvc's wasi build. `pack` tags a wasi bundle `wasm32`
+(#646), and the recipes this client ships give pegtl a wasi row (#646). With
+2.5.16, libcvc's `pack --from-prefix --platform wasi` made a `wasi/x86_64`
+bundle, which no `install --platform wasi --arch wasm32` matches. And
+`install-deps` left pegtl out as a host tool, because 2.5.16's own recipes
+give it no wasi build, although libcvc's configure requires it. It also brings
+the admin CLI for the server-wide storage settings (#670), and the server and
+recipe changes merged since 2.5.16.** The server changes have run on
+cvcpkg.org since their 2026-12-14 deploys (migration 041 included).
+
+- **`pack` tags wasi bundles `wasm32`** (#646). `_detect_arch_for_platform()`
+  mapped wasm and wasm-mt to `wasm32` but gave wasi the host's arch, so a
+  local `pack --platform wasi` or `pack --from-prefix --platform wasi` produced
+  a bundle tagged with the runner's arch. Fleet jobs were unaffected: they
+  pass the arch.
+
+- **The wasi column builds the packages libcvc needs** (#646, #674). Every
+  wasi job of boost, bzip2, libjpeg-turbo, libpng, libxml2, openssl and xz
+  failed in the 2026-11-02 populate, and freetype, imagemagick and tiff were
+  cancelled behind them.
+  - `_common/env-wasi.sh` (and `.ps1`) builds with standard wasm exception
+    handling (`-fwasm-exceptions -mllvm -wasm-enable-sjlj -mllvm
+    -wasm-use-legacy-eh=false`, linking `-lunwind -lsetjmp`). Without it,
+    wasi-libc's `<setjmp.h>` is an `#error` and C++ can't throw. Programs
+    built against these bundles must run with `wasmtime run -W exceptions=y`.
+  - Executables get an 8 MiB stack (wasm-ld's default is 64 KiB), and the
+    toolchain file moves to the `wasm32-wasip1` triple (`wasi-sdk-p1.cmake`).
+    New `cvc_wasi_cmake_configure` (configure only).
+  - Recipe fixes: bzip2 (`libbz2.a` only), xz (`liblzma` only), libpng (EH;
+    the archive is `libpng16.a`), libjpeg-turbo (EH; its test tools link
+    wasi-libc's getpid emulation), libxml2 (no `dup()`), boost (thread and
+    filesystem built; Boost.Iostreams with zlib only, #674), imagemagick (the
+    wasm build's delegates, with a `wasi-compat/` layer whose process calls
+    just fail), openssl (libraries only), and pegtl (a new wasi row).
+  - All of them, and the deps rebuilt with them (zlib, zstd, lerc, libwebp),
+    are published for wasi/wasm32 on cvcpkg.org since 2026-12-14.
+  - `build-on-dev` also builds a PR's changed recipes that declare a wasi row,
+    as a second `wasi/wasm32` `release/static` DAG, and when a PR changes a
+    wasi file under `recipes/_common/` it pushes every recipe with a wasi row.
+
+- **`cvcpkg server settings` and `cvcpkg org set-storage-limit`** (#670), for
+  admins:
+  - `server settings show [--json]`: each server-wide setting, its source
+    (`db`, `env`, `default` or `runtime`), who stored it and when, and what
+    applies if it is dropped.
+  - `server settings set KEY SIZE` (e.g. `set global_cache_storage_limit_bytes
+    250GiB`) and `server settings unset KEY`.
+  - `org set-storage-limit SLUG SIZE` sets one org's cap.
+
+- **Server** (live on cvcpkg.org since 2026-12-14).
+  - The server-wide caps, `global_cache_storage_limit_bytes` and
+    `org_storage_limit_bytes` (a new org's cap), are stored in the database
+    (#670, migration 041). A stored value wins over the env var, which wins
+    over the built-in default, and nothing is seeded. They used to live in
+    memory only, so a restart dropped a `PATCH /v1/admin/settings` change.
+    That PATCH now validates every value before writing any, refuses unknown
+    keys with a 422, and takes `null` to drop a stored value.
+    `GET /v1/admin/settings` adds each setting's source and fallback.
+  - An org's storage usage is its live bytes, the sum over its non-yanked
+    rows, the global cap's measure (#671). A yank now frees room under the
+    org's cap at once; it used to free room only under the global cap. The
+    old counter column is still maintained, for a rollback, but nothing reads
+    it.
+
+- **Recipes** merged since 2.5.16: the wasi column above (#646, #674);
+  mujoco cvc.5, whose wasm and wasm-mt bundles give their miniz names of their
+  own, so a wasm program can link MuJoCo and assimp together (#672); and qhull
+  cvc.4, whose native bundles ship qhull's licence text (#673).
+
+## v2.5.16
+
+**A release for two `cvcpkg install` fixes found with txwtf's test environment.
+`install-deps` honours a recipe's `version:` pins (#666), and `install` keeps
+the CPU or CUDA variant a prefix already holds (#667). Before them, on a CUDA
+host, installing a recipe's pinned dependencies put `libcvc-cuda` 4.0.15 over
+the pinned CPU `libcvc` 4.0.14. It also brings the builder, server and recipe
+changes merged since 2.5.15.** The server changes have run on cvcpkg.org since
+their deploys (migrations 039 and 040 included); this release brings them to
+the published client, its builders and the wheel.
+
+- **`cvcpkg install-deps` passes a recipe's `version:` pins to the resolver**
+  (#666). It used to pass only the dependency names, so every dependency
+  resolved to its newest bundle, whatever the recipe pinned; the builder has
+  honoured the same pins since #438. Found with `txwtf-cp312`, which pins
+  `libcvc ==4.0.14+cvc.2` and `pycvc-cp312 ==4.0.14+cvc.1`: on a CUDA host,
+  install-deps resolved `libcvc-cuda` and `pycvc-cp312` 4.0.15+cvc.1. `install`
+  takes the pins through a hidden, repeatable `--constraint NAME SPEC`.
+
+- **`cvcpkg install` keeps the slot variant already in the prefix.** On a CUDA
+  host, `install arisrvx==4.0.14+cvc.1` into a prefix holding the CPU `libcvc`
+  installed `libcvc-cuda` over it with exit 0, and the lockfile listed both.
+  - A dependency on a name the prefix already fills now ranks that bundle first,
+    ahead of the capability rank. Versions keep their order, so it still
+    upgrades in place.
+  - When no version of it fits, the conflict check refuses the other variant.
+    The check now compares bundles by their own names, not the name a provider
+    was picked for, and a package fills the slot of its own name. It also no
+    longer refuses reinstalling `libcvc-cuda` into a prefix that holds it.
+  - The progress line names the bundle (`installing libcvc-cuda ... (for
+    libcvc)`).
+  - The stale-catalog WARNING no longer fires for a version that a picked
+    bundle's `required_deps` holds back.
+- **`/v1/search` sorts the whole result: `sort=<key>`, `-<key>` descending.**
+  cypkg's search table sorts by a column header and pages 10 rows at a time,
+  so the sort has to reorder every match, not the page on screen. Empty or
+  absent keeps today's order (best match first with a `q`).
+  - `group=build` keys: `name`, `version`, `platform`, `arch`, `build_type`,
+    `link`, `size` (`size_bytes`), `published` (`published_at`), `org`.
+  - `group=package` keys: `name`, `org`, `version` (the newest matching one),
+    `builds`, `size` (their total).
+  - Versions sort in version order (`version_sort_key`, the one that picks
+    "latest"): `1.10` after `1.9`. SQL cannot order versions, so on the
+    database backend `sort=version` reads the matching rows' versions, orders
+    them in the server and loads the page by id. Every other key is an SQL
+    `ORDER BY`.
+  - Ties keep today's order, then a unique id (row id, a package's org/name,
+    a bundle's place in the file index), in both directions, so paging never
+    repeats or skips a row. Facets and totals do not change.
+  - An unknown key, or one the group lacks (`sort=platform&group=package`), is
+    a 422 that names the keys. The response says the sort applied in `sort`.
+  - Database, file-index and mirror backends alike. Docs: `docs/api-reference.md`
+    "Sorting a search".
+
+- **A second `builder run` no longer deletes a live builder's job dirs.** At
+  startup a builder removes every job dir in its work dir ("reclaimed N
+  orphaned job dir(s)"). That is safe only because the pidfile guard keeps a
+  second builder off a live one's work dir, but the sweep ran before the guard.
+  So a second `cvcpkg builder run` on the same work dir removed the live
+  builder's in-flight job dirs, and only then refused to start. The guard now
+  runs first. Under `--daemon` it runs in the foreground, before the fork, and
+  so does the sweep. A refused start now exits 1 with its message on the
+  terminal, instead of the parent exiting 0 while the detached child refused
+  into /dev/null. The "reclaimed" line still reaches the terminal, or the
+  journal of a `Type=forking` unit. After the fork, the daemon checks the
+  pidfile again and writes it.
+
+- **A builder survives a reset connection, and a restarted one fails the jobs
+  it lost.** Dev job 25560 (grpc, netbsd) stopped at `[652/1760]`, sat
+  "running" until its 2 h build timeout, and was reaped as `timed_out`. Every
+  job downstream of it was cancelled only then.
+  - The worker had died of SIGPIPE (`exited (code -13)`) just after the server
+    dropped its WebSocket. The CLI restores SIGPIPE's default action for every
+    command, and a write to a connection the server had reset killed the
+    process. `builder run` now ignores SIGPIPE, so such a write raises
+    BrokenPipeError into the handler that already keeps the builder up. Build
+    scripts still get the default action.
+  - The fleet supervisor restarted the worker five seconds later. The new
+    process removed the job's work dirs ("reclaimed 2 orphaned job dir(s)") and
+    said nothing to the server, which never saw the builder go offline.
+    A builder now records each job it claims in `<work dir>/.cvcpkg-claims/`
+    until the job's thread is done with it. At startup it reports every job a
+    previous process left there as failed, under that claim's identity, before
+    it takes any work. The failure cascades to the job's dependents at once.
+
+- **The CLI-login broker is a standard OAuth 2.0 authorization server.**
+  Ariadne's `oidc-sign-in` (and so cy-pca/cypkg) signs in to a registry with
+  it: the loopback flow natively, the redirect flow in a browser page.
+  - Metadata (RFC 8414) at `/.well-known/oauth-authorization-server` and
+    `/.well-known/openid-configuration`, readable from any origin. Its
+    `issuer` is `CVCPKG_PUBLIC_URL`.
+  - A second public client, `cypkg`: loopback, and the browser pages of its
+    three clients, `https://cy-pca.github.io/cypkg/arigl.html`, `ari.html` and
+    `ari_tvision.html` (since cy-pca/cypkg#16 the site's root is a landing page
+    that links them). `CVCPKG_OAUTH_PAGE_REDIRECTS` adds pages.
+  - `/v1/auth/authorize` takes `response_type` and `scope` (a role: `reader`,
+    `publisher`, `admin`), refuses `openid` (no ID token here) back to the
+    client, and its replies carry `iss` (RFC 9207).
+  - `/v1/auth/token` redeems a code only for the client it was issued to and a
+    refresh only for its session's client, says the role granted as `scope`,
+    and answers `Cache-Control: no-store`. Migration 040 adds
+    `cli_auth_codes.client_id`.
+  - RFC 7009 revocation at `POST /v1/auth/token/revoke`, which ends the whole
+    sign-in (every rotation of it).
+  - Docs: `docs/cli-login.md` "OAuth 2.0 clients".
+
+- **The backfill no longer derives `required_deps` from `depends.build`.**
+  For a recipe with no `depends.runtime` key, `runtime_dependencies_from_raw`
+  falls back to `depends.build`. That yields host tools and source packages
+  (cmake, ninja, pkg-config, `f2c-src`), not runtime deps. In 2026-10 an
+  unfiltered apply wrote them into 218 correctly empty rows and had to be
+  undone (#223). On wasm/wasi/cosmo those rows broke `cvcpkg install` (#575).
+  - `scripts/backfill_required_deps.py`'s recipe mode now leaves such a row's
+    `required_deps` empty. It reports the row as `no-runtime-key`, with the
+    held-back list in the log and in a new `held_back_deps` CSV column.
+  - The row's other columns still fill.
+  - A cvcpkg.org dry run before this change planned 107 such fills.
+  - Publishing still records the fallback; the next entry stops the recipes
+    here from relying on it.
+  - Merged after the 2.5.15 tag, so not in that release (#620).
+
+- **`cvcpkg validate` requires `depends.runtime` beside `depends.build`.**
+  A recipe with a non-empty `depends.build` and no `depends.runtime` key
+  publishes its build deps as the bundle's runtime deps (the fallback in
+  `runtime_dependencies`). cvcpkg.org's rows of seven recipes recorded build
+  tools and source packages that way, so installing one pulled in the build's
+  toolchain:
+  - f2c `f2c-src`, gperf `gperf-src` and perl `perl-src`;
+  - xkbcommon its `-src`, meson, ninja, pkg-config, bison, wayland and
+    wayland-protocols, and wayland-protocols its `-src`, meson, ninja,
+    pkg-config and wayland;
+  - cvcpkg python312, poetry-core-cp312, pyinstaller-cp312 and the rest of
+    what it freezes.
+
+  The changes:
+  - Those six recipes declare `runtime: []`: none needs anything at run time,
+    in any published version. imagemagick's codec libraries move from
+    `depends.build` to `depends.runtime`, the list its rows already record.
+  - `cvcpkg validate` (and `packaging/validate.py`) fails a recipe with
+    `depends.build` and no `depends.runtime`; `runtime: []` passes. A
+    downstream recipe that relies on the fallback needs the key before it
+    validates with this client.
+  - Packing such a recipe warns, naming the deps the bundle records. Publish
+    keeps the fallback, so a downstream recipe whose build deps really are the
+    libraries it links publishes as before.
+  - The docs' and registry pages' recipe examples declare `runtime` too.
+  - Published rows keep their `required_deps` until corrected with
+    `expect_required_deps`. A cvcpkg.org dry run on 2026-11-15 found 239 to
+    correct, 142 of them the latest for their variant:
+    - 149 are the six recipes' rows, including all six cvcpkg 2.5.14+cvc.1
+      rows;
+    - 90 are rows of older versions of 22 other recipes, published before
+      those recipes had `depends.runtime`. They record cmake and ninja, or
+      nasm, make or pkg-config (zlib, zstd, xz and libjpeg-turbo's legacy
+      `wasm`/`x86_64` rows among them).
+
+    The correction removes only names that are build-only for the package
+    and adds nothing.
+
+- **`cvcpkg install` puts a never-published recipe's build deps in the
+  prefix** (#664). For a `redistributable: false` recipe such as `firefox-esr`,
+  the install resolved only its runtime deps, so a build-only dependency
+  (`geckodriver`, which its test drives) was missing ("a build dependency not
+  found"). It now resolves `depends.build`, then the runtime deps, for the
+  platform, as `--fallback-to-source` already did.
+
+- **Builders.**
+  - A cross job installs `depends.host_tools` for the build machine, not for
+    the job's target (#660). `vtk-python-cp312`'s wasm jobs got the wasm
+    `python312` and no native `cmake` or `ninja`.
+  - `package.keep_unmodified` (#663): globs for vendor files that the
+    post-build relocation passes leave exactly as staged (used by
+    `firefox-esr`).
+  - Every wasm package builds with `-fwasm-exceptions`, and packing refuses a
+    wasm object that still uses Emscripten's JS exceptions (#624). The gate
+    picks files by their wasm magic, so it reads the `*.so` extensions emcc
+    `-shared` writes too (#633).
+  - A zip source whose URL doesn't end in `.zip` (a NuGet `.nupkg`) is opened
+    as a zip (#630).
+
+- **Server** (live on cvcpkg.org since their deploys).
+  - Any origin may GET the public reads (`/v1/catalog`, packages, search,
+    downloads); downloads carry their sha256 as an ETag (#628).
+  - `/v1/search` ranks the best match first, and "Load more" pages whole
+    packages (#634). Its text filter uses a `pg_trgm` index (migration 039),
+    and the facets come in one query: a search went from 3-5 s to 15-200 ms of
+    database time (#635).
+  - An org's recipe GET falls back to the public recipe, so a builder working
+    in an org resolves a public dependency's own dependencies (#654).
+
+- **Recipes** merged since 2.5.15: leveldb (with Snappy), websocketpp, snappy,
+  wtl, minizip, airdcpp-webui, nodejs26, rhash, ccache, geckodriver,
+  firefox-esr (never published), pydicom and pydicom-src, the xterm.js image
+  and Unicode 11 addons, and txwtf's test dependencies (pytest-xdist,
+  pytest-cov, coverage and the rest). Also rebuilds: vtk cvc.5-cvc.8 and
+  vtk-python (opt-in GPU volume mapper settings, 4 h timeouts, macOS builds
+  for cp312/cp313), libsodium, wamr and binaryen 129 on the BSDs and Haiku,
+  openssl cvc.13 and curl cvc.11 (NetBSD's CA store), postgresql-server cvc.4
+  and libpq cvc.11 (no host ICU), xkbcommon and wayland-protocols without build
+  tools as runtime deps, and binaryen with RTTI.
+
+## v2.5.15
+
+**A release so `cvcpkg install` refuses packages that cannot share a prefix
+using catalog data, not only the recipes the client bundles (#615, migration
+038). It also ships the recipes merged since 2.5.14: MuJoCo 3.17.0 beside 4.0.0,
+libsodium, a wasmtime linkage fix and Pillow for the browser.** The registry
+side has run on cvcpkg.org since 2026-11-13, and the rows of the six recipes
+that declare `conflicts` are backfilled; this release brings the client side.
+
+- **`cvcpkg install` enforces `conflicts:` and `provides:` from the catalog.**
+  It used to read those declarations only from local recipe dirs, normally the
+  recipes bundled in the client, so a package newer than the client got no
+  check. On 2026-11-13, with client 2.5.6, `cvcpkg install mujoco` into a
+  prefix holding `mujoco3` (cy-pca/cvcpkg#614, which declares the pair on both
+  sides) silently overwrote it. No released client bundles `mujoco3`.
+  - The builder writes the recipe's `conflicts` into the bundle manifest, next
+    to `provides`, and `cvcpkg publish` sends it in the query.
+  - Migration 038 adds `packages.conflicts` (a JSON list, `[]` by default).
+    `/v1/publish` takes it as a query parameter or multipart field,
+    `/v1/upload/init` as a query parameter or in its JSON body, and populate
+    copies it from upstream. `/v1/catalog` and `/v1/packages` serve it. An
+    entry that is not a non-empty name is a 422.
+  - The install check combines the catalog entries of what it installs with
+    the installed manifests and catalog entries of what the prefix already
+    holds, plus the local recipes as before. A declaration on either side, or
+    two packages filling one `provides` slot, refuses the pair.
+  - `POST /v1/admin/packages/{name}/{version}/backfill-deps` fills `conflicts`
+    (fill-only), and `scripts/backfill_required_deps.py` derives it from the
+    recipe that built each row, for rows published before migration 038.
+- **Backfilling an edge server.** The dev server's populate sync imports each
+  row from cvcpkg.org once and never revisits it. So its rows imported before
+  cvcpkg.org's backfill still serve `requires_capabilities: []` (#603) and
+  `conflicts: []` (#615).
+  - `scripts/backfill_required_deps.py --from-server URL` copies each empty
+    column from upstream's row with the same coordinate and sha256, instead of
+    deriving it from recipe history. It needs no recipe checkout, so it also
+    covers libcvc's packages.
+  - A row upstream lacks is reported as `not-on-source`, and one whose bytes
+    differ as `differs-from-source`. Neither is filled.
+  - `--expect N` makes `--apply` refuse unless the plan still holds the dry
+    run's N fills.
+  - The `backfill-deps-dev.yml` workflow (dispatch only, on the star-01 runner,
+    with `CVCPKG_DEV_ADMIN_TOKEN`) runs it against dev: a dry run by default,
+    and `apply` with `expect`.
+  - The script reads each catalog with `X-Cvcpkg-Neutral-Variants`, so a
+    noarch bundle appears once, as the `none/none` row it is stored as
+    (migration 036). Without the header the catalog lists it four times, as
+    release/debug × shared/static. A backfill addressed to one of those
+    matched no live row, so dev's first apply filled none of its 1,220
+    noarch rows.
+
+- **Recipes.**
+  - `mujoco3` and `mujoco3-cp312` (#614): MuJoCo 3.17.0, the last 3.x release,
+    next to `mujoco` 4.0.0 (the way `llvm18` and `llvm20` sit next to `llvm`),
+    for models and policies trained on 3.x. Each declares `conflicts:` with its
+    4.0 counterpart, both ways, since the two install the same files.
+  - `mujoco` 4.0.0+cvc.3 and `mujoco3` 3.17.0+cvc.2 (#618): `mujoco::mujoco`
+    carries the compile feature `cxx_std_17`, because `mjspec.h` uses
+    `std::byte` and MSVC defaults to C++14. Only the CMake packages change.
+    (Added after the tag: #618 merged while the release PR was open.)
+  - `libsodium` 1.0.22 and `libsodium-src` (#612) on linux, macos, windows,
+    wasm and wasm-mt.
+  - `wasmtime` 45.0.0+cvc.2 (#607): upstream's Linux `libwasmtime.so` has no
+    `DT_SONAME`, so consumers recorded its build path as `DT_NEEDED`. The build
+    sets the SONAME with cvcpkg's `patchelf`, and the CMake config makes a
+    `SHARED IMPORTED` (or `STATIC IMPORTED`) target, so consumers link it by
+    name.
+  - `pillow-cp312` 12.3.0+cvc.2 (#613): wasm and wasm-mt columns, so a host
+    that links Python statically can import PIL in the browser.
+
+## v2.5.14
+
+**A release so Microsoft Defender stops quarantining the Windows binary (#609),
+the registry keeps and serves each bundle's `requires_capabilities` (#603,
+migration 037), and `/install.sh` and `/install.ps1` retry transient download
+errors (#584, #588). It also ships the recipes merged since 2.5.13, among them
+MuJoCo 4.0.0 with its Python bindings, the viewer's GLFW and OpenGL bindings,
+and the Menagerie robot models.**
+
+- **The Windows binary is built to stay out of Microsoft Defender's way, and a
+  flagged build cannot ship (#609).** Defender quarantined
+  `cvcpkg-windows-x86_64.exe` 2.5.0, 2.5.12 and 2.5.13 as
+  `Trojan:Win32/Bearfoos.A!ml`, deleting it mid-run on users' machines and on
+  a Windows builder. Its event log showed static machine-learned signatures that
+  came and went with definitions updates (1.463.178, .204 and .229 flagged them;
+  .242 and later do not), raised when the exe was started. 2.5.13 shipped clean
+  and was flagged two days later.
+  - Windows builds compile PyInstaller's bootloader from source with MSVC instead
+    of shipping the prebuilt stub that every PyInstaller app, malware included,
+    shares. The build fails if the bootloader was not compiled.
+  - `cvcpkg.exe` carries a PE version resource: company, product, version,
+    description, copyright.
+  - `scripts/defender-scan.ps1` gates the Windows jobs of `cvcpkg-standalone`
+    and `build-cli-binary`: it updates the definitions, proves the scanner works
+    on the EICAR test file, drops the hosted runner's `C:\`/`D:\` scan
+    exclusions (which otherwise make every file look clean), and fails on any
+    detection.
+  - `defender-watch.yml` rescans the latest release's Windows binary every day,
+    so a definitions update that flags a shipped release shows up as a red run.
+  - cvcpkg CI's Docker integration job runs `compose up --no-build` and rebuilds
+    a backend image that vanished from the shared daemon on its isolated
+    builder, instead of failing on the default builder's
+    `lease "...": not found`.
+
+- **The pack gate rejects an RPATH that cannot work; 31 autotools recipes are
+  fixed and 20 of them rebuild.** An autotools recipe that exported
+  `LDFLAGS="... -Wl,-rpath,\$ORIGIN"` linked every library with the RPATH `RIGIN`:
+  `./configure` copies LDFLAGS into the Makefiles, where make reads `$ORIGIN` as the
+  empty variable `$O` plus `RIGIN`. Linux and FreeBSD packs mostly hid it by
+  rewriting `lib/*.so` with patchelf; NetBSD has no such pass (growing an object
+  adds a PT_LOAD that ld.elf_so refuses), so every NetBSD X11 library shipped
+  `RIGIN:/usr/pkg/lib` and a multi-hop chain loaded only through `LD_LIBRARY_PATH`
+  or pkgsrc's copy. The pass never covers `bin/` either: openssh's programs and
+  alsa-lib's `aserver` have it on Linux.
+  - `check_relocatable` (`linkage.elf_rpath_entry_problem`) fails the pack for an ELF
+    RUNPATH/RPATH entry that is neither absolute nor `$ORIGIN`-relative (`RIGIN`,
+    `lib`, `/../lib`) or is empty beside others, on every platform, and names
+    `cvc_make_origin_rpath` as the fix. No `linkage_allow` entry excuses it. Mach-O
+    is not judged.
+  - `recipes/_common/rewrite-install-paths.sh` gets `cvc_make_origin_rpath`, which
+    prints `-Wl,-rpath,\$$ORIGIN` (`$$` is make's `$`; the backslash keeps the shell
+    that runs the recipe line from expanding what make leaves). All 30 autotools
+    recipes with the bare spelling, and openssh, use it. Built on Linux, FreeBSD and
+    NetBSD: `RIGIN` before, `$ORIGIN` after, libtool's relink at install included.
+    `tests/unit/test_make_origin_rpath.py` drives a real make and fails if a
+    `./configure` recipe goes back to the bare spelling.
+  - Bumped because a published Linux, FreeBSD or NetBSD artifact has the entry:
+    alsa-lib, libice, libsm, libxcb, libxdamage, libxdmcp, libxext, libxi,
+    libxrender, libxshmfence, libxt, libxxf86vm, openssh, opusfile and the six
+    xcb-util recipes. Fixed in source, not bumped: libx11, libxcursor, libxinerama,
+    libxrandr, libxscrnsaver and libxtst (only their OpenBSD artifacts have it, where
+    `$ORIGIN` is inert and the installer bakes an absolute RPATH), and libfontenc,
+    libxfont2, pthread-stubs, xtrans and xcb-proto (clean everywhere, or no ELF
+    object). libffi had already dropped the flag.
+  - opusfile also builds with `ACLOCAL=true AUTOMAKE=true ...` (as libtool does): on the
+    dev OpenBSD builder `make` judged `aclocal.m4` out of date and died on
+    `missing: aclocal-1.16: not found`; the release tarball ships the generated files.
+  - Found by running the gate over every published package: python311, python312,
+    python313 and python313t on NetBSD and OpenBSD ship `libpython3*.so` with
+    `RIGIN/../lib` (harmless: a `$ORIGIN` entry follows it), and qhull on both with
+    `lib` (its CMakeLists gives each library `INSTALL_RPATH "lib"`). Both are fixed
+    in source (`build-python.sh` sets `$ORIGIN` on libpython; qhull's `build.sh`
+    patches the CMakeLists) and not bumped, so their next rebuild passes the gate.
+
+- **deploy-prod pushes only the recipes a deploy changed, and builders are
+  told about the new server before the recipes are pushed.** The recipe push
+  took 22-36 minutes on every deploy, and on 2026-10-31 and 2026-11-07 it
+  outlasted the job (cancelled at 50 minutes), which skipped
+  `notify-builders` and left the server with a partial recipe set.
+  - `scripts/changed_recipes.py` names the recipes whose bundle differs
+    between the previously deployed commit (the push event's `before`, or the
+    new `base_sha` dispatch input) and the one being deployed, including a
+    recipe's vendored source. It says "all" when `recipes/_common` changed
+    (every bundle carries it) or the base commit is unknown, which is a
+    dispatch without `base_sha`.
+  - `cvcpkg recipe push-all --only NAME` (repeatable) pushes just those.
+    `push-all` also uses one HTTP client for the whole run instead of one per
+    recipe (a TLS context and a connection each), reads `recipe.yaml` with
+    libyaml, and compresses bundles at gzip level 6 (the same size as 9 on
+    recipe text, less CPU). A full push on a loopback server went from 236 s
+    to 117 s.
+  - The builder notification is a step of the deploy job that runs right after
+    the WebSocket route check, ahead of the recipe push; the `notify-builders`
+    job is gone. The recipe push runs whenever both servers are up, is capped
+    at 30 minutes, and never fails the job.
+
+
+- **The registry keeps and serves each bundle's `requires_capabilities`.** A
+  recipe such as libcvc-cuda declares `provides: [libcvc]` and
+  `requires_capabilities: [cuda]`, and the bundle manifest carries both. The
+  server stored only `provides`, so `/v1/catalog` never served the capability
+  and the resolver's capability filter never fired. A dependency on `libcvc`
+  resolved to libcvc-cuda on hosts without CUDA whenever libcvc-cuda had the
+  higher version. On 2026-11-10 libcvc-cuda 3.7.13+cvc.1 was published two
+  hours before libcvc 3.7.13+cvc.2, and transfix/F2Dock#38's Linux CI installed
+  it in between; CMake configure failed because `cvc::cvc` links
+  `CUDA::cudart_static`.
+  - Migration 037 adds `packages.requires_capabilities` (a JSON list, `[]` by
+    default). `/v1/publish` takes it as a query parameter or multipart field,
+    `/v1/upload/init` as a query parameter or in its JSON body, and populate
+    copies it from upstream. `/v1/catalog` and `/v1/packages` serve it. An
+    entry that is not a non-empty name is a 422.
+  - `cvcpkg publish` sends it from the manifest, always in the query (it is
+    small, and a server without the field ignores it there).
+  - `POST /v1/admin/packages/{name}/{version}/backfill-deps` fills it,
+    fill-only like `provides`, and its `count` gains a `requires_capabilities`
+    key. `scripts/backfill_required_deps.py` derives it from the recipe that
+    built each version and takes `--recipes-path` for recipes kept in another
+    repository (libcvc's are in `cvcpkg/recipes`).
+  - On a host that has the capability, the resolver now ranks the CUDA provider
+    first, as it was written to. A machine with nvcc, or with an NVIDIA GPU and
+    driver, that installs something depending on `libcvc` gets libcvc-cuda even
+    when libcvc is newer; set `CVCPKG_CAPABILITIES=` to opt out. Fleet builds
+    are unaffected: a builder installs a recipe's deps by name, not through the
+    resolver.
+
+- **`/install.sh` retries transient download errors (#584).** It ran curl once per
+  request: the registry lookup, the bundle download, and the GitHub fallback's
+  release list, binary and `.sha256`. So one bad answer failed the install. On
+  2026-11-09, a 504 from GitHub's release CDN for `cvcpkg-macos-arm64.sha256`
+  failed two of libcvc's macOS recipe jobs this way.
+  - Every request passes `--retry 3 --retry-delay 2`. Where curl has them, it
+    also passes `--retry-connrefused` (curl 7.52+) and `--retry-all-errors`
+    (curl 7.71+, which also retries a transfer cut off midway). The script
+    probes for both, so an older curl runs it without them.
+  - The downloads no longer pass `--fail`. With it, the macOS runners' curl
+    reported that 504 as exit 56, a receive error, rather than 22. `--retry`
+    checks the HTTP status only of a transfer that ended 0 or 22, so adding it
+    alone would not have retried the 504. The script now checks the final
+    status itself.
+  - Without `--fail`, a 4xx counts as a finished transfer, which
+    `--retry-all-errors` does not retry. A 404 from the registry still falls
+    back to GitHub at once. A registry that stays down, or keeps failing,
+    still stops the install once the retries are spent.
+
+- **`/install.ps1` retries transient download errors too (#588).** Its five web calls
+  (the registry lookup, the GitHub release list, the bundle or the binary, and
+  the `.sha256`) each ran once.
+  - A new `Invoke-WithRetry` retries each one up to 3 times, 2 s apart, on HTTP
+    408, 429 or 5xx, or when no answer came at all: refused, reset, timed out,
+    or cut off midway. Any other 4xx is rethrown at once, so a 404 still falls
+    back to GitHub. It does not use `-MaximumRetryCount`, which Windows
+    PowerShell 5.1 lacks and which in PowerShell 7 retries every 4xx, 404
+    included.
+  - Each download is now checked against its sha256 inside the retry
+    (`Save-Verified`). Windows PowerShell 5.1's `Invoke-WebRequest -OutFile`
+    reports success for a body cut off midway, so only the checksum catches it.
+    A `.sha256` that holds no whole hash is retried the same way.
+  - A failed download now dies with `download failed: <url> (<reason>)`, as
+    `install.sh` does.
+
+- **Recipes merged since 2.5.13 (#579, #587, #590-#602, #604-#606, #610).**
+  - MuJoCo 4.0.0 (native, wasm and wasm-mt) and mujoco-core-cp312/cp313
+    (#595, #604, #605, #606); mujoco 4.0.0+cvc.2, whose `find_package(mujoco)`
+    works without OpenGL (#610); mujoco-menagerie 2026.11.2, the Menagerie robot
+    models (#598, #602); pyGLFW (glfw-cp312/cp313) and PyOpenGL
+    (pyopengl-cp311 to cp313t) for `mujoco.viewer` and `mujoco.Renderer`
+    (#599).
+  - `_common/env-linux.sh` exports `CMAKE_PREFIX_PATH` `:`-separated, so CMake
+    searches the deps prefix when the build prefix is separate (#601). The
+    wasm smoke tests find emsdk on the fleet (#594).
+  - New: cdt 2.0.1, shewchuk-predicates and nanoflann 2.0.1 (#597); gmp and
+    mpfr for wasm-mt (#592); shiboken6-cp311 and vtk-python-cp311 on macOS
+    (#590, #591).
+  - Fixes: glew cvc.3 exports no builder paths (#587); clapack, libiimod and
+    yaml declare their MSVC install layouts (#593, #596); cuda-toolkit retries
+    a download whose connection was reset (#600); glfw builds X11 only on
+    FreeBSD (#599); llvm20 cvc.5 links no optional host library into libLLVM
+    (#579).
+
+## v2.5.13
+
+**A release so every bundle a builder packs carries its upstream licence texts
+in `share/licenses/<name>/` (#576), with F2Dock's 50-recipe closure bumped to
+republish with them (#582); a fleet job's TMPDIR is short enough for a unix
+socket (#572); and python312 / python313 / python313t ship a byte-compiled
+stdlib again and link nothing from the BSD hosts (#570). No migration.**
+
+- **Builder: every bundle ships its upstream licence texts (#576).** A bundle
+  that is redistributed, inside an application or as a prefix copied
+  elsewhere, has to carry the licence texts of what it contains, and most
+  recipes never installed them. In a macos/arm64 prefix of F2Dock's closure
+  only eigen and libigl had `share/licenses/`.
+  - After every build, cvcpkg copies the source tree's top-level `LICENSE*`,
+    `LICENCE*`, `COPYING*` (gmp's `COPYINGv2` included), `COPYRIGHT*`,
+    `NOTICE*` and `UNLICENSE` files, plus a REUSE `LICENSES/` directory, into
+    `share/licenses/<name>/`, and the build log names them.
+  - New optional `package.license_files`: globs relative to the source root,
+    for texts kept elsewhere. An entry that matches nothing fails the build.
+    A recipe that installs `share/licenses/<name>/` itself is left alone.
+  - `pack --from-prefix` adds the same for a `vendored` recipe, into the
+    staged copy and the manifest only. libcvc and F2Dock publish this way.
+  - Recipe fixes: freetype and levmar name their texts; libiimod installs
+    IMOD's `COPYRIGHT`, `LGPL.txt` and `GPL-3.0.txt` from its pinned commit;
+    mingw-w64-runtime vendors the texts of the runtime DLLs it stages and
+    completes its `license:`.
+  - Published bundles gain the texts only when rebuilt at a new revision.
+
+- **Recipes: F2Dock's closure is bumped to rebuild with them (#582).** 50
+  recipes, each one revision above the highest published on any tuple.
+
+- **python312, python313 and python313t ship a byte-compiled stdlib again
+  (python312 cvc.24, python313 cvc.13, python313t cvc.15).** Their bundles built
+  on the fleet since 2026-10-19 (FreeBSD, NetBSD, OpenBSD), 2026-11-02 (linux
+  x86_64) and 2026-11-08 (python312 wasm and wasm-mt) have no stdlib `.pyc`:
+  python312 linux cvc.20 has 0 of 1,803 `.py` files compiled, against cvc.19's
+  1,774, and is 52 MB instead of 85. Each module compiles at its first import,
+  and at every import where the prefix is read-only.
+  - `make install` byte-compiles the stdlib with `compileall -j0`. From 3.12,
+    compileall starts its workers through multiprocessing's forkserver wherever
+    the default start method is fork, and the forkserver binds an AF_UNIX socket
+    under `$TMPDIR`. Since cvcpkg 2.5.2 (#398), a build's TMPDIR is in its work
+    dir. On the fleet that is
+    `/tmp/cvcpkg-builder/cvcpkg-job-<recipe>-<id>/cvcpkg-<recipe>-<id>/tmp`, so
+    the socket path is ~111 bytes, past Linux's 108 (104 on the BSDs).
+    compileall died with `OSError: AF_UNIX path too long`. CPython's Makefile
+    ignores a failed compileall, so the log showed only `Error 1 (ignored)`.
+  - `_common/build-python.sh` passes `COMPILEALL_OPTS=-j1`. A serial compile has
+    no worker pool, puts nothing in TMPDIR, and costs a few seconds.
+  - After `make install`, the build counts the stdlib `.py` files that have all
+    three `.pyc` (optimization levels 0, 1 and 2). Below 90%, it fails. A
+    complete install has 98-99%; the rest is test data that is not meant to
+    compile.
+  - Not affected: python311 (its compileall has no forkserver), macOS (spawn),
+    linux arm64 (built outside the fleet) and Windows (`PC\layout --precompile`).
+
+- **python312, python313 and python313t on FreeBSD and OpenBSD link nothing
+  from the build host's `/usr/local` (same revisions).** The builders' linkage
+  gate (cvcpkg 2.5.12) refused to pack them. `env-<platform>.sh` adds
+  `-L/usr/local/lib`, and the published bundles (python312 cvc.20, python313
+  cvc.11, python313t cvc.13) carry what it let in:
+  - `bin/python3.X` and `libpython3.X.so` need ports' `libintl.so.8`. configure
+    found it with `AC_CHECK_LIB([intl])`, and nothing uses it, since
+    `libintl.h` was already out of reach.
+  - On OpenBSD, python312's `bin/python3.12` needs the ports python's
+    `libpython3.12.so.0.0`, not its own `libpython3.12.so.1.0`. CPython links
+    the interpreter with LDFLAGS ahead of its own `-L. -lpython3.X`, and
+    OpenBSD's linker takes the first directory that has the library.
+  - On OpenBSD, `_blake2` needs ports' `libb2.so.0.0`. pkg-config searches
+    `/usr/local/lib/pkgconfig` by default.
+  - `_common/build-python.sh` drops `-L/usr/local/lib` on both platforms, sets
+    `PKG_CONFIG_LIBDIR` to the deps prefix as the cffi recipes do, and
+    configures with `ac_cv_lib_intl_textdomain=no` as on macOS. `_blake2`
+    builds its vendored copy. The interpreter's sysconfig `LDSHARED` no longer
+    carries `-L/usr/local/lib` into C extensions built against it. NetBSD's
+    `libintl.so.1` is in its base system and was not affected.
+
+- **python313 and python313t `_decimal` use CPython's bundled libmpdec on every
+  platform (same revisions).** From 3.13, configure defaults to
+  `--with-system-libmpdec` and takes a libmpdec wherever pkg-config or a plain
+  `-lmpdec` finds one. cvcpkg has no mpdecimal package. The published python313
+  cvc.11 and python313t cvc.13 `_decimal` on FreeBSD and NetBSD need the
+  host's `libmpdec.so.4` (ports, pkgsrc), and the builders' linkage gate
+  refused NetBSD's: pkgsrc's pkg-config finds `/usr/pkg/lib/pkgconfig/libmpdec.pc`.
+  `_common/build-python.sh` passes `--without-system-libmpdec` for every
+  platform, as it already did on macOS. That is 3.11's and 3.12's default.
+
+- **python312 cvc.23 (wasm, wasm-mt) packs on the fleet.** The first populate
+  of cvc.23 (run 42416701287) published neither column, so cvc.23 stays the
+  revision.
+  - wasm failed the pack's file check: the recipe declared `bin/pip3.12*` for
+    wasm and wasm-mt, and no wasm bundle has ever had it. `make install` runs
+    ensurepip with the native build python, which cannot write its own
+    site-packages, so pip went to the builder account's `~/.local` instead: once
+    there, every later build said "Requirement already satisfied", and the
+    account's `pip3` became a script run by a wasm `python3.12.js`. The wasm
+    columns now configure with `--with-ensurepip=no`, and python311, python312,
+    python313 and python313t no longer declare a wasm pip.
+  - wasm-mt's make died with `gmake: write error: stdout`. A node that emcc runs
+    sets O_NONBLOCK on the stdout or stderr pipe it inherits, and the flag is
+    shared by everything writing to that pipe. When the builder's reader fell
+    behind, make's next write failed with EAGAIN. On emscripten, make's output
+    now goes to a file, which is printed when make finishes.
+
+- **Builder: a fleet job's TMPDIR is short enough for a unix socket under it.**
+  Since cvcpkg 2.5.2 (#398), a POSIX build's TMPDIR is in its work dir. On the
+  fleet that is
+  `/tmp/cvcpkg-builder/cvcpkg-job-<recipe>-<id>/cvcpkg-<recipe>-<id>/tmp`: 79
+  bytes for python312, and more for a longer recipe name or under a
+  multi-server work dir's `cvcpkg-org/`. An AF_UNIX socket's path must fit
+  sun_path, 108 bytes on Linux and 104 on the BSDs with the NUL, and Python's
+  multiprocessing forkserver binds at TMPDIR + 32 bytes. That is how CPython's
+  `compileall -j0` failed (#570). Python 3.14 makes forkserver the default
+  start method, so pip builds and test suites would hit it next. Of the 3,099
+  POSIX build logs since 2026-10-19, only python312, python313 and python313t
+  print `AF_UNIX path too long`.
+  - `cvcpkg builder run` gives each job its own TMPDIR beside the job root,
+    `<work dir>/cvcpkg-t-<id>`: 18 bytes past the work dir whatever the recipe,
+    so 48 under `/tmp/cvcpkg-builder/cvcpkg-org`. It is on the same volume, and
+    it goes with the job. It is heartbeated and kept from the periodic gc while
+    the job runs, and removed with the job root. When a killed builder strands
+    one, `builder gc` and `scripts/reap-stale-build-dirs.sh` sweep it like a job
+    root. Every build in the job uses it, a locally built
+    `redistributable: false` dep included. Windows builders are unchanged.
+  - Other builds (`cvcpkg build`, `cvcpkg pack`) keep `<work dir>/tmp`. When it
+    leaves no room for the forkserver's socket, the build log now says
+    `cvcpkg: warning: TMPDIR is <n> bytes, too long for a unix socket under it`.
+
+## v2.5.12
+
+**A release so cvcpkg.org and pkg.tx.wtf stop storing a publish or a populate
+import over another row's archive (#556, #554), a mirror lifts its own stale
+yanks (#552), and builders run the pack gate's undeclared-library check
+(#547), which #551's 40 recipe fixes went in ahead of. No migration.**
+
+- **python312 cvc.23 (wasm, wasm-mt): the static libpython has its bundled
+  expat and SHA-2.** The wasm `lib/libpython3.12.a` (3.12.10+cvc.13) defined
+  the builtin `pyexpat` and `_sha2` modules but not the code they call: 52
+  `PyExpat_XML_*` symbols (CPython's bundled expat) and 12
+  `python_hashlib_Hacl_Hash_SHA2_*` symbols (HACL SHA-2). An app embedding it,
+  such as libcvc's pycvc_gl and ariglx-web wasm hosts, had to link with
+  `-sERROR_ON_UNDEFINED_SYMBOLS=0`. Then `xml.parsers.expat`,
+  `hashlib.sha256()` and `random.seed(str)` aborted the page.
+  - CPython links that code from `Modules/expat/libexpat.a` and
+    `Modules/_hacl/libHacl_Hash_SHA2.a`, which `make install` never puts in
+    libpython. `_common/build-python.sh` folds those objects into every
+    installed `libpython3.X*.a` on emscripten.
+  - cvc.11 already folded the HACL objects, but into the first archive `find`
+    returned. On the builder that was the copy in
+    `lib/python3.12/config-3.12-wasm32-emscripten/`, so `lib/`'s, the one
+    consumers link, still lacked SHA-2.
+  - After the fold, the build checks each archive with `llvm-nm`. A symbol from
+    a bundled library (`PyExpat_*`, `python_hashlib_*`, `mpd_*`) that the
+    archive leaves undefined now fails the build.
+  - python311, python313 and python313t share the script. Their wasm bundles
+    pick up the fix at their next revision.
+
+- **Server: `/v1/publish` no longer overwrites an archive another row stores.**
+  Publish named each archive after its coordinates and stored it over whatever
+  was there, but its duplicate check is per coordinate. A row at other
+  coordinates can have that name (dev's migration 036 relabelled rows
+  `none/none` and kept their `...-release-shared.tar.zst` names), and so can an
+  org's twin of a public package. On 2026-10-31 dev-builder-01b published six
+  relabelled traitlets/traittypes windows bundles again as `release/shared`,
+  and the relabelled rows were left serving the new bytes.
+  - Both publish paths, `/v1/publish` and the chunked
+    `/v1/upload/{id}/complete`, store such an archive under the sha-qualified
+    name populate uses (`<name>.<sha256[:16]>.tar.zst`). The name is chosen
+    before the row is inserted, so the row's `archive_url` names the file. A
+    free name is unchanged.
+  - When that name is another row's archive as well, the publish is refused
+    with a 409.
+
+- **Server: populate no longer overwrites an archive another row stores.**
+  Populate named each import's file after its coordinates and replaced
+  whatever was there. A row at other coordinates can have that name: dev's
+  migration 036 relabelled noarch rows `none/none` and kept their
+  `...-release-shared.tar.zst` names, and an org's package is named like a
+  public one. On 2026-10-31 populate re-imported cvcpkg.org's
+  `release/shared` rows under those names, so 1,443 live dev rows now serve
+  another build's bytes and fail `cvcpkg install`'s sha256 check.
+  - An import whose conventional name another row's archive has takes a name
+    qualified by its sha256 (`<name>.<sha256[:16]>.tar.zst`) and logs it.
+    Refusing would leave the coordinate unmirrored for good, over a row the
+    import cannot resolve.
+  - Populate moves the file in only after its row commits, as `/v1/publish`
+    does. Moving it first let an import that lost a race with a local publish
+    overwrite the winner's archive and then delete it.
+  - The mirror budget's eviction no longer unlinks an archive a surviving row
+    still stores.
+
+- **A mirror lifts its yank when upstream lists a vanished bundle again.**
+  Populate reconciliation yanks a mirrored bundle that upstream stops listing
+  without a tombstone, a yank meant to be recoverable. But a sync only lifted
+  yanks that recorded upstream's verdict (`upstream_yanked`), and this one
+  records none, so it stayed. On the dev cluster, migration 036 ran before
+  cvcpkg.org's: dev's relabelled none/none rows looked missing upstream, and
+  1,024 bundles cvcpkg.org serves stayed yanked there, numpy's build backends
+  flit-core, packaging, meson-python and pyproject-metadata among them.
+  - When upstream lists a bundle again, the reconciler now also lifts its own
+    yank: one whose newest yank or unyank event is the reconciler's. A yank
+    someone made after it stays (re-yanking a bundle that is already yanked
+    records no event and does not count). The first sync after the upgrade
+    lifts the stuck rows; there is no migration.
+  - A yank is lifted only if upstream lists the bytes the mirror holds
+    (sha256). Populate never re-imports a coordinate it holds, so after a nuke
+    and a republish a lift served the old bytes as live. Such a bundle now
+    stays yanked, and every sync logs it until it is nuked on the mirror.
+- **Pack gate: a library nothing declares fails the pack.** The relocatability
+  gate never checked an `@rpath/` load or a bare NEEDED name against anything.
+  So ffmpeg-lgpl 7.1.2+cvc.1 printed `relocatable OK` on macOS while it linked
+  `@rpath/libiconv.2.dylib`, which the shared pack-all prefix held and the
+  recipe never declared (#545). gettext linked `libiconv.so.2` on linux/arm64
+  the same way. Such a bundle fails to load on a clean machine.
+  - On every platform, once the job's deps prefix is known, a library an
+    object loads by name must be shipped by the bundle or its runtime closure,
+    or belong to the OS.
+  - Mach-O: every `@rpath/` load is checked, frameworks included. An object
+    that also searches an OS directory (`LC_RPATH /usr/lib/swift`) is not. A
+    weak load (`LC_LOAD_WEAK_DYLIB`) is optional, so it fails only when the
+    build prefix has the library.
+  - ELF: a bare NEEDED name fails when some other package in the build
+    prefix ships it. Packing natively on a BSD, it also fails when only the
+    host's ports or pkgsrc have it (`/usr/local/lib`, `/usr/pkg/lib`, or an
+    absolute RUNPATH into them). OpenBSD's ffmpeg-lgpl linked the ports
+    `libiconv.so.7.1` that way. These are never reported: the C library and
+    its loader, the compiler runtimes (gfortran's `lib64/libgcc_s.so.1`), the
+    GPU driver's GL/Vulkan libraries, Haiku's base libraries, and, when
+    packing natively, whatever the OS's own library directories hold.
+  - On OpenBSD, names match the way its `ld.so` matches them: `libfoo.so.X.Y`
+    is satisfied by `libfoo.so.X.Z` with Z ≥ Y, and an unversioned
+    `libfoo.so` by any version.
+  - When `cvcpkg install` installed a dependency from a bundle that carried
+    no manifest, it wrote one that lists no files. For such a dependency, a
+    deps-prefix library that no other manifest lists counts as possibly its.
+  - The error names the package that ships the library in the build prefix.
+  - `package.linkage_allow` now also takes the value the gate reports, or a
+    prefix of it (`@rpath/libvulkan.`, `libX11.so`), for a library the
+    consumer supplies. It still never excuses a builder path.
+  - Builders run the check only after a cvcpkg release.
+- **`cvcpkg install --no-deps`: the named bundles without their runtime deps.**
+  install always resolved a bundle's whole `required_deps` closure, so a bundle
+  whose deps are wrong could not be installed at all, and none could be tried on
+  its own. libcvc-examples-web 3.7.8+cvc.1 lists its 23 build deps as required,
+  two of them data bundles published for x86_64 only, so
+  `cvcpkg install libcvc-examples-web --platform wasm-mt` failed although the
+  gallery needs none of them.
+  - `--with-deps/--no-deps` (default `--with-deps`, as before) names the switch
+    as `cvcpkg build` does. `--no-deps` installs only the requested prebuilt
+    bundles, from the command line or `--from`, and prints each one's left-out
+    deps. A dep that is requested too, or provided by a pick, is installed.
+  - The picks must still accept one another's versions.
+  - It builds nothing from source: `--local` and `--fallback-to-source` are
+    refused with it, and a never-published recipe (the CUDA toolkit) stays
+    unresolved, since a source build needs its deps.
+  - The resolver takes `follow_deps=False` for it.
+
 ## v2.5.11
 
 **A release so builders carry the Haiku delegation fixes (#517) and label

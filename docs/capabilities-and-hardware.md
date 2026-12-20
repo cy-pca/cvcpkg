@@ -34,6 +34,23 @@ requires_capabilities: ["cuda"]
   So on a CUDA host, `torch-cp311-cuda` beats the plain build; elsewhere the
   CPU build wins by default.
 
+`cvcpkg install` adds one rule ahead of the rank: a variant already in the
+target prefix (by its lockfile) comes first. A prefix that holds the CPU
+`libcvc` keeps it when a later install depends on `libcvc`, even on a CUDA
+host, and the install says so:
+
+```
+cvcpkg: libcvc: using libcvc, already in the prefix, over libcvc-cuda (uninstall libcvc first to switch)
+```
+
+Versions keep their order within that variant, so it still upgrades in place.
+Only when no version of it fits the request is the next variant picked, and
+then the conflict check refuses it, because two providers of a slot cannot
+share a prefix (see [mutual-exclusion.md](mutual-exclusion.md)). To switch
+variants, uninstall the one in the prefix first, or use a fresh prefix. Before
+this rule, a CUDA host put `libcvc-cuda` over the CPU `libcvc` and the
+lockfile listed both.
+
 If a name is requested and *every* candidate was filtered out, the resolver
 fails with the missing capabilities spelled out:
 
@@ -109,6 +126,35 @@ advertising. On linux, builders
 additionally advertise the glibc floors they can produce for (a 2.35 machine
 satisfies the 2.35, 2.38 and 2.39 floors); those names are builder-only and
 never part of the install-side set.
+
+### x86-64 levels (`build.min_cpu`)
+
+Builders on x86_64 hosts also advertise the x86-64 psABI levels their CPU
+satisfies: `x86-64-v2` (SSE4.2), `x86-64-v3` (AVX2, FMA, F16C, BMI, MOVBE) and
+`x86-64-v4` (AVX-512). Each level includes the ones below, so a v4 host
+advertises all three. Linux reads them from `/proc/cpuinfo` and macOS from
+`sysctl machdep.cpu.*`; `CVCPKG_HOST_CPU_FLAGS` overrides the flags for tests.
+A host whose flags can't be read (Windows, for now) advertises none.
+
+A recipe whose build runs code compiled for a newer CPU than the baseline
+declares the level it needs:
+
+```yaml
+build:
+  min_cpu:
+    x86_64: x86-64-v3   # Dr.Jit/Mitsuba: -march=haswell, imported by stubgen
+```
+
+submit-dag adds that level to the recipe's x86_64 jobs, and to its noarch jobs
+when the noarch build target is x86_64, so the scheduler only dispatches them to
+a builder that advertises it. Without it, those jobs die with SIGILL mid-build
+on an older host (a Sandy or Ivy Bridge Xeon). Like glibc floors, levels are
+builder-only: they never enter the install-side set, so declaring one changes
+nothing for consumers. Unlike the floor, an unknown CPU is never excused. A
+builder that advertises no level, such as an agent older than this field, does
+not get these jobs, so submit-dag skips the combination when no registered
+builder can serve it. `cvcpkg builds submit-dag --online-only`, as the dev
+cluster's PR check runs it, skips it when no *online* builder can.
 
 ### Held jobs and `unschedulable`
 

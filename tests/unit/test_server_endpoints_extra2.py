@@ -207,6 +207,10 @@ class TestAdminSettingsUpdate:
         # test's publish fail with 413 "global cache storage limit exceeded".
         for name in ("GLOBAL_CACHE_STORAGE_LIMIT_BYTES", "ORG_STORAGE_LIMIT_BYTES"):
             monkeypatch.setattr(app_module, name, getattr(app_module, name))
+        # The in-memory PATCH also marks the setting's source "runtime".
+        monkeypatch.setattr(
+            app_module, "_SERVER_SETTING_SOURCES", dict(app_module._SERVER_SETTING_SOURCES)
+        )
 
         c, admin = env["client"], env["admin"]
         ok = c.patch(
@@ -216,7 +220,21 @@ class TestAdminSettingsUpdate:
         )
         assert ok.status_code == 200
         assert ok.json()["updated"]["global_cache_storage_limit_bytes"] == 1024
+        # No database here: the change is in memory only, as it always was.
+        assert ok.json()["persisted"] is False
         assert app_module.GLOBAL_CACHE_STORAGE_LIMIT_BYTES == 1024
+        got = c.get("/v1/admin/settings", headers=_auth(admin)).json()
+        assert got["persistent"] is False
+        assert got["settings"]["global_cache_storage_limit_bytes"]["source"] == "runtime"
+        # ...so there is no stored value for null to drop.
+        assert (
+            c.patch(
+                "/v1/admin/settings",
+                json={"global_cache_storage_limit_bytes": None},
+                headers=_auth(admin),
+            ).status_code
+            == 422
+        )
         # Negative and empty bodies are both rejected.
         assert (
             c.patch(

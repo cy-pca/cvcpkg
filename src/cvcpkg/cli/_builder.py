@@ -183,6 +183,29 @@ def _dep_version_specs(depends: dict | None, platform: str) -> dict[str, list[st
     return specs
 
 
+def _host_tool_names(depends: dict | None, platform: str) -> list[str]:
+    """The ``depends.host_tools`` names a job for *platform* declares, in order.
+
+    Entries scoped to other platforms are skipped, as ``_extract_dep_names``
+    skips them: a dep's ``platforms`` names the jobs it serves, so a cross job
+    picks its host tools by its TARGET even though they install for the host.
+    """
+    names: list[str] = []
+    for dep in (depends or {}).get("host_tools", []) or []:
+        if isinstance(dep, str):
+            name = dep
+        elif isinstance(dep, dict):
+            plats = dep.get("platforms")
+            if plats and platform not in plats:
+                continue
+            name = dep.get("name") or ""
+        else:
+            continue
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def _rows_satisfying(pkgs: list[dict], specs: list[str]) -> list[dict]:
     """The catalog rows (order kept) whose version meets every constraint in *specs*.
 
@@ -2177,6 +2200,53 @@ def _stop_requested(stop: Callable[[], bool] | None, what: str) -> bool:
     return False
 
 
+def _ignore_sigpipe() -> Callable[[], None]:
+    """Make a write to a closed socket or pipe raise in the builder, not kill it.
+
+    The cvcpkg CLI restores SIGPIPE's default action for every command
+    (``cli._restore_default_sigpipe``), so ``cvcpkg recipes | head`` ends
+    quietly like a Unix filter.  ``builder run`` is no filter: it is a
+    long-lived network client, and with the default action any write to a
+    connection its peer has reset ends the whole process -- every build in it,
+    with nothing reported to the server.  Python's sockets do not pass
+    MSG_NOSIGNAL; Python relies on SIGPIPE being ignored, as it is by default.
+
+    Dev job 25560 (grpc, netbsd, 2026-11-27): the server dropped the worker's
+    WebSocket ("keepalive ping timeout") and the worker went on writing to the
+    server -- the build log it streams with each 8 KiB of output (a pooled
+    keep-alive connection), heartbeats, the next-job poll, the socket's close
+    frame -- and one of those writes met a reset connection.  The worker died
+    of signal 13 (the fleet log: ``exited (code -13)``), at ``[652/1760]`` of
+    the build per the server's copy of its log.  Every one of those writes is
+    already inside an ``except Exception`` that keeps the builder going; with
+    SIGPIPE ignored the write raises BrokenPipeError into it instead.
+
+    Build and test scripts are unaffected: ``subprocess`` restores SIGPIPE's
+    default action in every child it starts (``restore_signals``).  Returns a
+    callable that puts the previous action back.  A no-op where there is no
+    SIGPIPE (Windows) or off the main thread.
+    """
+    import signal
+
+    sigpipe = getattr(signal, "SIGPIPE", None)
+    if sigpipe is None:
+        return lambda: None
+    try:
+        previous = signal.signal(sigpipe, signal.SIG_IGN)
+    except (ValueError, OSError):  # not the main thread
+        return lambda: None
+
+    def _restore() -> None:
+        if previous is None:  # not installed from Python: nothing to put back
+            return
+        try:
+            signal.signal(sigpipe, previous)
+        except (ValueError, OSError, TypeError):
+            pass
+
+    return _restore
+
+
 def _pip_install(
     checkout: Path,
     found: str,
@@ -2447,11 +2517,19 @@ def builder_run(
 
     httpx = require_httpx("builder")
 
+    # Before anything talks to the server: see _ignore_sigpipe.  Put back
+    # when this command ends, for whatever embeds the CLI (tests, a parent).
+    _restore_sigpipe = _ignore_sigpipe()
+    _sigpipe_ctx = click.get_current_context(silent=True)
+    if _sigpipe_ctx is not None:
+        _sigpipe_ctx.call_on_close(_restore_sigpipe)
+
     from cvcpkg import proctree
     from cvcpkg.builder import (
         Recipe,
         build_recipe,
         pack_recipe,
+        sets_build_tmpdir,
     )
     from cvcpkg.platform import detect_arch, detect_platform
     from cvcpkg.tokenenv import SCRUB_NAMES_ENV, scrub_token_env, split_names
@@ -2495,21 +2573,6 @@ def builder_run(
         # daily clean, tmpwatch) can later delete it out from under us; each job
         # re-ensures it before mkdtemp (see _execute_job).
         work_root.mkdir(parents=True, exist_ok=True)
-        # Reclaim job dirs stranded by a PREVIOUS incarnation.  _execute_job
-        # removes its own tree in a finally, but that never runs when the
-        # builder is killed mid-job -- which is what every deploy restart does,
-        # so the leak grows until a build dies with ENOSPC (28 GiB on the dev
-        # cluster, 2026-08-02).  Anything here at startup is an orphan: the
-        # single-instance pidfile guard means no other builder shares this work
-        # dir, and this process owns nothing yet -- so no age heuristic.
-        from cvcpkg.builder_gc import sweep_work_dir
-
-        _startup_gc = sweep_work_dir(work_root)
-        if _startup_gc:
-            click.echo(
-                f"cvcpkg-builder: reclaimed {_startup_gc.removed} orphaned job "
-                f"dir(s), {_startup_gc.freed_mib:.0f} MiB"
-            )
     # Under the work dir when there is one (the volume the builder measures and
     # sweeps; builder_gc never deletes this name), not the system temp dir.
     cache_dir = (
@@ -2530,33 +2593,6 @@ def builder_run(
         with _recipe_fetch_locks_guard:
             return _recipe_fetch_locks.setdefault(name, threading.Lock())
 
-    # -- Daemonize -------------------------------------------
-    import os as _os
-
-    pid_path = (
-        Path(pidfile)
-        if pidfile
-        else (work_root or Path(tempfile.gettempdir())) / "cvcpkg-builder.pid"
-    )
-
-    if daemon:
-        import sys as _sys
-
-        if _sys.platform == "win32":
-            raise click.ClickException("--daemon is not supported on Windows.")
-
-        click.echo(f"cvcpkg-builder: daemonizing (pidfile {pid_path})...")
-        if _os.fork() > 0:
-            raise SystemExit(0)
-        _os.setsid()
-        if _os.fork() > 0:
-            raise SystemExit(0)
-        devnull = _os.open(_os.devnull, _os.O_RDWR)
-        _os.dup2(devnull, _sys.stdin.fileno())
-        _os.dup2(devnull, _sys.stdout.fileno())
-        _os.dup2(devnull, _sys.stderr.fileno())
-        _os.close(devnull)
-
     # -- Single-instance guard -------------------------------
     # The builder must be a singleton per host.  A second concurrent
     # ``cvcpkg builder run`` would register a duplicate builder, race on the
@@ -2564,14 +2600,15 @@ def builder_run(
     # "a ton of cvcpkg processes".  If the pidfile names a still-live builder,
     # refuse to start; a stale pidfile (dead PID, or PID recycled by an
     # unrelated program) is silently reclaimed.
+    import os as _os
+
     from cvcpkg.selfexec import is_frozen
 
-    if is_frozen():
-        # What an earlier registry self-update left: a binary moved aside on
-        # Windows, a download interrupted part-way.
-        from cvcpkg.registry_update import remove_stale_binaries
-
-        remove_stale_binaries(_running_binary())
+    pid_path = (
+        Path(pidfile)
+        if pidfile
+        else (work_root or Path(tempfile.gettempdir())) / "cvcpkg-builder.pid"
+    )
 
     def _pid_is_live_builder(pid: int) -> bool:
         if pid <= 0 or pid == _os.getpid():
@@ -2606,20 +2643,87 @@ def builder_run(
             return True
         return True
 
-    pid_path.parent.mkdir(parents=True, exist_ok=True)
-    if pid_path.exists():
+    def _refuse_if_running() -> None:
+        if not pid_path.exists():
+            return
         try:
-            _existing_pid = int(pid_path.read_text().strip() or "0")
+            existing_pid = int(pid_path.read_text().strip() or "0")
         except ValueError:
-            _existing_pid = 0
-        if _pid_is_live_builder(_existing_pid):
+            existing_pid = 0
+        if _pid_is_live_builder(existing_pid):
             raise click.ClickException(
-                f"another cvcpkg builder is already running (pid {_existing_pid}, "
+                f"another cvcpkg builder is already running (pid {existing_pid}, "
                 f"pidfile {pid_path}); refusing to start a second instance. "
                 f"Stop it first, or delete the pidfile if it is stale."
             )
         pid_path.unlink(missing_ok=True)  # stale - reclaim it
+
+    # Before the startup sweep below, which deletes every job dir in the work
+    # dir: a second ``builder run`` pointed at a live builder's work dir must
+    # refuse before it removes that builder's in-flight jobs, not after.  And
+    # before daemonizing, so that a refused ``--daemon`` start fails in the
+    # foreground, where its message and exit status are seen -- not in a
+    # detached child writing to /dev/null while the parent exits 0.
+    _refuse_if_running()
+
+    if work_root is not None:
+        # Reclaim job dirs stranded by a PREVIOUS incarnation.  _execute_job
+        # removes its own tree in a finally, but that never runs when the
+        # builder is killed mid-job -- which is what every deploy restart does,
+        # so the leak grows until a build dies with ENOSPC (28 GiB on the dev
+        # cluster, 2026-08-02).  Anything here at startup is an orphan: the
+        # guard above found no live builder holding this work dir, and this
+        # process owns nothing yet -- so no age heuristic.  Swept before
+        # daemonizing, so that the line below reaches the terminal (or the
+        # journal of a Type=forking unit): a daemon's output goes to /dev/null.
+        from cvcpkg.builder_gc import sweep_work_dir
+
+        _startup_gc = sweep_work_dir(work_root)
+        if _startup_gc:
+            click.echo(
+                f"cvcpkg-builder: reclaimed {_startup_gc.removed} orphaned job "
+                f"dir(s), {_startup_gc.freed_mib:.0f} MiB"
+            )
+
+    # -- Daemonize -------------------------------------------
+    if daemon:
+        import sys as _sys
+
+        if _sys.platform == "win32":
+            raise click.ClickException("--daemon is not supported on Windows.")
+
+        click.echo(f"cvcpkg-builder: daemonizing (pidfile {pid_path})...")
+        if _os.fork() > 0:
+            raise SystemExit(0)
+        _os.setsid()
+        if _os.fork() > 0:
+            raise SystemExit(0)
+        devnull = _os.open(_os.devnull, _os.O_RDWR)
+        _os.dup2(devnull, _sys.stdin.fileno())
+        _os.dup2(devnull, _sys.stdout.fileno())
+        _os.dup2(devnull, _sys.stderr.fileno())
+        _os.close(devnull)
+
+    if is_frozen():
+        # What an earlier registry self-update left: a binary moved aside on
+        # Windows, a download interrupted part-way.
+        from cvcpkg.registry_update import remove_stale_binaries
+
+        remove_stale_binaries(_running_binary())
+
+    # Claim the pidfile, from the process that will own it (--daemon's forks
+    # changed the PID).  Checked again right before the write: the sweep above
+    # can take a while, and a builder started meanwhile may hold it by now.
+    _refuse_if_running()
+    pid_path.parent.mkdir(parents=True, exist_ok=True)
     pid_path.write_text(str(_os.getpid()))
+
+    # The jobs this builder holds, on disk beside the pidfile's default, so
+    # that a restarted builder can fail the ones its previous process never
+    # reported (see cvcpkg.builder_claims and _report_stranded_claims).
+    from cvcpkg.builder_claims import ClaimLedger
+
+    claims = ClaimLedger(work_root or Path(tempfile.gettempdir()), server=base, builder=name)
 
     # -- Build cross-platform/arch pairs ---------------------
     _cross_arch_defaults = {
@@ -2671,6 +2775,16 @@ def builder_run(
             advertised_caps |= builder_capabilities(_g)
             if _g is not None:
                 click.echo(f"cvcpkg-builder: host glibc {format_version(_g)}")
+
+        # x86-64 levels this CPU satisfies (x86_64 hosts only).  Builder-only
+        # like the floors: a recipe's build.min_cpu routes its jobs here, and a
+        # consumer never sees them.  See cvcpkg/cpu.py.
+        from cvcpkg.cpu import builder_capabilities as _cpu_levels
+
+        _levels = _cpu_levels()
+        advertised_caps |= _levels
+        if _levels:
+            click.echo(f"cvcpkg-builder: CPU levels {', '.join(sorted(_levels))}")
 
     # -- Advertised free disk --------------------------------
     # A capability is a yes/no property of the host, so it is probed once.
@@ -3298,15 +3412,18 @@ def builder_run(
             except Exception:
                 pass  # best-effort log streaming
 
-    def _recipe_depends(recipe_dir: Path) -> dict:
-        """The ``depends`` block of the recipe in *recipe_dir* ({} if none)."""
+    def _recipe_doc(recipe_dir: Path) -> dict:
+        """The parsed recipe.yaml in *recipe_dir* ({} if none)."""
         import yaml as _yaml
 
         recipe_yaml = recipe_dir / "recipe.yaml"
         if not recipe_yaml.is_file():
             return {}
-        data = _yaml.safe_load(recipe_yaml.read_text()) or {}
-        return data.get("depends") or {}
+        return _yaml.safe_load(recipe_yaml.read_text()) or {}
+
+    def _recipe_depends(recipe_dir: Path) -> dict:
+        """The ``depends`` block of the recipe in *recipe_dir* ({} if none)."""
+        return _recipe_doc(recipe_dir).get("depends") or {}
 
     def _extract_dep_names(
         recipe_dir: Path,
@@ -3328,11 +3445,32 @@ def builder_run(
                     names.append(dep["name"])
         return names
 
+    def _host_tools_for_host(
+        recipe_dir: Path, target_platform: str, log_cb: Callable[[str], None]
+    ) -> list[str]:
+        """The host tools a cross job for *target_platform* installs for this host.
+
+        The recipe's ``depends.host_tools`` (:func:`_host_tool_names`), less any
+        cross toolchain (a recipe with a ``cross_toolchain`` block, emsdk):
+        :func:`_install_cross_toolchains` installs those, with their own env.
+        """
+        names: list[str] = []
+        for name in _host_tool_names(_recipe_depends(recipe_dir), target_platform):
+            try:
+                if _recipe_doc(_fetch_recipe(name)).get("cross_toolchain"):
+                    continue
+            except Exception:
+                # No recipe to read: the catalog lookup decides, as for any dep.
+                pass
+            names.append(name)
+        return names
+
     def _resolve_transitive_deps(
         recipe_dir: Path,
         job_platform: str,
         log_cb: Callable[[str], None],
         pins: dict[str, list[tuple[str, str]]] | None = None,
+        host_tools_of: str = "",
     ) -> list[str]:
         """The dependencies to install for building the recipe in *recipe_dir*.
 
@@ -3354,18 +3492,31 @@ def builder_run(
         When *pins* is given, it is filled with every version constraint the
         recipes put on the deps followed: name -> [(constraint, recipe that
         set it)].  _install_deps installs only versions that meet all of them.
+
+        *host_tools_of*, when set, is a cross job's target platform, and the
+        result is instead the closure of the recipe's ``depends.host_tools``
+        for *job_platform*, the build machine (:func:`_host_tool_names`): the
+        tools the build runs here, with the runtime deps they run with.
         """
         all_roles = ("runtime", "build", "host_tools")
 
-        def add_pins(rdir: Path, owner: str, roles: tuple[str, ...]) -> None:
+        def add_pins(
+            rdir: Path, owner: str, roles: tuple[str, ...], plat: str = job_platform
+        ) -> None:
             if pins is None:
                 return
             depends = {k: v for k, v in _recipe_depends(rdir).items() if k in roles}
-            for dep, specs in _dep_version_specs(depends, job_platform).items():
+            for dep, specs in _dep_version_specs(depends, plat).items():
                 pins.setdefault(dep, []).extend((spec, owner) for spec in specs)
 
-        add_pins(recipe_dir, recipe_dir.name, all_roles)
-        direct = _extract_dep_names(recipe_dir, job_platform)
+        if host_tools_of:
+            # Entries are scoped to the job they serve, so the target picks
+            # them (and their pins); what lies beneath resolves for this host.
+            add_pins(recipe_dir, recipe_dir.name, ("host_tools",), host_tools_of)
+            direct = _host_tools_for_host(recipe_dir, host_tools_of, log_cb)
+        else:
+            add_pins(recipe_dir, recipe_dir.name, all_roles)
+            direct = _extract_dep_names(recipe_dir, job_platform)
         if not direct:
             return []
 
@@ -3439,11 +3590,17 @@ def builder_run(
         job_link: str,
         log_cb: Callable[[str], None],
         implicit: tuple[str, ...] = (),
+        tmp_dir: Path | None = None,
+        host_tools_of: str = "",
     ) -> None:
         """Download and install runtime dependencies into *prefix*.
 
         *implicit* names packages the builder itself needs in *prefix*
         whatever the recipe declares (cvcpkg's patchelf); they install first.
+        *tmp_dir* is the TMPDIR of any dep built here (the job's own).
+        *host_tools_of*, a cross job's target platform, installs the recipe's
+        host tools for *job_platform* (this host) instead of its deps
+        (:func:`_resolve_transitive_deps`).
 
         Resolves the full transitive dependency closure, then queries
         the server catalog for each dep, downloads the matching
@@ -3458,7 +3615,9 @@ def builder_run(
         plausibly do without.
         """
         pins: dict[str, list[tuple[str, str]]] = {}
-        dep_names = _resolve_transitive_deps(recipe_dir, job_platform, log_cb, pins)
+        dep_names = _resolve_transitive_deps(
+            recipe_dir, job_platform, log_cb, pins, host_tools_of=host_tools_of
+        )
         dep_names = [n for n in implicit if n not in dep_names] + dep_names
         if not dep_names:
             return
@@ -3604,6 +3763,7 @@ def builder_run(
                     prefix=prefix,
                     work_dir_root=prefix.parent,
                     log_callback=log_cb,
+                    tmp_dir=tmp_dir,
                 )
             except Exception as exc:
                 raise RuntimeError(
@@ -4011,7 +4171,7 @@ def builder_run(
             click.echo(f"  [{job_id}] claim error: {exc}", err=True)
             return False
 
-    def _report_job(job_id: int, verb: str, fields: dict) -> str:
+    def _report_job(job_id: int, verb: str, fields: dict, *, identity: dict | None = None) -> str:
         """Tell the server a job finished (*verb* ``complete``) or failed (``fail``).
 
         Returns ``"ok"`` (the server took it), ``"refused"`` (it answered 4xx:
@@ -4025,8 +4185,14 @@ def builder_run(
         server (it answers 200 with the job as it stands).  Before this, a
         timeout on /complete -- after the bundle was published -- fell into
         the job's own failure handler and reported a good build as failed.
+
+        *identity* names the reporter as the job's claim did, when that was
+        not this process (_report_stranded_claims); by default, job_identity.
         """
         payload = {**fields, **job_identity}
+        if identity:
+            # A previous process's claim: named as that claim named it.
+            payload = {**fields, **identity}
         why = ""
         for attempt in range(_REPORT_ATTEMPTS):
             if attempt:
@@ -4058,6 +4224,45 @@ def builder_run(
             err=True,
         )
         return "lost"
+
+    def _report_stranded_claims() -> None:
+        """Fail the jobs a previous process of this builder claimed and never reported.
+
+        Runs once, after registration and before this process takes any work.
+        Such a job is ``running`` here as far as the server knows, and nothing
+        will ever finish it: its build died with that process, and the startup
+        sweep has just removed what was left of its work dir.  A supervisor
+        restarts a dead worker within seconds, under the same builder row, so
+        the server never sees the builder go offline and only the build
+        timeout (2 h by default) would end the job -- with every dependent in
+        its DAG waiting that long, to be cancelled (dev job 25560).  A failure
+        report ends it now and cancels its dependents with it.
+
+        Each job is reported under the identity its claim used.  A record whose
+        report the server refused (the job already finished, timed out or moved
+        on) is dropped as well; one whose report got no answer is kept, for the
+        next start.
+        """
+        for rec in claims.stranded():
+            job_id = rec["job_id"]
+            recipe = rec.get("recipe") or "this job"
+            prev = f"pid {rec['pid']}" if rec.get("pid") else "its previous process"
+            error_message = (
+                f"builder {name} restarted while running this job: its previous process "
+                f"({prev}) stopped mid-job without reporting it, so the build of "
+                f"{recipe} was lost and nothing was published. Retry the job to build it."
+            )
+            click.echo(
+                f"  [{job_id}] {recipe}: claimed by this builder's previous process "
+                f"({prev}), never reported; reporting it failed"
+            )
+            outcome = _report_job(
+                job_id, "fail", {"error_message": error_message}, identity=rec["identity"]
+            )
+            if outcome != "lost":
+                claims.forget(job_id)
+            if outcome == "refused":
+                click.echo(f"  [{job_id}] the server had already ended it; nothing to do")
 
     def _execute_job(job: dict) -> None:
         """Execute a single build job.  The slot is released by the calling
@@ -4101,11 +4306,16 @@ def builder_run(
             return
         with jobs_lock:
             claimed_job_ids.add(job_id)
+            claim_identity = dict(job_identity)
+        # Until the finally below forgets it: a builder that dies before then
+        # leaves the record, and its next process fails the job at startup.
+        claims.record(job_id, identity=claim_identity, recipe=recipe_name)
 
         error_message = ""
         archive_path: Path | None = None
         dep_prefix: Path | None = None
         job_root: Path | None = None
+        job_tmp: Path | None = None
         try:
             # Checkpoints like this one end a job the server is done with
             # (_abandon_job) between steps; a running build is killed.
@@ -4147,14 +4357,29 @@ def builder_run(
             # sibling variant's still-in-use work dir mid-build, which raised
             # FileNotFoundError at staging.mkdir() in the losing variant.
             job_root = Path(tempfile.mkdtemp(prefix=f"cvcpkg-job-{recipe_name}-", dir=work_root))
+            # The job's TMPDIR, beside the job root rather than inside it.  Inside,
+            # <work_root>/cvcpkg-job-<recipe>-<id>/cvcpkg-<recipe>-<id>/tmp is 79
+            # bytes for python312, more for a longer name or under the
+            # multi-server cvcpkg-org/ layer, and a unix socket under it does not
+            # fit sun_path (108 bytes on Linux, 104 on the BSDs): compileall's
+            # forkserver binds at TMPDIR + 32, so the python312/313/313t bundles
+            # built here since cvcpkg 2.5.2 shipped without stdlib .pyc.  This is
+            # the work root + 18 whatever the recipe, on the same volume, and goes
+            # with the job: watched, kept and removed alongside job_root, and
+            # swept like one when a killed builder strands it
+            # (builder_gc._JOB_ROOT_PREFIXES).
+            if sets_build_tmpdir():
+                job_tmp = Path(tempfile.mkdtemp(prefix="cvcpkg-t-", dir=work_root))
+            job_dirs = [d for d in (job_root, job_tmp) if d is not None]
             with jobs_lock:
-                active_job_roots.add(job_root)
+                active_job_roots.update(job_dirs)
             # active_job_roots only protects this tree from *our own* periodic
             # gc.  The fleet's disk reaper runs from the deploy workflow, in
             # another process and possibly as another user, and can only judge
             # by what it can stat.  Publish liveness so it can tell a running
             # job from one stranded by a SIGKILL. (cvcpkg/heartbeat.py)
-            heartbeat_watch(job_root, label=recipe_name)
+            for d in job_dirs:
+                heartbeat_watch(d, label=recipe_name)
             dep_prefix = Path(
                 tempfile.mkdtemp(prefix=f"cvcpkg-prefix-{recipe_name}-", dir=job_root)
             )
@@ -4184,6 +4409,7 @@ def builder_run(
                 dep_link,
                 log_cb,
                 implicit=implicit,
+                tmp_dir=job_tmp,
             )
 
             # 3a-2. Install cross-toolchains (e.g. emsdk for wasm)
@@ -4196,6 +4422,42 @@ def builder_run(
                     prefix=dep_prefix,
                     log_cb=log_cb,
                     cache_dir=work_root,
+                )
+
+            # 3a-3. A cross build's host tools, for THIS machine.  The deps
+            # above resolve depends.host_tools for the target like any dep, so
+            # vtk-python-cp312's python312 arrives as its wasm bundle (the target
+            # libpython) and cmake/ninja not at all: nothing native, which VTK's
+            # wrapping configure needs (a native python3.12).  Install them for
+            # the host into their own prefix (CVC_HOST_PREFIX, bin/ first on
+            # PATH), as a local `cvcpkg build` does (builder._collect_host_tools),
+            # not into dep_prefix: one recipe's native and target bundles overlap
+            # (include/python3.12/pyconfig.h).  Not for a build delegated to
+            # another machine (winhost, haikuhost): these tools run here only.
+            from cvcpkg import haikuhost as _haikuhost
+            from cvcpkg import winhost as _winhost
+
+            host_prefix: Path | None = None
+            if (
+                host_plat
+                and not _winhost.should_delegate(job_platform, host_plat)
+                and not _haikuhost.should_delegate(job_platform, host_plat)
+                and _host_tool_names(_recipe_depends(recipe_dir), job_platform)
+            ):
+                host_prefix = Path(
+                    tempfile.mkdtemp(prefix=f"cvcpkg-host-{recipe_name}-", dir=job_root)
+                )
+                log_cb(f"  Host tools for {host_plat}/{arch} (CVC_HOST_PREFIX={host_prefix}):\n")
+                _install_deps(
+                    recipe_dir,
+                    host_prefix,
+                    host_plat,
+                    arch,
+                    "release",
+                    "shared",
+                    log_cb,
+                    tmp_dir=job_tmp,
+                    host_tools_of=job_platform,
                 )
 
             # 3b. Build + package (output dir under the per-job root)
@@ -4214,6 +4476,8 @@ def builder_run(
                     log_callback=log_cb,
                     host_platform=host_plat,
                     cross_toolchain_env=cross_env or None,
+                    tmp_dir=job_tmp,
+                    host_prefix=host_prefix,
                 )
                 _stream_log(
                     job_id,
@@ -4291,28 +4555,33 @@ def builder_run(
             click.echo(f"  [{job_id}] Failed: {recipe_name} - {exc}{suffix}", err=True)
 
         finally:
-            # Remove exactly this job's isolated tree (dep prefix, build work
-            # dir, and output dir all live under job_root). Do NOT glob
-            # cvcpkg-<recipe>-* across the shared work_root — concurrent
-            # variant jobs of the same recipe would delete each other's
-            # live work dirs (the FileNotFoundError-at-staging bug).
-            if job_root is not None:
+            # Remove exactly this job's isolated trees (dep prefix, build work
+            # dir, and output dir all live under job_root; job_tmp is its
+            # TMPDIR). Do NOT glob cvcpkg-<recipe>-* across the shared
+            # work_root — concurrent variant jobs of the same recipe would
+            # delete each other's live work dirs (the
+            # FileNotFoundError-at-staging bug).
+            for scratch in (job_root, job_tmp):
+                if scratch is None:
+                    continue
                 with jobs_lock:
-                    active_job_roots.discard(job_root)
-                heartbeat_unwatch(job_root)
-                if job_root.is_dir():
+                    active_job_roots.discard(scratch)
+                heartbeat_unwatch(scratch)
+                if scratch.is_dir():
                     # Not rmtree(ignore_errors=True): on Windows that left every
                     # job root holding a read-only file (all of perl-src) in place,
                     # 7,738 files per job, without a word (sandipaws, 2026-10-19).
                     from cvcpkg.builder_gc import remove_tree
 
-                    leftover = remove_tree(job_root)
+                    leftover = remove_tree(scratch)
                     if leftover:
                         click.echo(
-                            f"  [{job_id}] could not remove {job_root}: {leftover[0]}"
+                            f"  [{job_id}] could not remove {scratch}: {leftover[0]}"
                             f"{f' (+{len(leftover) - 1} more)' if len(leftover) > 1 else ''}",
                             err=True,
                         )
+            # Reported, or stopped because the server is done with it.
+            claims.forget(job_id)
             # NB: the slot count is released by _run_job_guarded's finally,
             # not here — so an early return from the claim step above (which
             # never reaches this try) still frees the slot.
@@ -4923,6 +5192,10 @@ def builder_run(
     ws_wanted = not no_websocket and not exit_when_empty and builder_id is not None
     ws_backoff = _ReconnectBackoff(ws_retry_min, ws_retry_max)
     ws_next_attempt = 0.0  # first attempt straight away
+
+    # Before taking work: fail what a previous process of this builder left
+    # running on the server, so its DAG fails now rather than at the timeout.
+    _report_stranded_claims()
 
     try:
         # One loop for both transports.  While a socket is up, _run_ws_loop
