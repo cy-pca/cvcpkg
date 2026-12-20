@@ -1,0 +1,140 @@
+schema_version: 1
+
+recipe:
+  name: audio-cpp
+  upstream_version: "0.9.8"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/0xShug0/audio.cpp
+  # audio.cpp is Apache-2.0 (LICENSE, "Copyright 2026 ShugoAI LLC").  The
+  # programs link eSpeak-ng 1.52.0 statically (AUDIOCPP_STATIC_ESPEAK), which
+  # is GPL-3.0-or-later, so the programs are GPL-3.0-or-later as a whole.  The
+  # copies of ggml, cJSON, cpp-httplib, libyaml, utf8proc (MIT), lz4
+  # (BSD-2-Clause) and sentencepiece (Apache-2.0) in external/ are built in;
+  # share/licenses/audio-cpp has all their licence texts.
+  license: "Apache-2.0 AND GPL-3.0-or-later AND MIT AND BSD-2-Clause"
+  tags: [audio, speech, tts, ml, inference]
+  description: >-
+    audio.cpp, a C++ inference engine on ggml for speech and audio models:
+    text-to-speech (Kokoro, Kitten, PocketTTS, Supertonic, Qwen3-TTS,
+    Chatterbox, VoxCPM2, CosyVoice3, VibeVoice and others, with voice cloning
+    and voice design where the model has them), speech recognition, voice
+    activity detection and more, 171 model families in all, run from GGUF
+    files.  Ships the programs audiocpp_cli (one-shot synthesis and
+    transcription), audiocpp_server (an HTTP server with an OpenAI-style
+    /v1/audio/speech endpoint and a web UI) and audiocpp_gguf (model
+    conversion and quantization), with eSpeak-ng built in for the models that
+    phonemize with it.  On Linux one ggml CPU backend is built per
+    instruction-set level and the best one the running CPU supports is loaded;
+    macOS adds Metal on Apple silicon.  audio-cpp-cuda is the same build plus
+    the CUDA backend, for Linux and Windows hosts with an NVIDIA GPU.  Models
+    are separate packages, audio-cpp-model-<name>, from
+    huggingface.co/audio-cpp/audio.cpp-gguf.
+
+source:
+  # GitHub's archive of the v0.9.8 tag (2026-12-08).  The
+  # external/audio.cpp-server-frontends submodule is empty in it; the server
+  # then serves its built-in page.
+  type: tarball
+  url: https://github.com/0xShug0/audio.cpp/archive/refs/tags/v0.9.8.tar.gz
+  sha256: "6cd8f917e57a7e969bfcfae7287cccfa1647b3edcec3303d11fb36946be22261"
+  strip_components: 1
+
+# ggml-arm-sme-check.patch: as in recipes/whisper-cpp, the Linux arm64
+# ARMv9.2 + SME CPU backends are built only when the compiler takes their
+# -march (GCC 14+); the arm64 runners' GCC 11 rejects it.  audio.cpp's ggml
+# files are CRLF, and so are the patch's lines.
+# gcc11-flow-sampler-ctor.patch: one call in yingmusic_singer_plus's
+# denoiser constructs FlowSamplerEulerGraphModule({}), which GCC 11 (the
+# Linux builders' compiler) rejects as ambiguous with the copy and move
+# constructors; FlowSamplerEulerGraphModule() is the same default config.
+patches:
+  - ggml-arm-sme-check.patch
+  - gcc11-flow-sampler-ctor.patch
+
+depends:
+  build:
+    - cmake
+    - ninja
+  # Nothing at run time beyond the C/C++ runtime: ggml, eSpeak-ng and the
+  # other libraries are built in or ship in libexec/audio-cpp.
+  runtime: []
+  host_tools: []
+
+build:
+  # One Release build serves both configurations: eSpeak-ng's ExternalProject
+  # always builds Release, and the package is programs only.
+  build_type_independent: true
+  # 1.4k C++ files with every model family compiled in.
+  timeout_seconds: 14400
+  matrix:
+    - platform: linux
+      script: build.sh
+    - platform: macos
+      script: build.sh
+      env:
+        # As upstream's macOS release.
+        MACOSX_DEPLOYMENT_TARGET: "13.3"
+    - platform: windows
+      script: build.ps1
+
+package:
+  files:
+    # The programs, ggml's libraries and backend modules and the eSpeak data,
+    # private to this package (see recipes/_common/audio-cpp.sh); bin/ has
+    # launchers: symlinks on Linux and macOS, .cmd shims on Windows.
+    - libexec/audio-cpp/
+    - { glob: "bin/audiocpp_cli", platforms: [linux, macos] }
+    - { glob: "bin/audiocpp_server", platforms: [linux, macos] }
+    - { glob: "bin/audiocpp_gguf", platforms: [linux, macos] }
+    - { glob: "bin/audiocpp_cli.cmd", platforms: [windows] }
+    - { glob: "bin/audiocpp_server.cmd", platforms: [windows] }
+    - { glob: "bin/audiocpp_gguf.cmd", platforms: [windows] }
+    - share/audio-cpp/samples/
+    - share/licenses/audio-cpp/
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Speaking"
+    description: >-
+      Install a model package (audio-cpp-model-kokoro-82m-q8-0, say) and run
+      audiocpp_cli --task tts --family kokoro_tts --model
+      <prefix>/share/audio-cpp/models/Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf
+      --voice-id af_heart --text "Hello." --out hello.wav.  Each model
+      package's notes give its family and options; upstream's docs/tts.md
+      has the rest.  --backend picks cpu, cuda or metal (the CLI uses the CPU
+      when it is left out); --list-devices shows what this build can use.
+  - title: "Server"
+    description: >-
+      audiocpp_server --backend cpu --model <model .gguf> --family <family>
+      --model-id <name> serves one model over HTTP on 127.0.0.1:8080
+      (--host, --port), with OpenAI-style endpoints: POST /v1/audio/speech
+      takes {"model": <name>, "input": <text>, "voice": <voice id>,
+      "response_format": "wav"}, and GET /v1/audio/voices lists the voices.
+      --config <server.json> serves several models; upstream's
+      app/server/README.md describes it.  The server's --backend defaults to cuda,
+      so the CPU build needs --backend cpu.  The web UI's model downloader is
+      not built; models come from the audio-cpp-model-* packages.
+  - title: "Layout"
+    description: >-
+      The real programs are in <prefix>/libexec/audio-cpp, with their own
+      ggml libraries (a different ggml from whisper-cpp's, so the two
+      packages share a prefix without clashing) and espeak-ng-data.bin, which
+      the built-in eSpeak-ng reads from beside the program.  Run them through
+      bin/ or by their libexec path; copying a program elsewhere without its
+      directory loses its backends and eSpeak data.
+  - title: "Licence"
+    description: >-
+      audio.cpp is Apache-2.0, but the programs link eSpeak-ng, which is
+      GPL-3.0-or-later, so the programs as distributed here are
+      GPL-3.0-or-later.  Each model package carries its model's own licence.
+  - title: "Not built"
+    description: >-
+      The native model manager (audio.cpp's Hugging Face downloader; use the
+      audio-cpp-model-* packages), the C API library (libaudiocpp), the
+      Vulkan and HIP backends, the BSDs (not supported upstream).  Japanese
+      Kokoro needs MeCab and UniDic, which are not packaged.

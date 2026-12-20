@@ -1,0 +1,13 @@
+--- a/external/ggml/src/ggml-cuda/CMakeLists.txt
++++ b/external/ggml/src/ggml-cuda/CMakeLists.txt
+@@ -207,7 +207,9 @@
+         if (GGML_CUDA_CUB_3DOT2)
+             target_link_libraries(ggml-cuda PRIVATE  CCCL::CCCL)
+         endif()
+-        target_link_libraries(ggml-cuda PRIVATE CUDA::cudart CUDA::cublas)
++        # cvcpkg: the CUDA runtime is linked statically, so the module needs
++        # only the driver and cuBLAS at run time.
++        target_link_libraries(ggml-cuda PRIVATE CUDA::cudart_static CUDA::cublas)
+     endif()
+ 
+     if (GGML_CUDA_NO_VMM)

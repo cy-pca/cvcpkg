@@ -1,0 +1,23 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3671,7 +3671,8 @@
+         POSITION_INDEPENDENT_CODE ON
+         CUDA_STANDARD 17
+         CUDA_STANDARD_REQUIRED ON)
+-    target_link_libraries(engine_fish_audio_cuda_sampler PUBLIC CUDA::cudart)
++    # cvcpkg: the static CUDA runtime (cuda-engine-cudart-static.patch)
++    target_link_libraries(engine_fish_audio_cuda_sampler PUBLIC CUDA::cudart_static)
+     target_link_libraries(engine_runtime PRIVATE engine_fish_audio_cuda_sampler)
+     target_compile_definitions(engine_model_fish_audio PRIVATE ENGINE_HAS_HIP_FISH_FAST_SAMPLER=1)
+ endif()
+@@ -3712,7 +3713,9 @@
+         PROPERTIES COMPILE_OPTIONS "--use_fast_math")
+     target_compile_definitions(engine_core PRIVATE ENGINE_HAS_CUDA_RMVPE=1 ENGINE_HAS_CUDA_ISTFT=1 ENGINE_HAS_CUDA_TORCH_RANDOM=1)
+     target_compile_definitions(engine_runtime PUBLIC ENGINE_HAS_CUDA_RMVPE=1 ENGINE_HAS_CUDA_ISTFT=1 ENGINE_HAS_CUDA_TORCH_RANDOM=1)
+-    target_link_libraries(engine_runtime PRIVATE CUDA::cudart CUDA::cufft)
++    # cvcpkg: the static CUDA runtime, as ggml-cuda links it (cuda-static-cudart.patch),
++    # so the programs need only the driver, cuBLAS and cuFFT at run time
++    target_link_libraries(engine_runtime PRIVATE CUDA::cudart_static CUDA::cufft)
+ endif()
+ 
+ # Windows decodes narrow strings - argv, file paths, console output - with the

@@ -1,0 +1,13 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -398,7 +398,9 @@
+     set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "Build all CPU backend variants" FORCE)
+     set(GGML_NATIVE OFF CACHE BOOL "Build ggml CPU kernels with native host ISA flags" FORCE)
+     # Ensure libraries in the same directory as the binary are found at runtime
+-    set(CMAKE_INSTALL_RPATH "\$ORIGIN")
++    # cvcpkg: and cuBLAS from the prefix's lib/ (the programs and libraries
++    # are in <prefix>/libexec/audio-cpp)
++    set(CMAKE_INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../../lib")
+     set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+ else()
+     set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libraries" FORCE)

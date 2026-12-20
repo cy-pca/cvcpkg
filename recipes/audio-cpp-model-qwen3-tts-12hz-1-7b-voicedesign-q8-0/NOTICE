@@ -1,0 +1,8 @@
+Qwen3-TTS 12Hz 1.7B VoiceDesign (q8_0)
+
+Model weights: huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign, Alibaba Cloud (Qwen team),
+released under Apache-2.0 (LICENSE beside this file).
+
+Converted to GGUF by the audio.cpp project (huggingface.co/audio-cpp/audio.cpp-gguf,
+commit 6cfb9fb92f11caa4c99665eff95f9ed44daad818).  The cvcpkg package ships the converted
+files unchanged.

@@ -4,7 +4,7 @@
 NVIDIA publishes every CUDA release as per-component archives under
 https://developer.download.nvidia.com/compute/cuda/redist/, described by a
 ``redistrib_<release>.json`` manifest that carries each archive's path and
-sha256.  The cuda-toolkit and cuda-cublas recipes' build scripts download
+sha256.  The cuda-toolkit, cuda-cublas and cuda-cufft recipes' build scripts download
 exactly the archives listed in their redist.lock and refuse any whose sha256
 differs.  bash cannot parse
 JSON without a tool cvcpkg does not ship, so the lock is a flat, line-oriented
@@ -63,6 +63,12 @@ RECIPES: dict[str, dict[str, tuple[str, ...]]] = {
     "cuda-cublas": {
         "linux-x86_64": ("libcublas",),
         "windows-x86_64": ("libcublas",),
+    },
+    # cuFFT alone: audio.cpp's CUDA vocoders (audio-cpp-cuda) run their
+    # inverse STFT through it.
+    "cuda-cufft": {
+        "linux-x86_64": ("libcufft",),
+        "windows-x86_64": ("libcufft",),
     },
 }
 
