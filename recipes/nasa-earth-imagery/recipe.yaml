@@ -1,0 +1,60 @@
+schema_version: 1
+recipe:
+  name: nasa-earth-imagery
+  # The day the set was put together. Its newest files are the five days of MODIS cloud fraction,
+  # 2026-11-26 to 2026-11-30: a newer version brings newer days (build.sh's DAYS and sums).
+  upstream_version: "2026.12.20"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/
+  license: "LicenseRef-Public-Domain"
+  tags: [data, images, earth, moon, nasa]
+  description: >-
+    NASA's imagery of the earth and the moon, as the source files of cy-pca/ariadne-components'
+    earth (its tools/make_textures.py reads share/nasa-earth-imagery): Blue Marble Next Generation
+    (December, with topography and bathymetry, and with topography only), the Earth
+    Observatory's GEBCO-based land elevation, The Blue Marble (2002) clouds, Black Marble 2016
+    city lights, five days of MODIS (Terra) daily cloud fraction from NASA GIBS with GIBS's
+    colour map, and the CGI Moon Kit's LRO colour map and LOLA elevation. Installed with
+    NOTICE.md, which gives each file's source, size and credit.
+
+source:
+  # The build script downloads each file and checks its sha256; prebuilt means cvcpkg does not
+  # try to extract this URL as a tarball (as recipes/ca-bundle does).
+  type: prebuilt
+  url: https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography-bathymetry/december/world.topo.bathy.200412.3x5400x2700.jpg
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    # noarch: images and a text file, identical on every platform.
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - share/nasa-earth-imagery/
+    - share/doc/nasa-earth-imagery/
+    - share/licenses/nasa-earth-imagery/
+
+notes:
+  - title: "Use and credit"
+    description: >-
+      NASA's imagery is generally not subject to copyright in the United States, and NASA asks
+      to be credited; GEBCO puts its grid in the public domain and asks for acknowledgement.
+      NOTICE.md (share/doc/nasa-earth-imagery) has each file's credit line. NASA does not endorse
+      the software that uses them.
+  - title: "The cloud days"
+    description: >-
+      The MODIS cloud fraction pictures are GIBS WMS renderings (2048 x 1024, its colour map),
+      pinned by their sha256. If GIBS ever renders them differently the sums fail and the build
+      stops; take a newer set of days then.
