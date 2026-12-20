@@ -1,0 +1,60 @@
+schema_version: 1
+recipe:
+  name: noaa-etopo-2022-30s
+  # ETOPO 2022, version 1 (the files' "v1"), published by NOAA NCEI on 2022-10-04.
+  upstream_version: "2022.1"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://www.ncei.noaa.gov/products/etopo-global-relief-model
+  license: "LicenseRef-Public-Domain"
+  tags: [data, elevation, bathymetry, relief, earth, noaa]
+  description: >-
+    NOAA NCEI's ETOPO 2022 global relief model at 30 arc-seconds (43200 x 21600, about 0.93 km
+    a cell at the equator): the land's height and the sea floor's depth in metres, with the ice
+    sheets' surfaces over Greenland and Antarctica, as one GeoTIFF (32-bit float, EGM2008
+    heights, WGS 84 longitude and latitude). Twice noaa-etopo-2022's resolution, for
+    cy-pca/ariadne-components' earth's finest detail tiers (share/noaa-etopo-2022-30s). Installed
+    with NOTICE.md, which gives the file's source, size, checksum and the citation NOAA asks for.
+
+source:
+  # The build script downloads the file and checks its sha256; prebuilt means cvcpkg does not try
+  # to extract this URL as a tarball (as recipes/ca-bundle does).
+  type: prebuilt
+  url: https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/30s/30s_surface_elev_gtif/ETOPO_2022_v1_30s_N90W180_surface.tif
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    # noarch: one GeoTIFF and a text file, identical on every platform.
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - share/noaa-etopo-2022-30s/
+    - share/doc/noaa-etopo-2022-30s/
+    - share/licenses/noaa-etopo-2022-30s/
+
+notes:
+  - title: "Use and citation"
+    description: >-
+      Produced by the NOAA National Centers for Environmental Information and not subject to
+      copyright protection within the United States. NOAA asks that it be cited as: NOAA National
+      Centers for Environmental Information. 2022: ETOPO 2022 15 Arc-Second Global Relief Model.
+      NOAA National Centers for Environmental Information. https://doi.org/10.25921/fd45-gt74 .
+      Not to be used for navigation. NOTICE.md (share/doc/noaa-etopo-2022-30s) has the full terms.
+  - title: "Size"
+    description: >-
+      The GeoTIFF is 1,585,813,987 bytes (1.48 GiB) and already compressed, so the package is
+      about as large; noaa-etopo-2022 (60 arc-seconds, 444 MiB) is enough for most uses. NOAA
+      publishes no checksums; the build's sha256 is the file as downloaded on 2026-12-20, so a
+      changed file stops the build.
