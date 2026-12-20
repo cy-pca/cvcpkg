@@ -7,7 +7,16 @@ recipe:
   # Homebrew's libX11/libxcb from /opt/homebrew/opt, so it fails to load on any Mac
   # without them.  build.sh now turns X11 autodetection off on macOS.  Every platform
   # rebuilds.
-  cvc_revision: 2
+  # cvc.3: declare iconv on macOS and OpenBSD.  FFmpeg's configure enables iconv
+  # whenever it finds one, and cvc.2 linked an undeclared GNU libiconv there:
+  # macOS took cvcpkg's from the shared populate prefix (@rpath/libiconv.2.dylib),
+  # OpenBSD the build host's ports libiconv.so.7.1 from /usr/local.  Linux and the
+  # other BSDs keep libc's iconv, now pinned against a GNU <iconv.h> on the search
+  # path; see build.sh.  ffmpeg-lgpl had the same leak (cy-pca/cvcpkg#545).
+  # cvc.4: drop fribidi.  Its only user in FFmpeg 7 is the drawtext filter, which
+  # also needs libharfbuzz, so no build ever linked it, yet every bundle declared it
+  # and installs pulled it in.
+  cvc_revision: 4
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -21,7 +30,7 @@ recipe:
     shared libraries.  Built with --enable-gpl and a broad external
     codec set: H.264 (x264), H.265/HEVC (x265), Opus, MP3, Vorbis,
     VP8/VP9 (libvpx), AV1 (dav1d), WebP, JPEG, PNG, OpenSSL,
-    bzip2/lzma, freetype/fontconfig/fribidi, and PulseAudio on Linux.
+    bzip2/lzma, freetype/fontconfig, and PulseAudio on Linux.
     Pared-down static builds are also provided for wasm, wasi, and cosmo.
 
 source:
@@ -74,8 +83,6 @@ depends:
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     - name: fontconfig
       platforms: [linux, macos, freebsd, openbsd, netbsd]
-    - name: fribidi
-      platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     # Not windows: TLS there is SChannel (build.ps1).
     - name: openssl
       platforms: [linux, macos, freebsd, openbsd, netbsd]
@@ -87,6 +94,12 @@ depends:
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     - name: libpulse
       platforms: [linux]
+    # cvcpkg's GNU libiconv on OpenBSD, whose libc has no iconv, and on macOS,
+    # where gettext and glib link it too.  Linux and the other BSDs use libc's.
+    # See build.sh.
+    - name: iconv
+      version: ">=1.17"
+      platforms: [openbsd, macos]
     - pkg-config
   runtime:
     - name: x264
@@ -115,8 +128,6 @@ depends:
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     - name: fontconfig
       platforms: [linux, macos, freebsd, openbsd, netbsd]
-    - name: fribidi
-      platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     # Not windows: TLS there is SChannel (build.ps1).
     - name: openssl
       platforms: [linux, macos, freebsd, openbsd, netbsd]
@@ -128,6 +139,9 @@ depends:
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     - name: libpulse
       platforms: [linux]
+    - name: iconv
+      version: ">=1.17"
+      platforms: [openbsd, macos]
   host_tools: []
 
 build:

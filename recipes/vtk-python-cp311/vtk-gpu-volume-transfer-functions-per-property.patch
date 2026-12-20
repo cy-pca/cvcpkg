@@ -1,0 +1,786 @@
+vtkGPUVolumeRayCastMapper: TransferFunctionsPerProperty, to draw one mapper with several volumes
+
+A vtkOpenGLGPUVolumeRayCastMapper keeps one record per input port
+(vtkVolumeInputHelper): the input's 3D texture, the transfer-function tables,
+and the vtkVolume it was made for. When another vtkVolume draws the mapper,
+UpdateInputs() finds the record's volume different and makes a new record, so
+the mapper uploads its input again and builds its tables again. An
+application that shows one dataset through several properties at once (the
+same volume in a main view and in an inset view restyled with another
+transfer function, say, both renderers of one window) has to give each
+volume a mapper of its own, which keeps a copy of the data on the GPU for
+each, or share one mapper and upload the data at every draw.
+
+Measured on an Intel Arc iGPU (Windows, VTK 9.5.0), two renderers of one
+window each drawing a 256^3 unsigned char volume, 12 renders:
+
+  two mappers                       2 uploads, 3.7 ms a frame
+  one mapper, two volumes           24 uploads (one per draw), 25.5 ms a frame
+
+A shared mapper also draws wrong when the two properties need different
+shader code: the shader is rebuilt only when a property is modified after
+the last build, not when the volume that draws changes, so a shaded volume
+with a gradient opacity drew with the unshaded volume's program. In the test
+below, 10750 of the right renderer's 40000 pixels differed from that volume
+drawn by its own mapper. Swapping properties on one vtkVolume instead does
+not upload the data again, but vtkVolume::SetProperty() calls
+UpdateMTimes(), so every swap rebuilds the tables and the shader.
+
+This adds vtkGPUVolumeRayCastMapper::TransferFunctionsPerProperty. Off, the
+default, nothing changes. On:
+
+- the input's record stays when another volume draws it, so the input is
+  uploaded once whatever volume draws it (it is uploaded again when the
+  input changes, as before);
+- the record keeps the transfer-function tables (RGB, scalar opacity,
+  gradient opacity, 2D) of each property it draws, with their uniform names
+  and their LutInit time, and swaps them in when that property draws again
+  (vtkVolumeInputHelper::SelectTransferFunctions). A property's tables are
+  rebuilt when that property changes, as when it is the only one, and the
+  tables of a property that was deleted are released;
+- drawing a different volume than the one the shader was built for rebuilds
+  the shader program's source (the window's shader cache returns the
+  compiled program when the source is the same), and a label map mask's
+  tables are rebuilt when the property changes;
+- the component mode is worked out again when another property draws, since
+  it depends on the property's IndependentComponents.
+
+With it on, the same scene: 1 upload, 4.0 ms a frame, and each renderer's
+pixels identical to its volume drawn by a mapper of its own.
+
+vtkSmartVolumeMapper gets the same property and forwards it to the GPU mapper
+it renders with, as it does FinishEveryRender.
+
+It is opt-in so that an application whose volumes each have their own mapper
+pays nothing for it, and so that the default keeps today's behaviour exactly:
+a mapper drawn by one volume never takes the new path.
+
+TestGPURayCastTransferFunctionsPerProperty draws one mapper with two volumes,
+one in each of two renderers of one window: grayscale on the left; a red
+ramp at half the opacity, shaded and with a gradient opacity, on the right.
+With the property on, each renderer draws its volume as a mapper of its own
+draws it over three renders, the input is uploaded once in six draws, and a
+change to the right property shows on the right only. With it off the input
+is uploaded at every draw and the right renderer draws with the wrong shader.
+
+--- a/Rendering/Volume/vtkGPUVolumeRayCastMapper.cxx
++++ b/Rendering/Volume/vtkGPUVolumeRayCastMapper.cxx
+@@ -36,6 +36,7 @@
+ {
+   this->AutoAdjustSampleDistances = 1;
+   this->FinishEveryRender = 1;
++  this->TransferFunctionsPerProperty = 0;
+   this->ImageSampleDistance = 1.0;
+   this->MinimumImageSampleDistance = 1.0;
+   this->MaximumImageSampleDistance = 10.0;
+@@ -596,6 +597,7 @@
+ 
+   os << indent << "AutoAdjustSampleDistances: " << this->AutoAdjustSampleDistances << endl;
+   os << indent << "FinishEveryRender: " << this->FinishEveryRender << endl;
++  os << indent << "TransferFunctionsPerProperty: " << this->TransferFunctionsPerProperty << endl;
+   os << indent << "MinimumImageSampleDistance: " << this->MinimumImageSampleDistance << endl;
+   os << indent << "MaximumImageSampleDistance: " << this->MaximumImageSampleDistance << endl;
+   os << indent << "ImageSampleDistance: " << this->ImageSampleDistance << endl;
+--- a/Rendering/Volume/vtkGPUVolumeRayCastMapper.h
++++ b/Rendering/Volume/vtkGPUVolumeRayCastMapper.h
+@@ -71,6 +71,32 @@
+ 
+   ///@{
+   /**
++   * If TransferFunctionsPerProperty is on, the mapper can be drawn by several
++   * vtkVolume instances in turn, each with a vtkVolumeProperty of its own: the
++   * same data seen through several transfer functions, in one renderer or in
++   * several renderers of one window. It uploads its input once, whichever
++   * volume draws it, and keeps the transfer-function tables of each property
++   * it draws, so drawing the volumes in turn neither uploads the data again nor
++   * rebuilds the tables of a property that has not changed. A property's
++   * tables are rebuilt when that property changes, as they are when it is the
++   * only one. Drawing a different volume than the last one rebuilds the shader
++   * program's source (the window's shader cache finds the compiled program
++   * when the source is the same) and, with a label map mask, the mask's
++   * tables.
++   *
++   * If it is off, the mapper keeps the resources of the volume it drew last: a
++   * different vtkVolume makes it upload its input again, and a property other
++   * than the last one (vtkVolume::SetProperty) rebuilds the tables.
++   *
++   * Off by default.
++   */
++  vtkSetMacro(TransferFunctionsPerProperty, vtkTypeBool);
++  vtkGetMacro(TransferFunctionsPerProperty, vtkTypeBool);
++  vtkBooleanMacro(TransferFunctionsPerProperty, vtkTypeBool);
++  ///@}
++
++  ///@{
++  /**
+    * Compute the sample distance from the data spacing.  When the number of
+    * voxels is 8, the sample distance will be roughly 1/200 the average voxel
+    * size. The distance will grow proportionally to numVoxels^(1/3). Off by default.
+@@ -544,6 +570,7 @@
+   vtkTypeBool LockSampleDistanceToInputSpacing;
+   vtkTypeBool AutoAdjustSampleDistances;
+   vtkTypeBool FinishEveryRender;
++  vtkTypeBool TransferFunctionsPerProperty;
+   float ImageSampleDistance;
+   float MinimumImageSampleDistance;
+   float MaximumImageSampleDistance;
+--- a/Rendering/VolumeOpenGL2/Testing/Cxx/CMakeLists.txt
++++ b/Rendering/VolumeOpenGL2/Testing/Cxx/CMakeLists.txt
+@@ -17,6 +17,7 @@
+   TestGPURayCastTextureStreaming.cxx
+   TestGPURayCastTextureStreamingMask.cxx
+   TestGPURayCastToggleJittering.cxx
++  TestGPURayCastTransferFunctionsPerProperty.cxx,NO_DATA,NO_VALID
+   TestGPURayCastUserShader.cxx
+   TestGPURayCastUserShader2.cxx
+   TestSurfaceProbeVolumeMapper.cxx
+--- /dev/null
++++ b/Rendering/VolumeOpenGL2/Testing/Cxx/TestGPURayCastTransferFunctionsPerProperty.cxx
+@@ -0,0 +1,275 @@
++// SPDX-FileCopyrightText: Copyright (c) Ken Martin, Will Schroeder, Bill Lorensen
++// SPDX-License-Identifier: BSD-3-Clause
++
++// One GPU ray cast mapper drawn by two volumes, one in each of two renderers
++// of one render window, each volume with a property of its own: grayscale on
++// the left; on the right a red ramp at half the opacity, shaded, with a
++// gradient opacity (so its shader program differs too). With
++// vtkGPUVolumeRayCastMapper::TransferFunctionsPerProperty on, each renderer
++// must draw its volume as it is drawn by a mapper of its own, render after
++// render, the mapper must upload its input once, and a change to one property
++// must show in its own renderer only.
++//
++// With it off, the mapper uploads its input again every time the other volume
++// draws it.
++
++#include "vtkCallbackCommand.h"
++#include "vtkCamera.h"
++#include "vtkColorTransferFunction.h"
++#include "vtkCommand.h"
++#include "vtkImageData.h"
++#include "vtkNew.h"
++#include "vtkOpenGLGPUVolumeRayCastMapper.h"
++#include "vtkPiecewiseFunction.h"
++#include "vtkRenderWindow.h"
++#include "vtkRenderer.h"
++#include "vtkUnsignedCharArray.h"
++#include "vtkVolume.h"
++#include "vtkVolumeInputHelper.h"
++#include "vtkVolumeProperty.h"
++#include "vtkVolumeTexture.h"
++
++#include <cmath>
++#include <cstdlib>
++#include <iostream>
++
++namespace
++{
++// Two viewports of ViewportWidth x Height pixels, side by side.
++constexpr int ViewportWidth = 200;
++constexpr int Height = 200;
++constexpr int Dim = 64;
++
++// A ball whose value falls from its centre, with a ripple so that a ramp
++// shows bands.
++void MakeVolume(vtkImageData* image)
++{
++  image->SetDimensions(Dim, Dim, Dim);
++  image->SetSpacing(1.0 / (Dim - 1), 1.0 / (Dim - 1), 1.0 / (Dim - 1));
++  image->SetOrigin(-0.5, -0.5, -0.5);
++  image->AllocateScalars(VTK_UNSIGNED_CHAR, 1);
++  auto* voxel = static_cast<unsigned char*>(image->GetScalarPointer());
++  for (int z = 0; z < Dim; ++z)
++  {
++    for (int y = 0; y < Dim; ++y)
++    {
++      for (int x = 0; x < Dim; ++x)
++      {
++        const double fx = static_cast<double>(x) / (Dim - 1) - 0.5;
++        const double fy = static_cast<double>(y) / (Dim - 1) - 0.5;
++        const double fz = static_cast<double>(z) / (Dim - 1) - 0.5;
++        const double r = 2.0 * std::sqrt(fx * fx + fy * fy + fz * fz);
++        const double v = (1.0 - r) * 255.0 * (0.75 + 0.25 * std::cos(18.0 * fx));
++        *voxel++ = static_cast<unsigned char>(v < 0.0 ? 0.0 : (v > 255.0 ? 255.0 : v));
++      }
++    }
++  }
++}
++
++void MakeGrayProperty(vtkVolumeProperty* property)
++{
++  vtkNew<vtkColorTransferFunction> color;
++  color->AddRGBPoint(0, 0, 0, 0);
++  color->AddRGBPoint(255, 1, 1, 1);
++  vtkNew<vtkPiecewiseFunction> opacity;
++  opacity->AddPoint(0, 0);
++  opacity->AddPoint(40, 0);
++  opacity->AddPoint(255, 0.6);
++  property->SetColor(color);
++  property->SetScalarOpacity(opacity);
++  property->SetInterpolationTypeToLinear();
++  property->SetScalarOpacityUnitDistance(0.02);
++}
++
++void MakeRedProperty(vtkVolumeProperty* property)
++{
++  vtkNew<vtkColorTransferFunction> color;
++  color->AddRGBPoint(0, 0, 0, 0);
++  color->AddRGBPoint(128, 1, 0, 0);
++  color->AddRGBPoint(255, 1, 1, 0);
++  vtkNew<vtkPiecewiseFunction> opacity;
++  opacity->AddPoint(0, 0);
++  opacity->AddPoint(40, 0);
++  opacity->AddPoint(255, 0.3);
++  vtkNew<vtkPiecewiseFunction> gradient;
++  gradient->AddPoint(0, 0.2);
++  gradient->AddPoint(50, 1.0);
++  property->SetColor(color);
++  property->SetScalarOpacity(opacity);
++  property->SetGradientOpacity(gradient);
++  property->SetInterpolationTypeToLinear();
++  property->SetScalarOpacityUnitDistance(0.02);
++  property->ShadeOn();
++}
++
++vtkSmartPointer<vtkOpenGLGPUVolumeRayCastMapper> MakeMapper(vtkImageData* image)
++{
++  auto mapper = vtkSmartPointer<vtkOpenGLGPUVolumeRayCastMapper>::New();
++  mapper->SetInputData(image);
++  mapper->AutoAdjustSampleDistancesOff();
++  mapper->SetSampleDistance(0.004);
++  return mapper;
++}
++
++void ReadViewport(vtkRenderWindow* window, int side, vtkUnsignedCharArray* pixels)
++{
++  const int x0 = side * ViewportWidth;
++  window->GetPixelData(x0, 0, x0 + ViewportWidth - 1, Height - 1, 0, pixels);
++}
++
++// The number of pixels with a channel that differs by more than 8.
++int CountDifferentPixels(vtkUnsignedCharArray* a, vtkUnsignedCharArray* b)
++{
++  int count = 0;
++  for (vtkIdType p = 0; p < a->GetNumberOfTuples(); ++p)
++  {
++    for (int c = 0; c < 3; ++c)
++    {
++      if (std::abs(static_cast<int>(a->GetValue(3 * p + c)) -
++            static_cast<int>(b->GetValue(3 * p + c))) > 8)
++      {
++        ++count;
++        break;
++      }
++    }
++  }
++  return count;
++}
++
++// After each render of the mapper: whether its input was uploaded since the
++// last one (a new texture, or a new upload time).
++struct UploadCount
++{
++  vtkOpenGLGPUVolumeRayCastMapper* Mapper = nullptr;
++  const vtkVolumeTexture* Texture = nullptr;
++  vtkMTimeType UploadTime = 0;
++  int Renders = 0;
++  int Uploads = 0;
++
++  static void OnRenderEnd(vtkObject*, unsigned long, void* clientData, void*)
++  {
++    auto* self = static_cast<UploadCount*>(clientData);
++    auto it = self->Mapper->AssembledInputs.find(0);
++    if (it == self->Mapper->AssembledInputs.end() || !it->second.Texture)
++    {
++      return;
++    }
++    ++self->Renders;
++    const vtkVolumeTexture* texture = it->second.Texture;
++    const vtkMTimeType time = it->second.Texture->UploadTime.GetMTime();
++    if (texture != self->Texture || time != self->UploadTime)
++    {
++      ++self->Uploads;
++    }
++    self->Texture = texture;
++    self->UploadTime = time;
++  }
++};
++
++// Whether both renderers draw as each volume's own mapper draws it.
++bool DrawAsOwnMapper(vtkRenderWindow* window, vtkUnsignedCharArray* reference[2], const char* when)
++{
++  bool same = true;
++  for (int side = 0; side < 2; ++side)
++  {
++    vtkNew<vtkUnsignedCharArray> pixels;
++    ReadViewport(window, side, pixels);
++    const int different = CountDifferentPixels(reference[side], pixels);
++    if (different > 0)
++    {
++      std::cerr << when << ": " << different << " pixels of the " << (side ? "right" : "left")
++                << " renderer differ from its volume drawn by a mapper of its own.\n";
++      same = false;
++    }
++  }
++  return same;
++}
++}
++
++int TestGPURayCastTransferFunctionsPerProperty(int, char*[])
++{
++  vtkNew<vtkImageData> image;
++  MakeVolume(image);
++
++  vtkNew<vtkRenderWindow> window;
++  window->SetSize(2 * ViewportWidth, Height);
++  window->SetMultiSamples(0);
++
++  vtkNew<vtkVolumeProperty> properties[2];
++  MakeGrayProperty(properties[0]);
++  MakeRedProperty(properties[1]);
++  vtkNew<vtkVolume> volumes[2];
++  vtkSmartPointer<vtkOpenGLGPUVolumeRayCastMapper> own[2];
++  for (int side = 0; side < 2; ++side)
++  {
++    vtkNew<vtkRenderer> renderer;
++    renderer->SetViewport(0.5 * side, 0.0, 0.5 * (side + 1), 1.0);
++    renderer->SetBackground(0.1, 0.1, 0.2);
++    vtkCamera* camera = renderer->GetActiveCamera();
++    camera->SetPosition(0.6, 0.8, 2.2);
++    camera->SetFocalPoint(0.0, 0.0, 0.0);
++    camera->SetViewUp(0.0, 1.0, 0.0);
++    own[side] = MakeMapper(image);
++    volumes[side]->SetMapper(own[side]);
++    volumes[side]->SetProperty(properties[side]);
++    renderer->AddVolume(volumes[side]);
++    renderer->ResetCameraClippingRange(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0);
++    window->AddRenderer(renderer);
++  }
++
++  // Each volume drawn by a mapper of its own.
++  window->Render();
++  vtkNew<vtkUnsignedCharArray> reference[2];
++  vtkUnsignedCharArray* references[2] = { reference[0], reference[1] };
++  for (int side = 0; side < 2; ++side)
++  {
++    ReadViewport(window, side, reference[side]);
++  }
++
++  // Both drawn by one mapper.
++  auto shared = MakeMapper(image);
++  shared->TransferFunctionsPerPropertyOn();
++  UploadCount uploads;
++  uploads.Mapper = shared;
++  vtkNew<vtkCallbackCommand> onRenderEnd;
++  onRenderEnd->SetCallback(&UploadCount::OnRenderEnd);
++  onRenderEnd->SetClientData(&uploads);
++  shared->AddObserver(vtkCommand::VolumeMapperRenderEndEvent, onRenderEnd);
++  volumes[0]->SetMapper(shared);
++  volumes[1]->SetMapper(shared);
++  bool ok = true;
++  for (int render = 0; render < 3; ++render)
++  {
++    window->Render();
++    ok &= DrawAsOwnMapper(window, references, "One mapper");
++  }
++  if (uploads.Renders != 6 || uploads.Uploads != 1)
++  {
++    std::cerr << "One mapper: " << uploads.Uploads << " uploads of its input in " << uploads.Renders
++              << " renders; expected 1 in 6.\n";
++    ok = false;
++  }
++
++  // A change to the right volume's property shows on the right only, as its
++  // own mapper draws it.
++  vtkColorTransferFunction* red = properties[1]->GetRGBTransferFunction();
++  red->RemoveAllPoints();
++  red->AddRGBPoint(0, 0, 0, 0);
++  red->AddRGBPoint(255, 0, 1, 0);
++  volumes[1]->SetMapper(own[1]);
++  window->Render();
++  ReadViewport(window, 1, reference[1]);
++  volumes[1]->SetMapper(shared);
++  for (int render = 0; render < 2; ++render)
++  {
++    window->Render();
++    ok &= DrawAsOwnMapper(window, references, "One mapper after a property change");
++  }
++  if (uploads.Uploads != 1)
++  {
++    std::cerr << "One mapper after a property change: " << uploads.Uploads
++              << " uploads of its input; expected still 1.\n";
++    ok = false;
++  }
++  return ok ? EXIT_SUCCESS : EXIT_FAILURE;
++}
+--- a/Rendering/VolumeOpenGL2/vtkOpenGLGPUVolumeRayCastMapper.cxx
++++ b/Rendering/VolumeOpenGL2/vtkOpenGLGPUVolumeRayCastMapper.cxx
+@@ -82,6 +82,7 @@
+ #include <vtkVolumeMask.h>
+ #include <vtkVolumeProperty.h>
+ #include <vtkVolumeTexture.h>
++#include <vtkWeakPointer.h>
+ 
+ // C/C++ includes
+ #include <cassert>
+@@ -452,6 +453,11 @@
+   vtkSmartPointer<vtkOpenGLVolumeMaskGradientOpacityTransferFunction2D> LabelMapGradientOpacity;
+ 
+   vtkTimeStamp ShaderBuildTime;
++  // The volume the shader program was built for: with TransferFunctionsPerProperty on, another
++  // volume rebuilds it (its property and shader property may need other code).
++  vtkWeakPointer<vtkVolume> ShaderVolume;
++  // The property the label map mask's tables were built from (TransferFunctionsPerProperty).
++  vtkWeakPointer<vtkVolumeProperty> MaskTransferProperty;
+ 
+   vtkNew<vtkMatrix4x4> InverseProjectionMat;
+   vtkNew<vtkMatrix4x4> InverseModelViewMat;
+@@ -635,11 +641,15 @@
+   vtkRenderer* ren, VolumeInput& input)
+ {
+   auto vol = input.Volume;
++  vtkVolumeProperty* property = vol->GetProperty();
+   if (this->NeedToInitializeResources ||
+-    input.Volume->GetProperty()->GetMTime() > this->InitializationTime.GetMTime())
++    property->GetMTime() > this->InitializationTime.GetMTime() ||
++    (this->Parent->TransferFunctionsPerProperty &&
++      property != this->MaskTransferProperty.GetPointer()))
+   {
+     this->SetupMaskTransfer(ren);
+   }
++  this->MaskTransferProperty = property;
+   this->UpdateMaskTransfer(ren, vol, 0);
+ }
+ 
+@@ -2860,6 +2870,7 @@
+   geometryShader->Delete();
+ 
+   this->Impl->ShaderBuildTime.Modified();
++  this->Impl->ShaderVolume = vol;
+ }
+ 
+ //------------------------------------------------------------------------------
+@@ -2983,6 +2994,7 @@
+     {
+       input.Texture->ReleaseGraphicsResources(win);
+     }
++    input.ReleaseKeptTransferFunctions(win);
+     if (input.GradientOpacityTables)
+     {
+       input.GradientOpacityTables->ReleaseGraphicsResources(win);
+@@ -3024,8 +3036,11 @@
+     // Check for property changes
+     this->VolumePropertyChanged |= property->GetMTime() > this->ShaderBuildTime.GetMTime();
+ 
++    // With TransferFunctionsPerProperty on, the input's record (its texture above all) stays when
++    // another volume draws it, and the record keeps the transfer-function tables of each property.
++    const bool perProperty = this->Parent->TransferFunctionsPerProperty != 0;
+     auto it = this->Parent->AssembledInputs.find(port);
+-    if (it == this->Parent->AssembledInputs.cend() || it->second.Volume != vol)
++    if (it == this->Parent->AssembledInputs.cend() || (it->second.Volume != vol && !perProperty))
+     {
+       // Create new input structure
+       auto texture = vtkSmartPointer<vtkVolumeTexture>::New();
+@@ -3061,6 +3076,20 @@
+     {
+       // Update vtkVolumeTexture
+       it->second.Texture->UpdateVolume(property);
++      if (perProperty)
++      {
++        // Another property may read the components another way.
++        const int mode = this->GetComponentMode(property, scalars);
++        if (mode != it->second.ComponentMode)
++        {
++          it->second.ComponentMode = mode;
++          it->second.ForceTransferInit();
++        }
++      }
++    }
++    if (perProperty)
++    {
++      it->second.SelectTransferFunctions(property, ren->GetRenderWindow());
+     }
+ 
+     // Volume may have changed, so make sure the helper updates its reference to it.
+@@ -3337,6 +3366,7 @@
+   vtkCamera* cam, vtkVolume* vol, vtkMTimeType renderPassTime, vtkRenderer* ren)
+ {
+   return (this->NeedToInitializeResources || this->VolumePropertyChanged ||
++    (this->Parent->TransferFunctionsPerProperty && vol != this->ShaderVolume.GetPointer()) ||
+     vol->GetShaderProperty()->GetShaderMTime() > this->ShaderBuildTime.GetMTime() ||
+     this->Parent->GetMTime() > this->ShaderBuildTime.GetMTime() ||
+     cam->GetParallelProjection() != this->LastProjectionParallel ||
+@@ -3358,6 +3388,7 @@
+ 
+   if (this->NeedToInitializeResources ||
+     volumeProperty->GetMTime() > this->DepthPassSetupTime.GetMTime() ||
++    (this->Parent->TransferFunctionsPerProperty && vol != this->ShaderVolume.GetPointer()) ||
+     this->Parent->GetMTime() > this->DepthPassSetupTime.GetMTime() ||
+     cam->GetParallelProjection() != this->LastProjectionParallel ||
+     this->SelectionStateTime.GetMTime() > this->ShaderBuildTime.GetMTime() ||
+--- a/Rendering/VolumeOpenGL2/vtkSmartVolumeMapper.cxx
++++ b/Rendering/VolumeOpenGL2/vtkSmartVolumeMapper.cxx
+@@ -67,6 +67,10 @@
+   // Every GPU render waits for the GPU (see SetFinishEveryRender)
+   this->FinishEveryRender = 1;
+ 
++  // Each GPU mapper keeps the resources of the volume it drew last (see
++  // SetTransferFunctionsPerProperty)
++  this->TransferFunctionsPerProperty = 0;
++
+   // Create all the mappers we might need
+   this->RayCastMapper = vtkFixedPointVolumeRayCastMapper::New();
+ 
+@@ -244,6 +248,7 @@
+       // With FinishEveryRender off, the GPU mapper waits for the GPU only when it adjusts its
+       // sample distance (set just above), as an interactive render does.
+       usedMapper->SetFinishEveryRender(this->FinishEveryRender);
++      usedMapper->SetTransferFunctionsPerProperty(this->TransferFunctionsPerProperty);
+       usedMapper->Render(ren, vol);
+       break;
+     case vtkSmartVolumeMapper::OSPRayRenderMode:
+@@ -940,6 +945,7 @@
+   os << "MaxMemoryFraction:" << this->MaxMemoryFraction << endl;
+   os << "AutoAdjustSampleDistances: " << this->AutoAdjustSampleDistances << endl;
+   os << indent << "FinishEveryRender: " << this->FinishEveryRender << endl;
++  os << indent << "TransferFunctionsPerProperty: " << this->TransferFunctionsPerProperty << endl;
+   os << indent << "SampleDistance: " << this->SampleDistance << endl;
+ }
+ 
+--- a/Rendering/VolumeOpenGL2/vtkSmartVolumeMapper.h
++++ b/Rendering/VolumeOpenGL2/vtkSmartVolumeMapper.h
+@@ -308,6 +308,20 @@
+ 
+   ///@{
+   /**
++   * If TransferFunctionsPerProperty is on, the GPU mappers can be drawn by
++   * several vtkVolume instances in turn, each with a property of its own,
++   * uploading their input once and keeping the transfer-function tables of
++   * each property. Forwarded to the internal GPU mappers at each render; see
++   * vtkGPUVolumeRayCastMapper::SetTransferFunctionsPerProperty.
++   * Initial value is 0 (off).
++   */
++  vtkSetMacro(TransferFunctionsPerProperty, vtkTypeBool);
++  vtkGetMacro(TransferFunctionsPerProperty, vtkTypeBool);
++  vtkBooleanMacro(TransferFunctionsPerProperty, vtkTypeBool);
++  ///@}
++
++  ///@{
++  /**
+    * Set/Get the distance between samples used for rendering
+    * when AutoAdjustSampleDistances is off, or when this mapper
+    * has more than 1 second allocated to it for rendering.
+@@ -549,6 +563,14 @@
+   vtkTypeBool FinishEveryRender;
+ 
+   /**
++   * Whether the GPU mappers keep their input and the transfer-function tables
++   * of each property across the volumes that draw them
++   * (vtkGPUVolumeRayCastMapper::TransferFunctionsPerProperty), forwarded at
++   * each render.
++   */
++  vtkTypeBool TransferFunctionsPerProperty;
++
++  /**
+    * If the DesiredUpdateRate of the vtkRenderWindow causing the Render is at
+    * or above this value, the render is considered interactive. Otherwise it is
+    * considered still.
+--- a/Rendering/VolumeOpenGL2/vtkVolumeInputHelper.cxx
++++ b/Rendering/VolumeOpenGL2/vtkVolumeInputHelper.cxx
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: Copyright (c) Ken Martin, Will Schroeder, Bill Lorensen
+ // SPDX-License-Identifier: BSD-3-Clause
+ #include <sstream>
++#include <utility> // For std::swap
+ 
+ #include "vtkColorTransferFunction.h"
+ #include "vtkDataArray.h"
+@@ -411,10 +412,95 @@
+ {
+   this->ReleaseGraphicsTransfer1D(window);
+   this->ReleaseGraphicsTransfer2D(window);
++  this->ReleaseKeptTransferFunctions(window);
+   this->Texture->ReleaseGraphicsResources(window);
+   this->InitializeTransfer = true;
+ }
+ 
++void vtkVolumeInputHelper::SwapTransferFunctions(TransferFunctionSet& set)
++{
++  std::swap(this->GradientOpacityTables, set.GradientOpacityTables);
++  std::swap(this->OpacityTables, set.OpacityTables);
++  std::swap(this->RGBTables, set.RGBTables);
++  std::swap(this->TransferFunctions2D, set.TransferFunctions2D);
++  std::swap(this->RGBTablesMap, set.RGBTablesMap);
++  std::swap(this->OpacityTablesMap, set.OpacityTablesMap);
++  std::swap(this->GradientOpacityTablesMap, set.GradientOpacityTablesMap);
++  std::swap(this->TransferFunctions2DMap, set.TransferFunctions2DMap);
++  std::swap(this->GradientCacheName, set.GradientCacheName);
++  std::swap(this->LutInit, set.LutInit);
++  std::swap(this->InitializeTransfer, set.InitializeTransfer);
++}
++
++void vtkVolumeInputHelper::SelectTransferFunctions(vtkVolumeProperty* property, vtkWindow* window)
++{
++  if (property == this->TransferFunctionsProperty.GetPointer())
++  {
++    return;
++  }
++
++  // Keep the current tables for the property they were built for.
++  TransferFunctionSet current;
++  this->SwapTransferFunctions(current);
++  current.Property = this->TransferFunctionsProperty;
++  this->KeptTransferFunctions.push_back(std::move(current));
++
++  // Release the tables of properties that are gone (and of none: tables built
++  // before a property was selected), which can never be drawn again.
++  for (auto it = this->KeptTransferFunctions.begin(); it != this->KeptTransferFunctions.end();)
++  {
++    if (it->Property)
++    {
++      ++it;
++      continue;
++    }
++    vtkVolumeInputHelper::ReleaseTables(*it, window);
++    it = this->KeptTransferFunctions.erase(it);
++  }
++
++  // Take the tables kept for the new property. Without them the members are
++  // empty and InitializeTransfer is set, so the next refresh builds them.
++  for (auto it = this->KeptTransferFunctions.begin(); it != this->KeptTransferFunctions.end(); ++it)
++  {
++    if (it->Property.GetPointer() == property)
++    {
++      this->SwapTransferFunctions(*it);
++      this->KeptTransferFunctions.erase(it);
++      break;
++    }
++  }
++  this->TransferFunctionsProperty = property;
++}
++
++void vtkVolumeInputHelper::ReleaseTables(TransferFunctionSet& set, vtkWindow* window)
++{
++  if (set.GradientOpacityTables)
++  {
++    set.GradientOpacityTables->ReleaseGraphicsResources(window);
++  }
++  if (set.OpacityTables)
++  {
++    set.OpacityTables->ReleaseGraphicsResources(window);
++  }
++  if (set.RGBTables)
++  {
++    set.RGBTables->ReleaseGraphicsResources(window);
++  }
++  if (set.TransferFunctions2D)
++  {
++    set.TransferFunctions2D->ReleaseGraphicsResources(window);
++  }
++}
++
++void vtkVolumeInputHelper::ReleaseKeptTransferFunctions(vtkWindow* window)
++{
++  for (auto& set : this->KeptTransferFunctions)
++  {
++    vtkVolumeInputHelper::ReleaseTables(set, window);
++  }
++  this->KeptTransferFunctions.clear();
++}
++
+ void vtkVolumeInputHelper::ReleaseGraphicsTransfer1D(vtkWindow* window)
+ {
+   if (this->RGBTables)
+@@ -448,5 +534,9 @@
+ void vtkVolumeInputHelper::ForceTransferInit()
+ {
+   this->InitializeTransfer = true;
++  for (auto& set : this->KeptTransferFunctions)
++  {
++    set.InitializeTransfer = true;
++  }
+ }
+ VTK_ABI_NAMESPACE_END
+--- a/Rendering/VolumeOpenGL2/vtkVolumeInputHelper.h
++++ b/Rendering/VolumeOpenGL2/vtkVolumeInputHelper.h
+@@ -18,11 +18,13 @@
+ #ifndef vtkVolumeInputHelper_h
+ #define vtkVolumeInputHelper_h
+ #include <map>
++#include <vector> // For KeptTransferFunctions
+ 
+ #include "vtkOpenGLVolumeLookupTables.h"
+ #include "vtkRenderingVolumeOpenGL2Module.h" // For export macro
+ #include "vtkSmartPointer.h"                 // For SmartPointer
+ #include "vtkTimeStamp.h"                    // For TimeStamp
++#include "vtkWeakPointer.h"                  // For WeakPointer
+ 
+ VTK_ABI_NAMESPACE_BEGIN
+ class vtkOpenGLVolumeGradientOpacityTable;
+@@ -32,6 +34,7 @@
+ class vtkRenderer;
+ class vtkShaderProgram;
+ class vtkVolume;
++class vtkVolumeProperty;
+ class vtkVolumeTexture;
+ class vtkWindow;
+ 
+@@ -50,6 +53,21 @@
+ 
+   void ReleaseGraphicsResources(vtkWindow* window);
+ 
++  /**
++   * Make the transfer-function members below those of `property`
++   * (vtkGPUVolumeRayCastMapper::TransferFunctionsPerProperty). The tables they
++   * hold now are kept for the property they were built for, and the tables
++   * kept for `property`, if any, take their place; a property drawn for the
++   * first time starts without tables, so the next refresh builds them. The
++   * tables of properties that no longer exist are released.
++   */
++  void SelectTransferFunctions(vtkVolumeProperty* property, vtkWindow* window);
++
++  /**
++   * Release the tables kept for properties other than the current one.
++   */
++  void ReleaseKeptTransferFunctions(vtkWindow* window);
++
+   vtkSmartPointer<vtkVolumeTexture> Texture;
+   vtkVolume* Volume = nullptr;
+ 
+@@ -118,6 +136,37 @@
+ 
+   vtkTimeStamp LutInit;
+   bool InitializeTransfer = true;
++
++  /**
++   * The transfer-function state of one property: what SelectTransferFunctions
++   * keeps while another property is drawn.
++   */
++  struct TransferFunctionSet
++  {
++    vtkWeakPointer<vtkVolumeProperty> Property;
++    vtkSmartPointer<vtkOpenGLVolumeLookupTables<vtkOpenGLVolumeGradientOpacityTable>>
++      GradientOpacityTables;
++    vtkSmartPointer<vtkOpenGLVolumeLookupTables<vtkOpenGLVolumeOpacityTable>> OpacityTables;
++    vtkSmartPointer<vtkOpenGLVolumeLookupTables<vtkOpenGLVolumeRGBTable>> RGBTables;
++    vtkSmartPointer<vtkOpenGLVolumeLookupTables<vtkOpenGLVolumeTransferFunction2D>>
++      TransferFunctions2D;
++    std::map<int, std::string> RGBTablesMap;
++    std::map<int, std::string> OpacityTablesMap;
++    std::map<int, std::string> GradientOpacityTablesMap;
++    std::map<int, std::string> TransferFunctions2DMap;
++    std::string GradientCacheName;
++    vtkTimeStamp LutInit;
++    bool InitializeTransfer = true;
++  };
++  void SwapTransferFunctions(TransferFunctionSet& set);
++  static void ReleaseTables(TransferFunctionSet& set, vtkWindow* window);
++
++  /**
++   * The property the transfer-function members were selected for, and the
++   * tables kept for the others (SelectTransferFunctions).
++   */
++  vtkWeakPointer<vtkVolumeProperty> TransferFunctionsProperty;
++  std::vector<TransferFunctionSet> KeptTransferFunctions;
+ };
+ 
+ VTK_ABI_NAMESPACE_END

@@ -343,6 +343,21 @@ class PackageInfo(BaseModel):
             "provider."
         ),
     )
+    requires_capabilities: list = Field(
+        default_factory=list,
+        description=(
+            "Host capabilities this bundle needs (e.g. ['cuda'] on libcvc-cuda). "
+            "The resolver never picks it on a host that lacks one of them."
+        ),
+    )
+    conflicts: list = Field(
+        default_factory=list,
+        description=(
+            "Packages this bundle may not share a prefix with (its recipe's "
+            "conflicts:, e.g. ['mujoco'] on mujoco3). cvcpkg install refuses "
+            "the pair, whichever is installed first."
+        ),
+    )
 
     @property
     def qualified_name(self) -> str:
@@ -393,6 +408,18 @@ class SearchFacets(BaseModel):
     licenses: list[FacetBucket] = Field(default_factory=list)
 
 
+class SearchPackageGroup(BaseModel):
+    """One package (org/name) of a ``group=package`` search, summarized."""
+
+    name: str
+    org: str = ""
+    version: str = Field(default="", description="Newest matching version.")
+    platforms: list[str] = Field(default_factory=list)
+    archs: list[str] = Field(default_factory=list)
+    builds: int = Field(default=0, description="Number of matching bundle rows.")
+    size_bytes: int = Field(default=0, description="Sum of the matching rows' size_bytes.")
+
+
 class SearchResponse(BaseModel):
     """Response for the ``/v1/search`` endpoint."""
 
@@ -405,7 +432,21 @@ class SearchResponse(BaseModel):
         default=0,
         description="Sum of size_bytes across the entire matching result set.",
     )
-    packages: list[PackageInfo]
+    packages: list[PackageInfo] = Field(
+        description="The page of matching bundle rows (empty when group=package)."
+    )
+    groups: list[SearchPackageGroup] = Field(
+        default_factory=list,
+        description="The page of matching packages, best match first or by sort (group=package).",
+    )
+    group: str = Field(
+        default="build",
+        description="What limit and offset count: 'build' rows or 'package' groups.",
+    )
+    sort: str = Field(
+        default="",
+        description="The sort applied, e.g. 'name' or '-size'; empty for the default order.",
+    )
     limit: int = 0
     offset: int = 0
     query: str = ""
@@ -541,6 +582,12 @@ class UploadInitMetadata(BaseModel):
     provides: list[str] | None = Field(
         default=None, description="Virtual slot names this package fills"
     )
+    requires_capabilities: list[str] | None = Field(
+        default=None, description="Host capabilities the bundle needs, e.g. ['cuda']"
+    )
+    conflicts: list[str] | None = Field(
+        default=None, description="Packages this one may not share a prefix with"
+    )
 
 
 # ── Organizations ───────────────────────────────────────────────
@@ -663,6 +710,19 @@ class BackfillDepsRequest(BaseModel):
     )
     provides: list[str] = Field(
         default_factory=list, description="Virtual slots the package fills."
+    )
+    requires_capabilities: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Host capabilities the bundle needs (e.g. ['cuda']); fill-only, like provides."
+        ),
+    )
+    conflicts: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Packages the bundle may not share a prefix with (its recipe's "
+            "conflicts:); fill-only, like provides."
+        ),
     )
     expect_required_deps: list[dict[str, str]] | None = Field(
         default=None,

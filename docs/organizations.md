@@ -14,7 +14,7 @@ slug (e.g. `cvc/zlib`) and controls who can publish to that namespace.
 | **Owner** | A member who can add/remove members, update org settings, and upload logos. The org creator is automatically an owner. |
 | **Member** | A user who can publish packages under the org namespace. |
 | **Private org** | An organization whose packages and member list are only visible to its members (and server admins). |
-| **Storage limit** | Maximum total size of all packages published under the org. Default: 10 GiB. Configurable by admins via the `CVCPKG_ORG_STORAGE_LIMIT_BYTES` environment variable. |
+| **Storage limit** | Maximum total size of all packages published under the org. A new org starts with the server's default (10 GiB unless an admin changed it); admins can change each org's limit. |
 
 ---
 
@@ -255,8 +255,8 @@ curl -X PATCH https://cvcpkg.org/v1/orgs/my-team \
 
 ## Storage Limits
 
-Each org has an independent storage budget (default 10 GiB). The server
-tracks cumulative storage as packages are published and deleted.
+Each org has an independent storage budget (default 10 GiB). Usage is the
+total size of the org's bundles that are not yanked.
 
 If a publish would exceed the limit, the server returns `413 Payload Too Large`.
 
@@ -265,17 +265,28 @@ If a publish would exceed the limit, the server returns `413 Payload Too Large`.
 `null` (in `GET /v1/orgs` and `GET /v1/orgs/{slug}`) and the web UI simply omits
 the storage figures — so a public org's budget is never exposed to outsiders.
 
-Admins can adjust the limit per org:
+Admins can adjust the limit per org.  It is stored on the org's row, so it
+lasts across restarts:
 
 ```bash
+cvcpkg org set-storage-limit my-team 20GiB
+# or, with the API:
 curl -X PATCH https://cvcpkg.org/v1/orgs/my-team \
   -H "Authorization: Bearer $CVCPKG_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"storage_limit_bytes": 21474836480}'
 ```
 
-The default limit is configurable server-wide via the
-`CVCPKG_ORG_STORAGE_LIMIT_BYTES` environment variable.
+An org's usage is the size of its live bundles, the same measure as the
+server-wide cap: yanking a bundle frees its bytes under the org's cap at once,
+and unyanking takes them back (an unyank is not refused for going over the
+cap).  The archive stays on disk until the bundle is nuked or purged.
+
+The limit a **new** org starts with is a server-wide setting.  An admin stores
+it in the server's database with
+`cvcpkg server settings set org_storage_limit_bytes 20GiB`; until then the
+server uses its `CVCPKG_ORG_STORAGE_LIMIT_BYTES` environment variable, or
+10 GiB.  Changing it does not change existing orgs.
 
 ---
 

@@ -227,8 +227,11 @@ cvcpkg install-deps mylib --prefix ./deps
 ```
 
 This resolves the recipe's `depends.build` + `depends.runtime` transitively
-and installs them into `./deps`. Host tools (cmake/ninja/…) are excluded by
-default — pass `--include-host-tools` if you want those from the catalog too.
+and installs them into `./deps`. A dependency's `version:` constraint holds
+(`==1.2.3+cvc.1`, `^1.2`, `>=1.2`): if no published bundle meets it, the
+install fails instead of taking another version. Host tools (cmake/ninja/…)
+are excluded by default — pass `--include-host-tools` if you want those from
+the catalog too.
 
 ## Step 7: build locally
 

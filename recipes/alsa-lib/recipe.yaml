@@ -11,7 +11,10 @@ recipe:
   # relocatable-config-dir.patch resolves the config tree relative to the loaded
   # libasound.so via dladdr (<origin>/../share/alsa), mirroring upstream's own
   # dlmisc.c plugin-dir logic, so it "just works" wherever the prefix lands.
-  # cvc.3: the plugin and UCM directories were still the dead sandbox paths.
+  # Bumped 2 -> 3: bin/aserver's RUNPATH was "RIGIN:$ORIGIN/../lib" -- make read the $ORIGIN that build.sh
+  # put in LDFLAGS as $O + "RIGIN". build.sh now spells it for make
+  # (cvc_make_origin_rpath), so the RPATH is $ORIGIN.
+  # Bumped 3 -> 4: the plugin and UCM directories were still the dead sandbox paths.
   # The bundled alsa.conf loads the system's /etc/alsa/conf.d, which routes
   # the default PCM to the distribution's pipewire/pulse plugins by type name,
   # and libasound then looked for libasound_module_pcm_pipewire.so under
@@ -21,7 +24,7 @@ recipe:
   # distribution's plugin directory (/usr/lib/<multiarch>/alsa-lib,
   # /usr/lib64/alsa-lib, /usr/lib/alsa-lib) and resolves the UCM directories
   # from snd_config_topdir(), then the system's /usr/share/alsa/ucm2.
-  cvc_revision: 3
+  cvc_revision: 4
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"

@@ -2,7 +2,21 @@ schema_version: 1
 recipe:
   name: ffmpeg-lgpl
   upstream_version: "7.1.2"
-  cvc_revision: 1
+  # cvc.2: declare iconv on macOS and OpenBSD.  FFmpeg's configure enables iconv
+  # whenever it finds one, and cvc.1 linked an undeclared GNU libiconv there:
+  # macOS took cvcpkg's from the shared populate prefix (dyld: "Library not
+  # loaded: @rpath/libiconv.2.dylib"), OpenBSD the build host's ports
+  # libiconv.so.7.1 from /usr/local.  Linux and the other BSDs keep libc's
+  # iconv, now pinned against a GNU <iconv.h> on the search path; see build.sh.
+  # cvc.3: drop fribidi.  Its only user in FFmpeg 7 is the drawtext filter, which
+  # also needs libharfbuzz, so no build ever linked it, yet every bundle declared it
+  # and installs pulled it in.
+  # cvc.4: on Windows, no DLL imports user32, gdi32 or ole32, directly or through
+  # another DLL, so libcvc's media sandbox process can run under win32k lockdown.
+  # Gone: DXVA2/D3D11VA/D3D12VA hardware decode, the Media Foundation codecs, and
+  # avdevice's dshow, gdigrab and vfwcap.  Other platforms are unchanged; see
+  # build.ps1.
+  cvc_revision: 4
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -38,11 +52,15 @@ recipe:
     are LGPL and stay in — x264/x265 are ENCODERS only.  All the
     LGPL/BSD-licensed external codecs are kept: Opus, MP3 (LAME),
     Vorbis, VP8/VP9 (libvpx), AV1 (dav1d), WebP, plus
-    freetype/fontconfig/fribidi and bzip2/lzma/zlib.  (PNG and MJPEG are
+    freetype/fontconfig and bzip2/lzma/zlib.  (PNG and MJPEG are
     FFmpeg's own native codecs — there is no external libpng/libjpeg to
     declare.  libpulse is deliberately omitted: a decode/streaming library
     has no need of a PulseAudio device backend.)  Given up versus `ffmpeg`:
-    H.264/HEVC ENCODING only.
+    H.264/HEVC ENCODING, and on Windows everything that loads user32,
+    gdi32 or ole32: DXVA2/D3D11VA/D3D12VA hardware decode, the Media
+    Foundation codecs, and the dshow/gdigrab/vfwcap capture devices.  So
+    a process that loads these DLLs can run under win32k lockdown, as
+    libcvc's media sandbox does.
 
     Produces the same libav*/libsw* SONAMEs as `ffmpeg`; the two are
     alternates — install ONE.  LGPL consumers pick this; consumers that
@@ -90,8 +108,6 @@ depends:
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     - name: fontconfig
       platforms: [linux, macos, freebsd, openbsd, netbsd]
-    - name: fribidi
-      platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     # TLS backend for Linux/BSD; macOS uses SecureTransport and Windows uses
     # SChannel (OS-native, no dependency).  See build.sh / build.ps1.
     - name: gnutls
@@ -102,6 +118,12 @@ depends:
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     - name: zlib
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
+    # cvcpkg's GNU libiconv on OpenBSD, whose libc has no iconv, and on macOS,
+    # where gettext and glib link it too.  Linux and the other BSDs use libc's.
+    # See build.sh.
+    - name: iconv
+      version: ">=1.17"
+      platforms: [openbsd, macos]
     - pkg-config
   runtime:
     - name: libopus
@@ -122,8 +144,6 @@ depends:
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     - name: fontconfig
       platforms: [linux, macos, freebsd, openbsd, netbsd]
-    - name: fribidi
-      platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     # TLS backend for Linux/BSD; macOS uses SecureTransport and Windows uses
     # SChannel (OS-native, no dependency).  See build.sh / build.ps1.
     - name: gnutls
@@ -134,6 +154,9 @@ depends:
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
     - name: zlib
       platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
+    - name: iconv
+      version: ">=1.17"
+      platforms: [openbsd, macos]
   host_tools: []
 
 build:

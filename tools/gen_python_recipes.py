@@ -87,6 +87,7 @@ import json
 import re
 import sys
 import tarfile
+import textwrap
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -263,6 +264,7 @@ SCRIPT_PACKAGES = {
     "autopep8": ["autopep8"],
     "black": ["black", "blackd"],
     "charset-normalizer": ["normalizer"],
+    "coverage": ["coverage", "coverage3"],
     "cython": ["cython", "cythonize", "cygdb"],
     "email-validator": ["email_validator"],
     "fabric": ["fab"],
@@ -275,6 +277,7 @@ SCRIPT_PACKAGES = {
     "jmespath": ["jp.py"],
     "mako": ["mako-render"],
     "pycodestyle": ["pycodestyle"],
+    "pydicom": ["pydicom"],
     "pydle": ["pydle", "pydle-irccat"],
     "rosbags": ["rosbags-convert"],
     "pygments": ["pygmentize"],
@@ -611,6 +614,100 @@ SEED_PACKAGES = {
         "build_deps": ["trove-classifiers"],
         "files": ["_pytest/", "pytest/", "py.py", "pytest-*.dist-info/"],
         "check": "import pytest",
+    },
+    # ── pytest plugins and test helpers: cy-pca/txwtf's dev group ───────────
+    # Its CI installs the test lanes from cvcpkg rather than PyPI, at the
+    # versions its poetry.lock pins.
+    "pytest-asyncio": {
+        # typing-extensions is a python_version < "3.13" requirement; columns
+        # carry no markers, so it is a plain edge.
+        "version": "1.4.0",
+        "license": "Apache-2.0",
+        "deps": ["pytest", "typing-extensions"],
+        "files": ["pytest_asyncio/", "pytest_asyncio-*.dist-info/"],
+        "check": "import pytest_asyncio; assert pytest_asyncio.fixture",
+    },
+    "pytest-cov": {
+        "version": "7.1.0",
+        "license": "MIT",
+        "deps": ["coverage", "pluggy", "pytest"],
+        "files": ["pytest_cov/", "pytest_cov-*.dist-info/"],
+        # Not `import pytest_cov.engine`: that imports coverage, which imports
+        # sqlite3, and a noarch build prefix has no libsqlite3 (the
+        # interpreter's native deps are not staged there).  The plugin imports
+        # the engine and coverage lazily.
+        "check": (
+            "import importlib.util, pytest_cov, pytest_cov.plugin; "
+            "assert pytest_cov.__version__ == '7.1.0'; "
+            "assert importlib.util.find_spec('pytest_cov.engine')"
+        ),
+    },
+    "pytest-timeout": {
+        "version": "2.4.0",
+        "license": "MIT",
+        "deps": ["pytest"],
+        "files": ["pytest_timeout.py", "pytest_timeout-*.dist-info/"],
+        "check": "import pytest_timeout; assert pytest_timeout.SESSION_TIMEOUT_KEY",
+    },
+    "pytest-xdist": {
+        "version": "3.8.0",
+        "license": "MIT",
+        "deps": ["execnet", "pytest"],
+        "files": ["xdist/", "pytest_xdist-*.dist-info/"],
+        "check": "import xdist.plugin, xdist.dsession",
+    },
+    "execnet": {
+        "version": "2.1.2",
+        "license": "MIT",
+        "deps": [],
+        "files": ["execnet/", "execnet-*.dist-info/"],
+        "check": "import execnet; assert execnet.makegateway",
+    },
+    "coverage": {
+        # The C tracer (coverage.tracer) is built per platform from the sdist.
+        # setup.py falls back to a pure-Python build when the compile fails,
+        # so the check insists on the compiled tracer.
+        "version": "7.16.0",
+        "license": "Apache-2.0",
+        "deps": [],
+        "files": ["coverage/", "a1_coverage.pth", "coverage-*.dist-info/"],
+        "check": (
+            "import coverage; from coverage.tracer import CTracer; "
+            "assert coverage.Coverage().sys_info() and CTracer"
+        ),
+    },
+    "fakeredis": {
+        # lupa (the `lua` extra) is not an edge: installers add lupa-cpXX.
+        # The columns are hand-written (as pillow's), because they carry
+        # fakeredis-luajit-fallback.patch: cvcpkg's lupa has no lupa.lua51,
+        # which fakeredis needs for EVAL, so the patch falls back to
+        # lupa.luajit21.  A regeneration keeps them.
+        "version": "2.36.2",
+        "license": "BSD-3-Clause",
+        "deps": ["redis", "sortedcontainers"],
+        "files": ["fakeredis/", "fakeredis-*.dist-info/"],
+        "check": (
+            "import fakeredis; r = fakeredis.FakeStrictRedis(); "
+            "r.set('k', b'v'); assert r.get('k') == b'v'"
+        ),
+    },
+    "sortedcontainers": {
+        # A legacy setup.py sdist (no pyproject.toml).
+        "version": "2.4.0",
+        "license": "Apache-2.0",
+        "deps": [],
+        "files": ["sortedcontainers/", "sortedcontainers-*.dist-info/"],
+        "check": (
+            "from sortedcontainers import SortedList; "
+            "assert list(SortedList([3, 1, 2])) == [1, 2, 3]"
+        ),
+    },
+    "asgi-lifespan": {
+        "version": "2.1.0",
+        "license": "MIT",
+        "deps": ["sniffio"],
+        "files": ["asgi_lifespan/", "asgi_lifespan-*.dist-info/"],
+        "check": "from asgi_lifespan import LifespanManager; assert LifespanManager",
     },
     "pytokens": {
         "version": "0.4.1",
@@ -1536,6 +1633,15 @@ SEED_PACKAGES = {
         "version": "0.14.0",
         "license": "Apache-2.0",
         "deps": ["async-timeout", "packaging", "typing-extensions"],
+        # setup.py links all four _crecords extensions with -lz except on
+        # Windows (LIBRARIES = ["z"]).  Undeclared, -lz took whatever zlib the
+        # build prefix held: +cvc.1's macOS columns loaded cvcpkg's
+        # @rpath/libz.1.dylib (cp313: @rpath/libz.1.3.1.dylib), which a clean
+        # install does not have.  Declared like pillow's and lxml's zlib, on
+        # every platform setup.py links it (the BSDs, should a column gain them).
+        "native_deps": [
+            {"name": "zlib", "platforms": ["linux", "macos", "freebsd", "openbsd", "netbsd"]}
+        ],
         "files": ["aiokafka/", "*.dist-info/"],
         "check": "import aiokafka; from aiokafka.record import _crecords",
     },
@@ -2007,6 +2113,60 @@ SEED_PACKAGES = {
         "files": ["pythreejs/", "*.dist-info/"],
         "check": "import pythreejs; pythreejs.BoxGeometry(width=1, height=1, depth=1)",
     },
+    # ── MuJoCo's `rendering` extra (mujoco-core 4.0.0) ──────────────────────
+    # mujoco-core declares `rendering = [glfw, pyopengl]`: mujoco.viewer and the
+    # default (glfw) Renderer context import pyGLFW, and the Linux EGL/OSMesa
+    # contexts import PyOpenGL.  pyGLFW is not a seed: recipes/glfw-cp31X are
+    # hand-written, because they patch its loader to open the prefix's own
+    # libglfw (cvcpkg's glfw recipe) rather than the newest GLFW it can find on
+    # the host, which no generated column can express.
+    "pyopengl": {
+        "version": "3.1.10",
+        # PyPI's license field is empty.  license.txt is BSD-3-Clause, plus the
+        # BSD-style PyOpenGL v3 and pyglet licences for code taken from them.
+        "license": "BSD-3-Clause",
+        "deps": [],
+        "files": ["OpenGL/", "*.dist-info/"],
+        # Platform-independent: OpenGL.GL would load the host's libGL, which a
+        # headless builder may not have.  The arrays layer is what every GL
+        # call goes through, and the DLLS check proves the prune took.
+        "check": (
+            "import os, OpenGL, OpenGL.arrays; "
+            "assert OpenGL.__version__ == '3.1.10', OpenGL.__version__; "
+            "d = os.path.join(os.path.dirname(OpenGL.__file__), 'DLLS'); "
+            "assert not os.path.exists(d) or not os.listdir(d), os.listdir(d)"
+        ),
+    },
+    # ── DICOM reading for libcvc's tools/pedetection-goldens ─────────────────
+    # It reads public CT angiograms (DICOM series) into the volumes legacy
+    # PEDetection takes, with numpy, Pillow and scipy from their cvcpkg columns.
+    "pydicom": {
+        "version": "3.0.2",
+        # PyPI's license field is empty.  LICENSE is MIT, except the private
+        # dictionary generated from GDCM's, which is BSD-3-Clause.
+        "license": "MIT AND BSD-3-Clause",
+        # Every requirement is an extra (numpy for pixel_array, the codecs);
+        # the core reads and writes DICOM with the standard library alone.
+        "deps": [],
+        "files": ["pydicom/", "*.dist-info/"],
+        # Offline and numpy-free: write a dataset with file meta to memory and
+        # read it back.
+        "check": (
+            "import io, pydicom; "
+            "from pydicom.dataset import Dataset, FileMetaDataset; "
+            "from pydicom.uid import ExplicitVRLittleEndian, generate_uid; "
+            "assert pydicom.__version__ == '3.0.2', pydicom.__version__; "
+            "ds = Dataset(); ds.PatientName = 'Test^Name'; ds.Rows = 2; ds.Columns = 3; "
+            "ds.SOPClassUID = '1.2.840.10008.5.1.4.1.1.2'; ds.SOPInstanceUID = generate_uid(); "
+            "ds.file_meta = FileMetaDataset(); "
+            "ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian; "
+            "ds.file_meta.MediaStorageSOPClassUID = ds.SOPClassUID; "
+            "ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID; "
+            "b = io.BytesIO(); ds.save_as(b, enforce_file_format=True); b.seek(0); "
+            "r = pydicom.dcmread(b); "
+            "assert str(r.PatientName) == 'Test^Name' and (r.Rows, r.Columns) == (2, 3), r"
+        ),
+    },
 }
 
 # ── Hand-written column families the generated matrix may depend on ──────────
@@ -2453,8 +2613,12 @@ def load_runtime_packages(lock_path: Path) -> dict[str, dict]:
 # They are compiled here (per platform) rather than forced pure: aiohttp's
 # request path runs through all of them, and each seed's check asserts the
 # compiled module is the one in use.
+#
+# coverage too: its C tracer is what makes measuring a whole test suite
+# affordable, and its seed's check imports coverage.tracer.
 _PREFER_BINARY = {
     "aiohttp",
+    "coverage",
     "cython",
     "frozenlist",
     "multidict",
@@ -2487,6 +2651,47 @@ _PURE_BUILD_ENV: dict[str, dict[str, str]] = {
     # cpython-312-darwin.so modules.  "0" pins the pure-Python modules.
     "fonttools": {"FONTTOOLS_WITH_CYTHON": "0"},
 }
+
+# Prebuilt binaries an sdist carries as data, deleted from the (copied) source
+# tree before `pip wheel` so they never reach the bundle: base -> (globs relative
+# to the sdist root, why).  The env switches above stop a build from COMPILING
+# something it should not; this is for files that arrive already compiled, which
+# no switch keeps out of the wheel.  A from-source column promises that nothing
+# third-party and compiled enters its bundle, and without this entry PyOpenGL's
+# broke that promise on every platform: its MANIFEST.in ships twelve freeglut and
+# GLE DLLs under OpenGL/DLLS/ as package data, and on Windows its setup.py
+# installs them a second time as data_files (<prefix>/OpenGL/DLLS/).
+_SDIST_PRUNE: dict[str, tuple[list[str], str]] = {
+    # Only the files go: on Windows setup.py lists OpenGL/DLLS and fails if the
+    # directory is missing.  Without them PyOpenGL looks for GLUT/GLE the way it
+    # does on Linux and macOS, in the system's search path (MuJoCo uses neither).
+    "pyopengl": (["OpenGL/DLLS/*"], "prebuilt freeglut and GLE DLLs for Windows"),
+}
+
+
+def _prune_block(base: str, shell: str) -> str:
+    """The build-script lines deleting _SDIST_PRUNE's files for *base* ('' if none).
+
+    *shell* is ``sh`` or ``ps1``.  The globs are this file's own literals, never
+    input, so they are spliced in as-is (unquoted in sh, so they expand)."""
+    if base not in _SDIST_PRUNE:
+        return ""
+    globs, why = _SDIST_PRUNE[base]
+    where = "(_SDIST_PRUNE in tools/gen_python_recipes.py)"
+    if shell == "sh":
+        head = "# ── 2b. Delete the prebuilt binaries the sdist ships "
+        text = f"The sdist ships {why}; left in, they would land in the wheel {where}."
+        cmds = "".join(f'rm -rf -- "${{CVC_SOURCE_DIR}}"/{g}\n' for g in globs)
+        head += "─" * (78 - len(head)) + "\n"
+    else:
+        head = ""
+        text = f"The sdist ships {why}: delete them before they land in the wheel {where}."
+        cmds = "".join(
+            f"Remove-Item -Path (Join-Path $env:CVC_SOURCE_DIR '{g}') -Recurse -Force\n"
+            for g in globs
+        )
+    comment = textwrap.fill(text, width=78, initial_indent="# ", subsequent_indent="# ")
+    return f"{head}{comment}\n{cmds}\n"
 
 
 def classify(wheels: list[dict], interps: list[str], name: str | None = None) -> str:
@@ -3171,8 +3376,24 @@ def _emit_column(out, base, m, interp, meta, cols, extra_universe=frozenset()):
     # Native (non-Python) libraries the package loads at run time, named as
     # their own cvcpkg recipes rather than -cpNNN columns (see the seed's
     # "native_deps"). Runtime edges so a consumer prefix carries them, and build
-    # edges like every runtime dep so the import check can load them.
-    deps += [n for n in m.get("native_deps") or [] if n not in deps]
+    # edges like every runtime dep so the import check can load them.  An entry
+    # is a recipe name, or {"name": ..., "platforms": [...]} for a library the
+    # package links only on some platforms (aiokafka: -lz everywhere but
+    # Windows); both edges then carry that platforms: list.
+    native_platforms: dict[str, list[str]] = {}
+    for n in m.get("native_deps") or []:
+        if isinstance(n, dict):
+            native_platforms[n["name"]] = list(n["platforms"])
+            n = n["name"]
+        if n not in deps:
+            deps.append(n)
+
+    def _dep_edge(name: str) -> str:
+        edge = f"    - name: {name}\n"
+        if name in native_platforms:
+            edge += f"      platforms: [{', '.join(native_platforms[name])}]\n"
+        return edge
+
     # From-source columns additionally need the PEP-517 backend importable at
     # build time (--no-build-isolation); those are build-only edges.
     backends = backend_edges(m.get("build_requires", []), interp) if mode == "sdist" else []
@@ -3307,7 +3528,7 @@ def _emit_column(out, base, m, interp, meta, cols, extra_universe=frozenset()):
         body += "  manylinux_min: manylinux_2_28\n"
     body += "\npatches: []\n\n"
 
-    body += "depends:\n  build:\n" + "".join(f"    - name: {b}\n" for b in dict.fromkeys(deps))
+    body += "depends:\n  build:\n" + "".join(_dep_edge(b) for b in dict.fromkeys(deps))
     if backends:
         body += (
             "    # PEP-517 build backend, from this sdist's [build-system] requires.\n"
@@ -3316,7 +3537,7 @@ def _emit_column(out, base, m, interp, meta, cols, extra_universe=frozenset()):
         ) + "".join(
             f"    - name: {b}\n" for b in dict.fromkeys(backends) if b not in dict.fromkeys(deps)
         )
-    body += "  runtime:\n" + "".join(f"    - name: {r}\n" for r in dict.fromkeys(deps))
+    body += "  runtime:\n" + "".join(_dep_edge(r) for r in dict.fromkeys(deps))
     if mode == "sdist":
         # pip and the compiler run ON the builder, so the interpreter is a host
         # tool as well as a dependency (see recipes/numpy-cp311).
@@ -3401,6 +3622,7 @@ def _emit_column(out, base, m, interp, meta, cols, extra_universe=frozenset()):
             backends=", ".join(backends) or "(none declared)",
             meson_note=_MESON_NOTE if meson else "",
             meson_args="    -C setup-args=--wrap-mode=nofallback \\\n" if meson else "",
+            prune_block=_prune_block(base, "sh"),
             # An any-only column (Windows dropped by _windows_gap) is a noarch
             # recipe in the strict sense: it builds once on whichever host claims
             # it, so it must not read CVC_PLATFORM (tests/unit/test_noarch_recipes).
@@ -3421,6 +3643,7 @@ def _emit_column(out, base, m, interp, meta, cols, extra_universe=frozenset()):
                 dist=m["pypi_name"],
                 version=m["version"],
                 meson_args="    -C setup-args=--wrap-mode=nofallback `\n" if meson else "",
+                prune_block=_prune_block(base, "ps1"),
             ),
             encoding="utf-8",
             newline="\n",
@@ -3622,7 +3845,7 @@ if [ -n "${{CVC_BUILD_PREFIX:-}}" ]; then
     export PYTHONPATH="${{_BP_SITE}}${{PYTHONPATH:+:${{PYTHONPATH}}}}"
 fi
 
-# ── 3. Build the wheel from the extracted sdist ─────────────────────────────
+{prune_block}# ── 3. Build the wheel from the extracted sdist ─────────────────────────────
 # --no-deps: transitive deps are cvcpkg recipes, resolved by the depends graph.
 # --no-index: no network resolution — this is what makes air-gapped builds work.
 {meson_note}WHEELHOUSE="${{CVC_BUILD_DIR:-${{CVC_SOURCE_DIR}}}}/wheelhouse"
@@ -3677,7 +3900,7 @@ if ($env:CVC_BUILD_PREFIX) {{
     $env:PYTHONPATH = if ($env:PYTHONPATH) {{ "$sp;$env:PYTHONPATH" }} else {{ $sp }}
 }}
 
-$root = if ($env:CVC_BUILD_DIR) {{ $env:CVC_BUILD_DIR }} else {{ $env:CVC_SOURCE_DIR }}
+{prune_block}$root = if ($env:CVC_BUILD_DIR) {{ $env:CVC_BUILD_DIR }} else {{ $env:CVC_SOURCE_DIR }}
 $wheelhouse = Join-Path $root 'wheelhouse'
 New-Item -ItemType Directory -Force -Path $wheelhouse | Out-Null
 & $py -m pip wheel --no-build-isolation --no-deps --no-index --no-cache-dir `

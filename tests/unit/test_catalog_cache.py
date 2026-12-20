@@ -246,7 +246,8 @@ class TestResponse:
             "revision": cat["revision"],
             "bundles": cat["bundles"],
         }
-        # The fields, in the order clients have always received them.
+        # The fields, in the order clients have always received them; new
+        # ones (requires_capabilities, migration 037; conflicts, 038) are appended.
         assert list(served["bundles"][0]) == [
             "name",
             "version",
@@ -274,6 +275,8 @@ class TestResponse:
             "org",
             "required_deps",
             "provides",
+            "requires_capabilities",
+            "conflicts",
         ]
         assert [b["version"] for b in served["bundles"]] == ["1.1", "1.0"]
         assert served["bundles"][0]["required_deps"] == ["bzip2>=1"]
@@ -639,11 +642,14 @@ _WRITES_OUTSIDE_THE_CATALOG = {"add_member", "remove_member", "update_storage_us
 
 _READS = {
     "DbPackageIndex": {
+        "archive_is_referenced",
         "get_archive_org",
         "get_archive_coords",
         "get_archive_is_yanked",
+        "get_archive_sha256",
         "get_bundles",
         "get_search_facets",
+        "search_package_groups",
         "catalog_scope",
         "catalog_rows",
         "get_catalog_dict",
@@ -668,6 +674,7 @@ _READS = {
         "is_member",
         "is_owner",
         "check_storage_limit",
+        "storage_used",
     },
 }
 

@@ -14,15 +14,17 @@ import hashlib
 import hmac
 import json
 import secrets
+from collections import Counter
 from collections.abc import Collection
 from pathlib import Path
+from typing import NamedTuple
 
 from cvcpkg.optional import require_sqlalchemy
 
 # See cvcpkg.server.db: this module is also reachable before db.py is imported.
 require_sqlalchemy()
 
-from sqlalchemy import and_, distinct, or_, select, update
+from sqlalchemy import String, and_, case, distinct, literal_column, or_, select, update
 from sqlalchemy import func as sa_func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
@@ -44,6 +46,7 @@ from cvcpkg.server.db import (
     PackageTombstoneRow,
     PrincipalRow,
     RecipeRow,
+    ServerSettingRow,
     TagRow,
     TelemetryEventRow,
     TokenRequestRow,
@@ -80,6 +83,16 @@ from cvcpkg.server.models import (
     UserProfileResponse,
     WebhookInfo,
 )
+from cvcpkg.server.search_rank import (
+    RANK_EXACT,
+    RANK_NAME,
+    RANK_OTHER,
+    RANK_PREFIX,
+    RANK_TAG,
+    normalize_query,
+    summarize_group,
+)
+from cvcpkg.server.search_sort import SearchSort, sort_by_version
 
 # ── HMAC key management ────────────────────────────────────────
 
@@ -1122,6 +1135,8 @@ _CATALOG_COLUMNS = (
     PackageRow.org_slug.label("org"),
     PackageRow.required_deps,
     PackageRow.provides,
+    PackageRow.requires_capabilities,
+    PackageRow.conflicts,
     # Last, and not a field: the tiebreak between rows of one version.
     PackageRow.id,
 )
@@ -1174,6 +1189,44 @@ def _record_events(session, rows, kind: str, *, actor: str = "", detail: str = "
     )
 
 
+async def _yanked_last_by(session, rows: list[PackageRow], actor: str) -> set[int]:
+    """Ids of the *rows* whose newest yank or unyank event is a yank by *actor*.
+
+    Event ids follow time, and the store writes one with every yank and unyank,
+    in the same transaction.  A re-yank of a row that is already yanked writes
+    none (see ``yank``), so it does not change whose yank the row carries.
+    """
+
+    def variant(x) -> tuple[str, ...]:
+        return (x.name, x.version, x.platform, x.arch, x.build_type, x.link, x.org_slug or "")
+
+    newest: dict[tuple[str, ...], tuple[int, str, str]] = {}
+    names = sorted({r.name for r in rows})
+    for i in range(0, len(names), 500):
+        events = await session.execute(
+            select(
+                PackageEventRow.id,
+                PackageEventRow.kind,
+                PackageEventRow.actor,
+                PackageEventRow.name,
+                PackageEventRow.version,
+                PackageEventRow.platform,
+                PackageEventRow.arch,
+                PackageEventRow.build_type,
+                PackageEventRow.link,
+                PackageEventRow.org_slug,
+            ).where(
+                PackageEventRow.kind.in_(("yank", "unyank")),
+                PackageEventRow.name.in_(names[i : i + 500]),
+            )
+        )
+        for ev in events:
+            k = variant(ev)
+            if k not in newest or ev.id > newest[k][0]:
+                newest[k] = (ev.id, ev.kind, ev.actor)
+    return {r.id for r in rows if newest.get(variant(r), (0, "", ""))[1:] == ("yank", actor)}
+
+
 def _variant_select(
     name: str,
     version: str,
@@ -1196,6 +1249,191 @@ def _variant_select(
     return sel
 
 
+# The columns a free-text search (``/v1/search?q=``) matches, each with
+# ``ILIKE '%q%'``.  Migration 039 indexes them joined by spaces, in this order.
+_SEARCH_COLUMNS = (
+    PackageRow.name,
+    PackageRow.version,
+    PackageRow.platform,
+    PackageRow.arch,
+    PackageRow.build_type,
+    PackageRow.link,
+    PackageRow.description,
+    PackageRow.tags,
+    PackageRow.maintainer,
+    PackageRow.license,
+    PackageRow.release_tag,
+    PackageRow.org_slug,
+)
+
+
+def _search_text():
+    """``_SEARCH_COLUMNS`` joined by spaces, as one SQL string expression.
+
+    On Postgres, migration 039's pg_trgm index ``ix_packages_search_trgm``
+    covers exactly this expression (``name || ' ' || version || ... ||
+    org_slug``), so ``_search_text().ilike('%q%')`` is answered from the index
+    instead of by reading every row.  The planner matches an index to a query
+    by expression, so this and the migration must stay the same, which
+    ``test_search_relevance`` checks.  The columns are all NOT NULL, so no
+    COALESCE is needed.
+    """
+    space = literal_column("' '", String)
+    text = _SEARCH_COLUMNS[0]
+    for col in _SEARCH_COLUMNS[1:]:
+        text = text.concat(space).concat(col)
+    return text
+
+
+def _search_match(search: str) -> list:
+    """The WHERE clauses for free-text *search*, case-insensitive substring.
+
+    A row matches when one of ``_SEARCH_COLUMNS`` contains *search*.  The
+    first clause, the same pattern against the columns joined, is redundant:
+    a column that contains *search* puts it in the joined text too.  Postgres
+    can answer it from the trigram index, though, and then checks the
+    per-column clause only on the rows the index found instead of on every
+    row of the table.
+
+    A backslash is the default LIKE escape, and an odd run of them at the end
+    escapes the closing ``%`` and anchors the pattern there.  The joined
+    clause would then no longer follow from the per-column one, so such a
+    search skips it.
+    """
+    like_pat = f"%{search}%"
+    per_column = or_(*(col.ilike(like_pat) for col in _SEARCH_COLUMNS))
+    if "\\" in search:
+        return [per_column]
+    return [_search_text().ilike(like_pat), per_column]
+
+
+def _search_filters(
+    *,
+    name: str = "",
+    platform: str = "",
+    release: str = "",
+    search: str = "",
+    org_slug: str = "",
+    include_yanked: bool = False,
+    recipe_version: str = "",
+    arch: str = "",
+    build_type: str = "",
+    link: str = "",
+    caller_token_name: str | None = None,
+    tag: str = "",
+    live_only: bool = False,
+) -> list:
+    """WHERE clauses for a catalog search over ``packages``.
+
+    ``get_bundles``, ``get_search_facets`` and ``search_package_groups`` share
+    them, so a page, its facets and its totals always count the same rows.
+    *tag* (one tag, matched whole and case-insensitively against the
+    comma-separated column) and *live_only* (no release tag) are used only by
+    ``search_package_groups``; the other two leave them to their callers.
+    """
+    filters: list = []
+    if caller_token_name is not None:
+        # Visibility filter (opt-in): public base packages, packages in public
+        # orgs, and -- for a named caller -- packages in private orgs the caller
+        # is a member of.  Callers that pass None (the default) get no
+        # filtering (internal/admin paths).
+        visible = or_(
+            PackageRow.org_slug == "",
+            PackageRow.org_slug.in_(
+                select(OrganizationRow.slug).where(
+                    OrganizationRow.is_private == False  # noqa: E712
+                )
+            ),
+        )
+        if caller_token_name:
+            member_orgs = (
+                select(OrganizationRow.slug)
+                .join(OrgMemberRow, OrgMemberRow.org_id == OrganizationRow.id)
+                .where(OrgMemberRow.token_name == caller_token_name)
+            )
+            visible = or_(visible, PackageRow.org_slug.in_(member_orgs))
+        filters.append(visible)
+    if not include_yanked:
+        filters.append(PackageRow.yanked == False)  # noqa: E712
+    if name:
+        filters.append(PackageRow.name == name)
+    if platform:
+        filters.append(PackageRow.platform == platform)
+    if release:
+        filters.append(PackageRow.release_tag == release)
+    if live_only:
+        filters.append(PackageRow.release_tag == "")
+    if search:
+        filters.extend(_search_match(search))
+    if org_slug:
+        filters.append(PackageRow.org_slug == org_slug)
+    if recipe_version:
+        filters.append(PackageRow.recipe_version == recipe_version)
+    if arch:
+        filters.append(PackageRow.arch == arch)
+    if build_type:
+        filters.append(PackageRow.build_type == build_type)
+    if link:
+        filters.append(PackageRow.link == link)
+    if tag.strip():
+        # ",a,b,c," contains ",<tag>," -- spaces dropped on both sides, since
+        # the column is written both "a,b" and "a, b".
+        needle = _like_escape(tag.strip().lower().replace(" ", ""))
+        comma = literal_column("','", String)
+        haystack = comma.concat(sa_func.replace(sa_func.lower(PackageRow.tags), " ", "")).concat(
+            comma
+        )
+        filters.append(haystack.like(f"%,{needle},%", escape="\\"))
+    return filters
+
+
+def _relevance_rank(search: str):
+    """SQL for :func:`cvcpkg.server.search_rank.relevance_rank` of one row."""
+
+    # The tiers are inline SQL integers, not bound parameters, so no driver
+    # has to infer a parameter's type inside CASE/MIN.
+    def tier(rank: int):
+        return literal_column(str(int(rank)))
+
+    q = normalize_query(search)
+    if not q:
+        return tier(RANK_EXACT)
+    esc = _like_escape(q)
+    lname = sa_func.lower(PackageRow.name)
+    return case(
+        (lname == q, tier(RANK_EXACT)),
+        (lname.like(f"{esc}%", escape="\\"), tier(RANK_PREFIX)),
+        (lname.like(f"%{esc}%", escape="\\"), tier(RANK_NAME)),
+        (sa_func.lower(PackageRow.tags).like(f"%{esc}%", escape="\\"), tier(RANK_TAG)),
+        else_=tier(RANK_OTHER),
+    )
+
+
+# What ``/v1/search?sort=<key>`` orders build rows by in SQL: the same order as
+# :mod:`cvcpkg.server.search_sort`'s, text case-insensitively then exactly.
+# ``version`` is not here: SQL cannot order versions, so get_bundles sorts them
+# with version_sort_key.
+_BUILD_SORT_COLUMNS = {
+    "name": (sa_func.lower(PackageRow.name), PackageRow.name),
+    "platform": (sa_func.lower(PackageRow.platform), PackageRow.platform),
+    "arch": (sa_func.lower(PackageRow.arch), PackageRow.arch),
+    "build_type": (sa_func.lower(PackageRow.build_type), PackageRow.build_type),
+    "link": (sa_func.lower(PackageRow.link), PackageRow.link),
+    "size": (PackageRow.size_bytes,),
+    "published": (PackageRow.published_at,),
+    "org": (sa_func.lower(PackageRow.org_slug), PackageRow.org_slug),
+}
+
+# Ids per ``id IN (...)`` when loading a page by id: under SQLite's oldest
+# bound-parameter limit (999).
+_ID_CHUNK = 500
+
+
+def _sort_columns(columns, sort: SearchSort) -> list:
+    """*columns* as ORDER BY terms, each descending when *sort* is."""
+    return [c.desc() if sort.descending else c.asc() for c in columns]
+
+
 class DbPackageIndex:
     """Package catalog backed by the ``packages`` table."""
 
@@ -1208,6 +1446,17 @@ class DbPackageIndex:
                     select(PackageRow.org_slug).where(_archive_name_is(archive_name)).limit(1)
                 )
             ).scalar()
+
+    async def archive_is_referenced(self, archive_name: str) -> bool:
+        """True when some package row (any yank state, any org) stores its
+        archive as *archive_name*: the check before writing or unlinking it."""
+        async with get_session() as session:
+            row = (
+                await session.execute(
+                    select(PackageRow.id).where(_archive_name_is(archive_name)).limit(1)
+                )
+            ).first()
+        return row is not None
 
     async def get_archive_coords(self, archive_name: str) -> dict[str, str] | None:
         """``name``/``version``/``platform``/``arch`` of the package whose archive
@@ -1235,6 +1484,23 @@ class DbPackageIndex:
             "platform": row.platform,
             "arch": row.arch or "",
         }
+
+    async def get_archive_sha256(self, archive_name: str) -> str:
+        """sha256 of the archive stored as *archive_name*, "" when no row has it.
+
+        The live row's when a yanked one shares the name, as in
+        :meth:`get_archive_coords`.  A download's ETag.
+        """
+        async with get_session() as session:
+            sha256 = (
+                await session.execute(
+                    select(PackageRow.sha256)
+                    .where(_archive_name_is(archive_name))
+                    .order_by(PackageRow.yanked.asc(), PackageRow.id.desc())
+                    .limit(1)
+                )
+            ).scalar()
+        return sha256 or ""
 
     async def get_archive_is_yanked(self, archive_name: str) -> bool | None:
         """Yank state of the package owning *archive_name*, None if no row.
@@ -1269,91 +1535,89 @@ class DbPackageIndex:
         link: str = "",
         caller_token_name: str | None = None,
         order: str = "version",
+        relevance: bool = False,
+        sort: SearchSort | None = None,
     ) -> tuple[list[PackageInfo], int]:
+        """Matching bundle rows, a page of them, and how many match in all.
+
+        Rows come grouped by package, packages by name.  With *relevance* and a
+        *search*, packages come best match first instead (tiers in
+        :mod:`cvcpkg.server.search_rank`), so ``search="vtk"`` lists the
+        ``vtk`` package ahead of packages that merely mention VTK.
+
+        A *sort* (``/v1/search?sort=``, :mod:`cvcpkg.server.search_sort`)
+        orders every matching row by its key before the page is cut, and rows
+        that tie on it keep the order above.  *order* then does not apply.
+        """
+        filters = _search_filters(
+            name=name,
+            platform=platform,
+            release=release,
+            search=search,
+            org_slug=org_slug,
+            include_yanked=include_yanked,
+            recipe_version=recipe_version,
+            arch=arch,
+            build_type=build_type,
+            link=link,
+            caller_token_name=caller_token_name,
+        )
         async with get_session() as session:
-            q = select(PackageRow, TokenRow.email.label("publisher_email")).outerjoin(
-                TokenRow, PackageRow.published_by == TokenRow.name
+            q = (
+                select(PackageRow, TokenRow.email.label("publisher_email"))
+                .outerjoin(TokenRow, PackageRow.published_by == TokenRow.name)
+                .where(*filters)
             )
-            count_q = select(sa_func.count(PackageRow.id))
-            if not include_yanked:
-                q = q.where(PackageRow.yanked == False)  # noqa: E712
-                count_q = count_q.where(PackageRow.yanked == False)  # noqa: E712
-            if name:
-                q = q.where(PackageRow.name == name)
-                count_q = count_q.where(PackageRow.name == name)
-            if platform:
-                q = q.where(PackageRow.platform == platform)
-                count_q = count_q.where(PackageRow.platform == platform)
-            if release:
-                q = q.where(PackageRow.release_tag == release)
-                count_q = count_q.where(PackageRow.release_tag == release)
-            if search:
-                like_pat = f"%{search}%"
-                search_filter = or_(
-                    PackageRow.name.ilike(like_pat),
-                    PackageRow.version.ilike(like_pat),
-                    PackageRow.platform.ilike(like_pat),
-                    PackageRow.arch.ilike(like_pat),
-                    PackageRow.build_type.ilike(like_pat),
-                    PackageRow.link.ilike(like_pat),
-                    PackageRow.description.ilike(like_pat),
-                    PackageRow.tags.ilike(like_pat),
-                    PackageRow.maintainer.ilike(like_pat),
-                    PackageRow.license.ilike(like_pat),
-                    PackageRow.release_tag.ilike(like_pat),
-                    PackageRow.org_slug.ilike(like_pat),
-                )
-                q = q.where(search_filter)
-                count_q = count_q.where(search_filter)
-            if org_slug:
-                q = q.where(PackageRow.org_slug == org_slug)
-                count_q = count_q.where(PackageRow.org_slug == org_slug)
-            if caller_token_name is not None:
-                # Visibility filter (opt-in): public base packages, packages in
-                # public orgs, and — for a named caller — packages in private
-                # orgs the caller is a member of.  Callers that pass None (the
-                # default) get no filtering (internal/admin paths).
-                visible = or_(
-                    PackageRow.org_slug == "",
-                    PackageRow.org_slug.in_(
-                        select(OrganizationRow.slug).where(
-                            OrganizationRow.is_private == False  # noqa: E712
-                        )
-                    ),
-                )
-                if caller_token_name:
-                    member_orgs = (
-                        select(OrganizationRow.slug)
-                        .join(OrgMemberRow, OrgMemberRow.org_id == OrganizationRow.id)
-                        .where(OrgMemberRow.token_name == caller_token_name)
-                    )
-                    visible = or_(visible, PackageRow.org_slug.in_(member_orgs))
-                q = q.where(visible)
-                count_q = count_q.where(visible)
-            if recipe_version:
-                q = q.where(PackageRow.recipe_version == recipe_version)
-                count_q = count_q.where(PackageRow.recipe_version == recipe_version)
-            if arch:
-                q = q.where(PackageRow.arch == arch)
-                count_q = count_q.where(PackageRow.arch == arch)
-            if build_type:
-                q = q.where(PackageRow.build_type == build_type)
-                count_q = count_q.where(PackageRow.build_type == build_type)
-            if link:
-                q = q.where(PackageRow.link == link)
-                count_q = count_q.where(PackageRow.link == link)
+            count_q = select(sa_func.count(PackageRow.id)).where(*filters)
 
             total_result = await session.execute(count_q)
             total = total_result.scalar() or 0
 
-            q = (
-                q.order_by(PackageRow.name, PackageRow.published_at.desc())
-                .offset(offset)
-                .limit(limit)
-            )
-            result = await session.execute(q)
+            if relevance and normalize_query(search):
+                # A package ranks at its best row's tier, so its rows stay
+                # together even when only some of them matched by tag.
+                package_rank = sa_func.min(_relevance_rank(search)).over(
+                    partition_by=(PackageRow.org_slug, PackageRow.name)
+                )
+                ordering = (
+                    package_rank,
+                    sa_func.lower(PackageRow.name),
+                    PackageRow.name,
+                    PackageRow.org_slug,
+                )
+            else:
+                ordering = (PackageRow.name,)
+            # published_at can tie (a batch publish); the id keeps pages from
+            # repeating or skipping rows across a tie.
+            ordering = (*ordering, PackageRow.published_at.desc(), PackageRow.id.desc())
+            if sort is not None and sort.key == "version":
+                # SQL cannot order versions (1.10 after 1.9, +cvc.N, ...), so
+                # order the matching rows' versions here, then load the page's
+                # rows by id.  The rows come in the order above, which the
+                # stable sort keeps among equal versions.
+                keyed = (
+                    await session.execute(
+                        select(PackageRow.id, PackageRow.version)
+                        .where(*filters)
+                        .order_by(*ordering)
+                    )
+                ).all()
+                keyed = sort_by_version(keyed, lambda r: r.version, sort)
+                page_ids = [r.id for r in keyed[offset : offset + limit]] if limit else []
+                rows = []
+                for start in range(0, len(page_ids), _ID_CHUNK):
+                    chunk = page_ids[start : start + _ID_CHUNK]
+                    rows += (await session.execute(q.where(PackageRow.id.in_(chunk)))).all()
+                place = {row_id: n for n, row_id in enumerate(page_ids)}
+                rows.sort(key=lambda t: place[t[0].id])
+            else:
+                if sort is not None:
+                    ordering = (*_sort_columns(_BUILD_SORT_COLUMNS[sort.key], sort), *ordering)
+                rows = (
+                    await session.execute(q.order_by(*ordering).offset(offset).limit(limit))
+                ).all()
             packages = []
-            for row_tuple in result.all():
+            for row_tuple in rows:
                 row = row_tuple[0]
                 pub_email = row_tuple[1] or ""
                 packages.append(
@@ -1386,9 +1650,11 @@ class DbPackageIndex:
                         org=row.org_slug,
                         required_deps=json.loads(row.required_deps or "[]"),
                         provides=json.loads(row.provides or "[]"),
+                        requires_capabilities=json.loads(row.requires_capabilities or "[]"),
+                        conflicts=json.loads(row.conflicts or "[]"),
                     )
                 )
-            if order == "version":
+            if order == "version" and sort is None:
                 # SQL orders by (name, published_at DESC); re-order the versions
                 # WITHIN each name newest-first by the canonical key so callers
                 # don't get published-time order masquerading as version order.
@@ -1428,63 +1694,21 @@ class DbPackageIndex:
         list of ``(value, count)`` tuples ordered by descending count.
         ``max_buckets`` caps the per-facet list length.
         """
-        base_filters = []
-        if caller_token_name is not None:
-            # Visibility (mirrors get_bundles): public base + public orgs +
-            # private orgs the caller is a member of.  Keeps private packages —
-            # and private org names — out of facet buckets and totals.
-            visible = or_(
-                PackageRow.org_slug == "",
-                PackageRow.org_slug.in_(
-                    select(OrganizationRow.slug).where(
-                        OrganizationRow.is_private == False  # noqa: E712
-                    )
-                ),
-            )
-            if caller_token_name:
-                member_orgs = (
-                    select(OrganizationRow.slug)
-                    .join(OrgMemberRow, OrgMemberRow.org_id == OrganizationRow.id)
-                    .where(OrgMemberRow.token_name == caller_token_name)
-                )
-                visible = or_(visible, PackageRow.org_slug.in_(member_orgs))
-            base_filters.append(visible)
-        if not include_yanked:
-            base_filters.append(PackageRow.yanked == False)  # noqa: E712
-        if name:
-            base_filters.append(PackageRow.name == name)
-        if platform:
-            base_filters.append(PackageRow.platform == platform)
-        if release:
-            base_filters.append(PackageRow.release_tag == release)
-        if search:
-            like_pat = f"%{search}%"
-            base_filters.append(
-                or_(
-                    PackageRow.name.ilike(like_pat),
-                    PackageRow.version.ilike(like_pat),
-                    PackageRow.platform.ilike(like_pat),
-                    PackageRow.arch.ilike(like_pat),
-                    PackageRow.build_type.ilike(like_pat),
-                    PackageRow.link.ilike(like_pat),
-                    PackageRow.description.ilike(like_pat),
-                    PackageRow.tags.ilike(like_pat),
-                    PackageRow.maintainer.ilike(like_pat),
-                    PackageRow.license.ilike(like_pat),
-                    PackageRow.release_tag.ilike(like_pat),
-                    PackageRow.org_slug.ilike(like_pat),
-                )
-            )
-        if org_slug:
-            base_filters.append(PackageRow.org_slug == org_slug)
-        if recipe_version:
-            base_filters.append(PackageRow.recipe_version == recipe_version)
-        if arch:
-            base_filters.append(PackageRow.arch == arch)
-        if build_type:
-            base_filters.append(PackageRow.build_type == build_type)
-        if link:
-            base_filters.append(PackageRow.link == link)
+        # Visibility keeps private packages -- and private org names -- out of
+        # facet buckets and totals, exactly as it does for get_bundles.
+        base_filters = _search_filters(
+            name=name,
+            platform=platform,
+            release=release,
+            search=search,
+            org_slug=org_slug,
+            include_yanked=include_yanked,
+            recipe_version=recipe_version,
+            arch=arch,
+            build_type=build_type,
+            link=link,
+            caller_token_name=caller_token_name,
+        )
 
         facet_cols = {
             "platforms": PackageRow.platform,
@@ -1496,61 +1720,184 @@ class DbPackageIndex:
             "licenses": PackageRow.license,
         }
 
+        # One query for the matching rows' facet columns, counted here.  It was
+        # one query per total and per facet, eleven in all, and each of them
+        # evaluated the search filter over the whole table again: most of a
+        # search's time on cvcpkg.org.
         async with get_session() as session:
-            total_q = select(sa_func.count(PackageRow.id))
-            for f in base_filters:
-                total_q = total_q.where(f)
-            total_res = await session.execute(total_q)
-            total_bundles = int(total_res.scalar() or 0)
+            rows = (
+                await session.execute(
+                    select(
+                        PackageRow.name,
+                        PackageRow.size_bytes,
+                        PackageRow.tags,
+                        *facet_cols.values(),
+                    ).where(*base_filters)
+                )
+            ).all()
 
-            distinct_names_q = select(sa_func.count(distinct(PackageRow.name)))
-            for f in base_filters:
-                distinct_names_q = distinct_names_q.where(f)
-            distinct_res = await session.execute(distinct_names_q)
-            distinct_names = int(distinct_res.scalar() or 0)
-
-            size_q = select(sa_func.coalesce(sa_func.sum(PackageRow.size_bytes), 0))
-            for f in base_filters:
-                size_q = size_q.where(f)
-            size_res = await session.execute(size_q)
-            total_size = int(size_res.scalar() or 0)
-
-            facets: dict[str, list[tuple[str, int]]] = {}
+        def buckets(pairs: set[tuple[str, str]]) -> list[tuple[str, int]]:
             # Facet counts are number of distinct package names per bucket, not
             # bundle counts — a package built for many arch/link/build_type
             # combos should still count as one within a platform bucket.
-            name_count = sa_func.count(distinct(PackageRow.name))
-            for key, col in facet_cols.items():
-                q = select(col, name_count)
-                for f in base_filters:
-                    q = q.where(f)
-                q = q.group_by(col).order_by(name_count.desc(), col.asc()).limit(max_buckets)
-                rows = await session.execute(q)
-                facets[key] = [
-                    (str(val or ""), int(cnt)) for val, cnt in rows.all() if (val or "") != ""
-                ]
+            # Most packages first, ties by value; an empty value is no bucket,
+            # but it still takes one of max_buckets, as in the old SQL LIMIT.
+            counts = Counter(val for val, _name in pairs)
+            ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            return [(val, n) for val, n in ranked[:max_buckets] if val != ""]
 
-            # Tags is a comma-separated string column; aggregate in Python.
-            # Count distinct package names per tag, not bundle rows.
-            tag_q = select(PackageRow.name, PackageRow.tags)
-            for f in base_filters:
-                tag_q = tag_q.where(f)
-            tag_rows = await session.execute(tag_q)
-            tag_names: dict[str, set[str]] = {}
-            for pkg_name, raw in tag_rows.all():
-                if not raw:
-                    continue
-                for tag in raw.split(","):
-                    t = tag.strip()
-                    if not t:
-                        continue
-                    tag_names.setdefault(t, set()).add(pkg_name)
-            tag_counts = {t: len(names) for t, names in tag_names.items()}
-            facets["tags"] = sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0]))[
-                :max_buckets
-            ]
+        # (value, package name) sets, built in C: 19k rows count in ~40 ms on
+        # a workstation, more than cvcpkg.org's ~11k live ones (a search with
+        # no query).
+        facets = {
+            key: buckets({(str(r[i] or ""), r[0]) for r in rows})
+            for i, key in enumerate(facet_cols, start=3)
+        }
+        # Tags is a comma-separated string column, one bucket per tag.  A
+        # package's builds mostly share one tags string, so split each once.
+        tag_strings = {(r[0], r[2] or "") for r in rows}
+        facets["tags"] = buckets(
+            {(t.strip(), name) for name, raw in tag_strings for t in raw.split(",") if t.strip()}
+        )
+        total_size = sum(int(r[1] or 0) for r in rows)
+        distinct_names = len({r[0] for r in rows})
+        return facets, len(rows), distinct_names, total_size
 
-            return facets, total_bundles, distinct_names, total_size
+    async def search_package_groups(
+        self,
+        *,
+        search: str = "",
+        platform: str = "",
+        release: str = "",
+        live_only: bool = False,
+        tag: str = "",
+        org_slug: str = "",
+        include_yanked: bool = False,
+        recipe_version: str = "",
+        arch: str = "",
+        build_type: str = "",
+        link: str = "",
+        caller_token_name: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        sort: SearchSort | None = None,
+    ) -> tuple[list[dict], int, int, int]:
+        """One page of matching packages, best match first, and the totals.
+
+        Pages count packages (org/name), not bundle rows, so a page of *limit*
+        holds *limit* packages however many builds each one has.  Returns
+        ``(groups, package_count, build_count, total_size_bytes)``, each group
+        a :func:`~cvcpkg.server.search_rank.summarize_group` dict.
+
+        A *sort* (:mod:`cvcpkg.server.search_sort`) orders every matching
+        package by its key before the page is cut; packages that tie on it
+        keep the order above, which org/name makes unique.
+        """
+        filters = _search_filters(
+            platform=platform,
+            release=release,
+            search=search,
+            org_slug=org_slug,
+            include_yanked=include_yanked,
+            recipe_version=recipe_version,
+            arch=arch,
+            build_type=build_type,
+            link=link,
+            caller_token_name=caller_token_name,
+            tag=tag,
+            live_only=live_only,
+        )
+        per_package = (
+            select(
+                PackageRow.org_slug.label("org"),
+                PackageRow.name.label("name"),
+                sa_func.min(_relevance_rank(search)).label("rank"),
+                sa_func.count(PackageRow.id).label("builds"),
+                sa_func.coalesce(sa_func.sum(PackageRow.size_bytes), 0).label("size"),
+            )
+            .where(*filters)
+            .group_by(PackageRow.org_slug, PackageRow.name)
+            .subquery()
+        )
+        async with get_session() as session:
+            totals = (
+                await session.execute(
+                    select(
+                        sa_func.count(),
+                        sa_func.coalesce(sa_func.sum(per_package.c.builds), 0),
+                        sa_func.coalesce(sa_func.sum(per_package.c.size), 0),
+                    ).select_from(per_package)
+                )
+            ).one()
+            package_count, build_count, total_size = (int(v or 0) for v in totals)
+            if not limit or offset >= package_count:
+                return [], package_count, build_count, total_size
+
+            # Best match first, then by name; org/name is unique per package.
+            ordering = (
+                per_package.c.rank,
+                sa_func.lower(per_package.c.name),
+                per_package.c.name,
+                per_package.c.org,
+            )
+            if sort is not None and sort.key == "version":
+                # A package's version is its newest matching one by
+                # version_sort_key (summarize_group), which SQL cannot compute:
+                # order all the matching packages here.  One row per package
+                # and one per distinct version, not per build.
+                every = (await session.execute(select(per_package).order_by(*ordering))).all()
+                versions: dict[tuple[str, str], list[str]] = {}
+                for org, pkg_name, version in (
+                    await session.execute(
+                        select(PackageRow.org_slug, PackageRow.name, PackageRow.version)
+                        .where(*filters)
+                        .distinct()
+                    )
+                ).all():
+                    versions.setdefault((org or "", pkg_name), []).append(version)
+                newest = {k: max(v, key=version_sort_key) for k, v in versions.items()}
+                page = sort_by_version(
+                    every, lambda r: newest.get((r.org or "", r.name), ""), sort
+                )[offset : offset + limit]
+            else:
+                if sort is not None:
+                    columns = {
+                        "name": (sa_func.lower(per_package.c.name), per_package.c.name),
+                        "org": (sa_func.lower(per_package.c.org), per_package.c.org),
+                        "builds": (per_package.c.builds,),
+                        "size": (per_package.c.size,),
+                    }[sort.key]
+                    ordering = (*_sort_columns(columns, sort), *ordering)
+                page = (
+                    await session.execute(
+                        select(per_package).order_by(*ordering).offset(offset).limit(limit)
+                    )
+                ).all()
+            detail = await session.execute(
+                select(
+                    PackageRow.org_slug,
+                    PackageRow.name,
+                    PackageRow.version,
+                    PackageRow.platform,
+                    PackageRow.arch,
+                ).where(*filters, PackageRow.name.in_(sorted({r.name for r in page})))
+            )
+            builds: dict[tuple[str, str], list[dict]] = {}
+            for org, pkg_name, version, plat, arch_ in detail.all():
+                builds.setdefault((org or "", pkg_name), []).append(
+                    {"version": version, "platform": plat, "arch": arch_}
+                )
+        groups = [
+            summarize_group(
+                r.name,
+                r.org or "",
+                builds.get((r.org or "", r.name), ()),
+                build_count=int(r.builds),
+                size_bytes=int(r.size),
+            )
+            for r in page
+        ]
+        return groups, package_count, build_count, total_size
 
     @staticmethod
     def _visible_catalog(stmt, private_orgs: Collection[str] | None, include_yanked: bool):
@@ -1657,6 +2004,8 @@ class DbPackageIndex:
                 b["diverges_upstream"] = bool(b["diverges_upstream"])
                 b["required_deps"] = _json_list(b["required_deps"])
                 b["provides"] = _json_list(b["provides"])
+                b["requires_capabilities"] = _json_list(b["requires_capabilities"])
+                b["conflicts"] = _json_list(b["conflicts"])
                 bundles.append(b)
         return bundles
 
@@ -1726,6 +2075,8 @@ class DbPackageIndex:
         published_by: str = "",
         required_deps: str = "[]",
         provides: str = "[]",
+        requires_capabilities: str = "[]",
+        conflicts: str = "[]",
         origin_upstream: str = "",
     ) -> None:
         async with get_session() as session:
@@ -1769,6 +2120,8 @@ class DbPackageIndex:
                 published_by=published_by,
                 required_deps=required_deps,
                 provides=provides,
+                requires_capabilities=requires_capabilities,
+                conflicts=conflicts,
                 origin_upstream=origin_upstream,
             )
             session.add(row)
@@ -1890,6 +2243,7 @@ class DbPackageIndex:
         upstream_yanked: set[tuple[str, str, str, str, str, str]],
         upstream_present: set[tuple[str, str, str, str, str, str]],
         upstream_tombstoned: set[tuple[str, str, str, str, str, str]],
+        upstream_sha256: dict[tuple[str, str, str, str, str, str], str] | None = None,
         nuked_by: str = "populate-reconcile",
     ) -> dict[str, int]:
         """Make bundles imported from *upstream* agree with what upstream now says.
@@ -1916,6 +2270,17 @@ class DbPackageIndex:
           catalog, a truncated response or a transient upstream fault all look
           like this, so only yank (recoverable) and let the caller log it.
 
+        When upstream lists a bundle again, a yank that followed upstream is
+        lifted: one that recorded upstream's yank, or our own yank of a bundle
+        that had vanished.  That one records no verdict, so it is recognised by
+        its newest yank or unyank event being ours; anyone who yanked the row
+        after us keeps it yanked (a re-yank of a yanked row writes no event, so
+        it does not count).  Either way the yank is lifted only if upstream's
+        sha256 for the bundle (*upstream_sha256*, when given) is the one held
+        here: populate never re-imports a coordinate it holds, so after a nuke
+        and a republish the lift would serve bytes upstream no longer does.
+        Those are counted as ``mismatched`` and stay yanked.
+
         A mirror operator may deliberately unyank a bundle upstream still
         considers retired.  Because ``upstream_yanked`` records that we already
         enforced the verdict once, a later local unyank is recognisable as an
@@ -1924,10 +2289,17 @@ class DbPackageIndex:
         so clients can decide whose ruling to follow.
 
         Returns counts keyed ``yanked`` / ``tombstoned`` / ``ambiguous`` /
-        ``overridden`` / ``unyanked``.
+        ``overridden`` / ``unyanked`` / ``mismatched``.
         """
         now = datetime.datetime.now(datetime.timezone.utc)
-        counts = {"yanked": 0, "tombstoned": 0, "ambiguous": 0, "overridden": 0, "unyanked": 0}
+        counts = {
+            "yanked": 0,
+            "tombstoned": 0,
+            "ambiguous": 0,
+            "overridden": 0,
+            "unyanked": 0,
+            "mismatched": 0,
+        }
         if not upstream:
             return counts
 
@@ -1959,6 +2331,22 @@ class DbPackageIndex:
                 .all()
             }
 
+            # A vanished bundle's yank records no verdict (an absence is not
+            # upstream's ruling), so when upstream lists it again only the
+            # events can tell our yank from an operator's.
+            own_yanks = await _yanked_last_by(
+                session,
+                [
+                    r
+                    for r in rows
+                    if r.yanked
+                    and not r.upstream_yanked
+                    and (r.name, r.version, r.platform, r.arch, r.build_type, r.link)
+                    in upstream_present
+                ],
+                nuked_by,
+            )
+
             to_tombstone = []
             # For the activity feed: what this pass yanked and unyanked here.
             yanked_now: list[PackageRow] = []
@@ -1988,14 +2376,21 @@ class DbPackageIndex:
                 if key in upstream_present:
                     # Upstream serves it again.  Clear the recorded verdict so a
                     # later re-yank is treated as new information rather than as
-                    # an override, and lift a yank we ourselves inherited.
-                    if r.upstream_yanked:
-                        r.upstream_yanked = False
-                        if r.yanked:
-                            r.yanked = False
-                            r.yanked_at = None
-                            unyanked_now.append(r)
-                            counts["unyanked"] += 1
+                    # an override, and lift a yank that followed upstream: one
+                    # that recorded upstream's yank, or our own yank of a bundle
+                    # that had vanished -- if upstream still lists our bytes.
+                    followed = r.upstream_yanked or r.id in own_yanks
+                    r.upstream_yanked = False
+                    if not (followed and r.yanked):
+                        continue
+                    listed = (upstream_sha256 or {}).get(key, "")
+                    if listed and listed != r.sha256:
+                        counts["mismatched"] += 1
+                        continue
+                    r.yanked = False
+                    r.yanked_at = None
+                    unyanked_now.append(r)
+                    counts["unyanked"] += 1
                     continue
                 # Gone from upstream's catalog.
                 if key in upstream_tombstoned:
@@ -2164,9 +2559,12 @@ class DbPackageIndex:
         org_slug: str,
         required_deps: str,
         provides: str,
+        requires_capabilities: str = "[]",
+        conflicts: str = "[]",
         expect_required_deps: str | None = None,
     ) -> dict[str, int]:
-        """Fill one variant's EMPTY ``required_deps`` / ``provides`` in place.
+        """Fill one variant's EMPTY ``required_deps`` / ``provides`` /
+        ``requires_capabilities`` / ``conflicts`` in place.
 
         Each column is written only where it still holds ``[]``, so a row that
         already records its edges is never touched -- the backfill can only add
@@ -2175,7 +2573,8 @@ class DbPackageIndex:
         With *expect_required_deps* (a JSON string), ``required_deps`` is
         instead replaced -- by ``[]`` too -- only where it equals that string
         exactly: a compare-and-set that corrects a backfill without touching a
-        row anything else has changed.  ``provides`` stays fill-only.  Returns
+        row anything else has changed.  ``provides``,
+        ``requires_capabilities`` and ``conflicts`` stay fill-only.  Returns
         how many rows each column changed.
         """
         counts: dict[str, int] = {}
@@ -2183,6 +2582,8 @@ class DbPackageIndex:
             for column, value in (
                 (PackageRow.required_deps, required_deps),
                 (PackageRow.provides, provides),
+                (PackageRow.requires_capabilities, requires_capabilities),
+                (PackageRow.conflicts, conflicts),
             ):
                 current = "[]"
                 if column is PackageRow.required_deps and expect_required_deps is not None:
@@ -2936,7 +3337,7 @@ class DbOrgStore:
             )
             session.add(member)
 
-            return self._row_to_info(row)
+            return self._row_to_info(row, await self._used(session, row.slug))
 
     async def get(self, slug: str) -> OrgInfo | None:
         async with get_session() as session:
@@ -2946,7 +3347,7 @@ class DbOrgStore:
             row = result.scalars().first()
             if row is None:
                 return None
-            return self._row_to_info(row)
+            return self._row_to_info(row, await self._used(session, row.slug))
 
     async def list_orgs(
         self,
@@ -2982,8 +3383,9 @@ class DbOrgStore:
                 .offset(offset)
                 .limit(limit)
             )
-            result = await session.execute(q)
-            return [self._row_to_info(r) for r in result.scalars().all()], total
+            rows = (await session.execute(q)).scalars().all()
+            used = await self._live_used(session, [r.slug for r in rows])
+            return [self._row_to_info(r, used.get(r.slug, 0)) for r in rows], total
 
     async def member_org_slugs(self, token_name: str) -> set[str]:
         """Return the set of org slugs *token_name* is a member of."""
@@ -3035,7 +3437,7 @@ class DbOrgStore:
             if storage_limit_bytes is not None:
                 row.storage_limit_bytes = storage_limit_bytes
             await session.flush()
-            return self._row_to_info(row)
+            return self._row_to_info(row, await self._used(session, row.slug))
 
     async def add_member(self, slug: str, token_name: str, role: OrgRole = OrgRole.member) -> bool:
         async with get_session() as session:
@@ -3184,6 +3586,12 @@ class DbOrgStore:
             return result.scalars().first() is not None
 
     async def update_storage_used(self, slug: str, delta_bytes: int) -> None:
+        """Move the legacy ``organizations.storage_used_bytes`` counter by *delta_bytes*.
+
+        Nothing reads the counter any more (see :meth:`_live_used`).  It is
+        kept up to date only so that a rollback to a release that still reads
+        it finds it right; drop it, and this, in a later release.
+        """
         async with get_session() as session:
             org = (
                 (await session.execute(select(OrganizationRow).where(OrganizationRow.slug == slug)))
@@ -3195,7 +3603,11 @@ class DbOrgStore:
                 await session.flush()
 
     async def check_storage_limit(self, slug: str, additional_bytes: int) -> bool:
-        """Return True if adding additional_bytes would stay within the org's limit."""
+        """Return True if adding additional_bytes would stay within the org's limit.
+
+        Usage is the org's live bytes (:meth:`_live_used`): a yanked bundle no
+        longer counts, as under the global cap.
+        """
         async with get_session() as session:
             org = (
                 (await session.execute(select(OrganizationRow).where(OrganizationRow.slug == slug)))
@@ -3204,10 +3616,39 @@ class DbOrgStore:
             )
             if org is None:
                 return False
-            return (org.storage_used_bytes + additional_bytes) <= org.storage_limit_bytes
+            used = await self._used(session, slug)
+            return (used + additional_bytes) <= org.storage_limit_bytes
+
+    async def storage_used(self, slug: str) -> int:
+        """Bytes *slug*'s live (non-yanked) bundles take: what its cap counts."""
+        async with get_session() as session:
+            return await self._used(session, slug)
 
     @staticmethod
-    def _row_to_info(row: OrganizationRow) -> OrgInfo:
+    async def _live_used(session, slugs: Collection[str]) -> dict[str, int]:
+        """Bytes of each org's live (non-yanked) bundles, by slug; 0 is left out.
+
+        This is what an org's cap counts, the same measure as the global cap:
+        a yank frees the bundle's bytes at once and an unyank takes them back.
+        It is summed from ``packages`` on each use rather than kept on the
+        org's row, so no yank, unyank, delete, purge or mirror sync can leave
+        it stale.  ``packages.org_slug`` is indexed.
+        """
+        if not slugs:
+            return {}
+        q = (
+            select(PackageRow.org_slug, sa_func.coalesce(sa_func.sum(PackageRow.size_bytes), 0))
+            .where(PackageRow.org_slug.in_(list(slugs)), PackageRow.yanked.is_(False))
+            .group_by(PackageRow.org_slug)
+        )
+        return {slug: int(total) for slug, total in (await session.execute(q)).all()}
+
+    @classmethod
+    async def _used(cls, session, slug: str) -> int:
+        return (await cls._live_used(session, [slug])).get(slug, 0)
+
+    @staticmethod
+    def _row_to_info(row: OrganizationRow, used: int) -> OrgInfo:
         return OrgInfo(
             slug=row.slug,
             display_name=row.display_name,
@@ -3216,10 +3657,69 @@ class DbOrgStore:
             homepage=row.homepage,
             is_private=row.is_private,
             storage_limit_bytes=row.storage_limit_bytes,
-            storage_used_bytes=row.storage_used_bytes,
+            storage_used_bytes=used,
             created_at=row.created_at,
             created_by=row.created_by,
         )
+
+
+# ── DB Server Settings Store ────────────────────────────────────
+
+
+class StoredSetting(NamedTuple):
+    """A server-wide setting as an admin stored it."""
+
+    value: int
+    updated_at: datetime.datetime | None
+    updated_by: str
+
+
+class DbServerSettingsStore:
+    """Server-wide settings an admin stored (``server_settings``), by key.
+
+    Holds only what an admin stored.  A key with no row means "not set here":
+    the server then uses the setting's env var or its built-in default.
+    """
+
+    async def get(self, key: str) -> int | None:
+        """The stored value of *key*, or None when no admin stored one."""
+        async with get_session() as session:
+            row = await session.get(ServerSettingRow, key)
+            return None if row is None else int(row.value)
+
+    async def get_all(self) -> dict[str, StoredSetting]:
+        """Every stored setting, by key."""
+        async with get_session() as session:
+            rows = (await session.execute(select(ServerSettingRow))).scalars().all()
+            return {
+                r.key: StoredSetting(int(r.value), _ensure_aware(r.updated_at), r.updated_by)
+                for r in rows
+            }
+
+    async def set(self, key: str, value: int, actor: str) -> None:
+        """Store *value* for *key*, replacing any stored value."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        async with get_session() as session:
+            row = await session.get(ServerSettingRow, key)
+            if row is None:
+                session.add(
+                    ServerSettingRow(key=key, value=value, updated_at=now, updated_by=actor)
+                )
+            else:
+                row.value = value
+                row.updated_at = now
+                row.updated_by = actor
+            await session.flush()
+
+    async def unset(self, key: str) -> bool:
+        """Drop the stored value of *key*; False when there was none."""
+        async with get_session() as session:
+            row = await session.get(ServerSettingRow, key)
+            if row is None:
+                return False
+            await session.delete(row)
+            await session.flush()
+            return True
 
 
 # ── DB Download Store ───────────────────────────────────────────

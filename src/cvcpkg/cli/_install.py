@@ -133,6 +133,18 @@ _accept_license_opt = click.option(
     default=False,
     help="Build from source recipe when no prebuilt binary is available.",
 )
+@click.option(
+    "--with-deps/--no-deps",
+    default=True,
+    help=(
+        "The default --with-deps also installs each component's runtime "
+        "dependencies, resolved from the catalog.  --no-deps installs only the "
+        "named prebuilt bundle(s), from the command line or --from, and lists the "
+        "dependencies it leaves out: for deps already in --prefix, provided some "
+        "other way, or not needed where the bundle runs.  It cannot build from "
+        "source (--local, --fallback-to-source): a source build needs its deps."
+    ),
+)
 @_accept_license_opt
 @_recipes_dir_opt
 @_no_default_recipes_opt
@@ -175,6 +187,19 @@ _accept_license_opt = click.option(
         "of it, install the nearest variant published for this platform/arch."
     ),
 )
+@click.option(
+    "--constraint",
+    "constraints",
+    type=(str, str),
+    multiple=True,
+    hidden=True,
+    metavar="NAME SPEC",
+    help=(
+        "A version constraint on a requested component, in the resolver's syntax "
+        "(==1.2.3+cvc.1, >=1.2,<2, ^3.0); a component spec can only say ==. "
+        "install-deps passes its recipe's depends version: pins this way."
+    ),
+)
 def install(
     components: tuple[str, ...],
     from_file: str | None,
@@ -201,6 +226,8 @@ def install(
     trust_mirror: bool | None,
     accept_licenses: tuple[str, ...] = (),
     build_tools: tuple[str, ...] = (),
+    with_deps: bool = True,
+    constraints: tuple[tuple[str, str], ...] = (),
 ) -> None:
     """Install component bundles into a prefix.
 
@@ -228,6 +255,9 @@ def install(
 
       # Pin a specific component version
       cvcpkg install zlib==1.3.1+cvc.1 --prefix ./deps
+
+      # Just this bundle, without its runtime deps
+      cvcpkg install arigl-web --platform wasm --no-deps --prefix ./site
 
     When using --from, the CLI flags --platform, --arch, --config,
     and --link override the corresponding values in the requirements
@@ -297,6 +327,14 @@ def install(
     else:
         skip_catalog = False
 
+    # --no-deps installs prebuilt bundles only.  A source build needs its build
+    # and runtime deps in the prefix, which is what --no-deps leaves out.
+    if not with_deps and fallback_to_source:
+        raise click.UsageError(
+            "--no-deps installs prebuilt bundles only; it cannot be combined with "
+            "--local or --fallback-to-source (a source build needs its deps)."
+        )
+
     # ── Load or build the Requirements object ──
     #
     # Either parse a cvc-requirements.yaml file (--from) or construct
@@ -313,6 +351,15 @@ def install(
             libcvc_deps=release or "",
             components=comp_list,
         )
+
+    # --constraint narrows a requested component's versions; a pin already in
+    # its spec still holds, since the resolver ANDs comma-joined constraints.
+    for cname, cspec in constraints:
+        matched = [c for c in reqs.components if cname in (c.name, c.display_name)]
+        if not matched:
+            raise click.UsageError(f"--constraint {cname}: not a requested component")
+        for c in matched:
+            c.version = f"{c.version},{cspec}" if c.version else cspec
 
     # ── CLI flag overrides ──
     #
@@ -406,8 +453,9 @@ def install(
     # built here from its recipe, whose script downloads the payload from the
     # vendor under the vendor's license.  The resolver treats such a name as
     # satisfied (requested directly or as a catalog bundle's dependency, with
-    # or without --fallback-to-source) and resolves its own deps from the
-    # catalog; local_built lists them, dependencies first.
+    # or without --fallback-to-source) and resolves its build and runtime deps
+    # from the catalog (firefox-esr's build dep geckodriver, which its test
+    # drives); local_built lists them, dependencies first.
     _local_rdirs = (
         _resolve_recipes_dirs(recipes_dirs, no_default=no_default_recipes) if recipes_dirs else None
     )
@@ -432,6 +480,9 @@ def install(
         return _local_memo[name]
 
     local_built: list[str] = []
+    # --no-deps builds nothing locally, a never-published recipe included (it
+    # downloads under the vendor's license and builds against its deps).
+    local_lookup = _local_only if with_deps else None
 
     # Component requests qualified with an org (e.g. "cvc/libcvc") scope
     # candidate selection to that org for that name — see the org-qualified
@@ -501,6 +552,7 @@ def install(
                 link=reqs.link,
                 trust_mirror=trust_mirror,
                 requested_org=requested_org,
+                follow_deps=with_deps,
             )
             for name, (cfg, lnk) in sorted(tool_variants.items()):
                 click.echo(
@@ -516,17 +568,31 @@ def install(
                 for c in reqs.components
                 if c.name in candidates
                 or c.name in virtual_names
-                or _local_only(c.name) is not None
+                or (local_lookup is not None and local_lookup(c.name) is not None)
             ]
             if resolvable:
                 try:
-                    result = resolve(resolvable, candidates, local_only=_local_only)
+                    result = resolve(
+                        resolvable,
+                        candidates,
+                        local_only=local_lookup,
+                        follow_deps=with_deps,
+                        # A dependency on a name the prefix already fills keeps
+                        # that bundle rather than adding another provider of it.
+                        prefer=set(_installed_bundles(prefix_path)),
+                    )
                 except ResolveError as exc:
                     if not root_hint:
                         raise
                     raise ResolveError(f"{exc}{root_hint}") from exc
                 picked = result.picked
                 local_built = result.local
+                for name, ahead in sorted(result.kept.items()):
+                    click.echo(
+                        f"cvcpkg: {name}: using {picked[name].name}, already in the prefix, "
+                        f"over {', '.join(ahead)} (uninstall {picked[name].name} first "
+                        f"to switch)"
+                    )
             if tool_picked:
                 skipped_build_tools = _merge_build_tools(
                     picked, tool_picked, tool_variants, config=reqs.config, link=reqs.link
@@ -602,11 +668,14 @@ def install(
         # So instead of guessing, make the next occurrence diagnose itself: if
         # a strictly newer revision of the SAME variant is sitting in the very
         # catalog we resolved from, say so, loudly, at the moment it happens.
-        # Under correct ordering this is silent unless the user pinned a
-        # version — which they can see in their own command line — so it costs
-        # nothing in the normal case and turns a vague bug report into a
-        # one-line reproduction.
+        # Under correct ordering this is silent unless a version was pinned —
+        # by the user, which they can see in their own command line, or by a
+        # picked bundle's required_deps (arisrvx 4.0.14's `libcvc ==4.0.14`
+        # holds libcvc below 4.0.15) — so it costs nothing in the normal case
+        # and turns a vague bug report into a one-line reproduction.
         _constrained = {c.name for c in reqs.components if c.version}
+        for _e in picked.values():
+            _constrained.update(d.name for d in _e.required_deps if d.version)
         for name in sorted(picked):
             entry = picked[name]
             display = entry.qualified_name if hasattr(entry, "qualified_name") else name
@@ -623,6 +692,20 @@ def install(
                         f"cache and report BOTH versions plus the catalog source below.",
                         err=True,
                     )
+    if not with_deps:
+        # Say what --no-deps left out, so a missing library is not a mystery
+        # later.  A dep this install picks anyway (requested too, or provided by
+        # a pick) is not left out.
+        provided = set(picked)
+        for entry in picked.values():
+            provided.update(entry.provides)
+        for name in sorted(picked):
+            left_out = sorted({d.name for d in picked[name].required_deps} - provided)
+            if left_out:
+                click.echo(
+                    f"cvcpkg: --no-deps: not installing {picked[name].name}'s runtime deps: "
+                    + ", ".join(left_out)
+                )
     if source_only:
         click.echo(
             f"cvcpkg: {len(source_only)} component(s) will be built from source: "
@@ -649,11 +732,12 @@ def install(
         and c.name not in skipped_build_tools
     ]
     if unresolved:
-        hint = (
-            ""
-            if fallback_to_source
-            else " (pass --fallback-to-source to build it from source instead)"
-        )
+        if fallback_to_source:
+            hint = ""
+        elif not with_deps:
+            hint = " (--no-deps installs prebuilt bundles only)"
+        else:
+            hint = " (pass --fallback-to-source to build it from source instead)"
         raise click.ClickException(
             "requested component(s) not found in the catalog for this platform tuple: "
             + ", ".join(unresolved)
@@ -688,6 +772,10 @@ def install(
         list(picked.keys()) + list(source_only),
         prefix_path,
         rdirs,
+        # The catalog's own conflicts/provides, so a package newer than the
+        # recipes this client bundles is still checked.
+        picked=picked if not catalog_failed else None,
+        entries=entries if not catalog_failed else None,
     )
 
     # ── Download and extract each resolved bundle ──
@@ -712,7 +800,10 @@ def install(
                 fallback = f"{murl.rstrip('/')}/v1/mirror/download/{fname}"
                 if fallback not in entry.mirror_urls:
                     entry.mirror_urls.append(fallback)
-        click.echo(f"cvcpkg: installing {name} {entry.version} ...")
+        # *name* is the needed name, which a provider fills under its own
+        # (libcvc-cuda for libcvc); what lands in the prefix is entry.name.
+        via = f" (for {name})" if entry.name != name else ""
+        click.echo(f"cvcpkg: installing {entry.name} {entry.version}{via} ...")
         try:
             install_entry(
                 entry,
@@ -725,9 +816,9 @@ def install(
         except (InstallError, IntegrityError) as exc:
             if not fallback_to_source:
                 raise
-            click.echo(f"cvcpkg: download failed for {name} ({exc}), building from source...")
+            click.echo(f"cvcpkg: download failed for {entry.name} ({exc}), building from source...")
             build_from_source_fallback(
-                name,
+                entry.name,
                 prefix_path,
                 platform=plat,
                 config=reqs.config,
@@ -953,52 +1044,152 @@ def _activation_hint(plat: str, prefix: Path) -> str:
     return f"source {prefix}/bin/activate"
 
 
+def _installed_bundles(prefix_path: Path | None) -> dict[str, str]:
+    """``{bundle name: version}`` from the prefix's lockfile; empty without one."""
+    from cvcpkg.lockfile import Lockfile
+
+    if prefix_path is None:
+        return {}
+    lock_path = prefix_path / "share" / "libcvc-deps" / "lockfile.yaml"
+    if not lock_path.is_file():
+        return {}
+    try:
+        return {b.name: b.version for b in Lockfile.read(lock_path).bundles}
+    except Exception:
+        return {}
+
+
+def _installed_exclusivity(
+    prefix_path: Path | None,
+    name: str,
+    version: str,
+    entries: list[CatalogEntry],
+) -> tuple[list[str], list[str]]:
+    """``(conflicts, provides)`` of a package already in the prefix.
+
+    The union of what its installed manifest records (bundles built since the
+    manifest carries ``conflicts``; ``provides`` for much longer) and what the
+    catalog says about the installed version, or about the newest version when
+    the installed one is no longer listed.  A package built from source has no
+    catalog entry, so its manifest is all there is.
+    """
+    import yaml
+
+    from cvcpkg.semver import version_sort_key
+
+    conflicts: set[str] = set()
+    provides: set[str] = set()
+    if prefix_path is not None:
+        mpath = prefix_path / "share" / "libcvc-deps" / name / "manifest.yaml"
+        if mpath.is_file():
+            try:
+                data = yaml.safe_load(mpath.read_text(encoding="utf-8")) or {}
+            except Exception:
+                data = {}
+            if isinstance(data, dict):
+                contents = data.get("contents") or {}
+                conflicts.update(str(c) for c in data.get("conflicts") or [] if c)
+                provides.update(
+                    str(s) for s in (data.get("provides") or contents.get("provides") or []) if s
+                )
+    same_name = [e for e in entries if e.name == name]
+    exact = [e for e in same_name if e.version == version]
+    chosen = (
+        exact
+        or sorted(
+            same_name, key=lambda e: version_sort_key(e.version, e.cvc_revision), reverse=True
+        )[:1]
+    )
+    for e in chosen:
+        conflicts.update(e.conflicts or [])
+        provides.update(e.provides or [])
+    return sorted(conflicts), sorted(provides)
+
+
 def _check_conflicts(
     installing: list[str],
     prefix_path: Path | None,
     recipe_dirs: list[Path] | None,
+    picked: dict[str, CatalogEntry] | None = None,
+    entries: list[CatalogEntry] | None = None,
 ) -> None:
-    """Raise ConflictError when any package in *installing* conflicts with
-    another package being installed or with an already-installed package.
+    """Raise when any package in *installing* conflicts with another package
+    being installed or with an already-installed package.
 
-    Skips the check silently when *recipe_dirs* is not provided.
+    Two sources of declarations, combined:
+
+    * the catalog: *picked* (the resolved entries) and *entries* (every entry
+      for this platform tuple) carry each bundle's ``conflicts`` and
+      ``provides``; packages already in the prefix are described by their
+      installed manifests and their catalog entries.  This works whatever
+      recipes the client bundles, and a declaration on either side fires;
+    * local recipes in *recipe_dirs* (the bundled recipes, a checkout, or
+      ``--recipes-dir``), which also cover packages built from source.
+
+    *picked* is keyed by the name the resolver needed, which a provider fills
+    under its own name (``libcvc`` -> the ``libcvc-cuda`` bundle).  A name in
+    *installing* that is a key of *picked* stands for that bundle's name, and
+    every comparison is by bundle name: what the lockfile records.  Keyed by
+    the needed name, the installed CPU ``libcvc`` was never compared with the
+    ``libcvc-cuda`` picked for ``libcvc``, and installed over it.
+
+    Skips the check when neither source is available.
     """
-    if not recipe_dirs or not installing:
+    if not installing or (not recipe_dirs and picked is None):
         return
 
-    from cvcpkg.builder import collect_recipe_conflicts
-    from cvcpkg.lockfile import Lockfile
+    from cvcpkg.catalog import exclusive_with
 
-    conflict_map = collect_recipe_conflicts(installing, recipe_dirs)
-    if not conflict_map:
-        return
-
+    # Bundle name -> the needed names it was picked to provide, if not its own.
+    provides_for: dict[str, list[str]] = {}
+    if picked:
+        for key, entry in sorted(picked.items()):
+            if key != entry.name:
+                provides_for.setdefault(entry.name, []).append(key)
+        installing = list(dict.fromkeys(picked[n].name if n in picked else n for n in installing))
     installing_set = set(installing)
 
-    # Also check what is already installed in the prefix lockfile.
-    installed_names: set[str] = set()
-    if prefix_path is not None:
-        lock_path = prefix_path / "share" / "libcvc-deps" / "lockfile.yaml"
-        if lock_path.is_file():
-            try:
-                existing_lock = Lockfile.read(lock_path)
-                installed_names = {b.name for b in existing_lock.bundles}
-            except Exception:
-                pass
+    # What is already installed in the prefix (lockfile).
+    installed = _installed_bundles(prefix_path)
 
-    for pkg, pkg_conflicts in conflict_map.items():
-        for conflict in pkg_conflicts:
+    conflict_map: dict[str, set[str]] = {}
+    if recipe_dirs:
+        from cvcpkg.builder import collect_recipe_conflicts
+
+        for pkg, others in collect_recipe_conflicts(installing, recipe_dirs).items():
+            conflict_map.setdefault(pkg, set()).update(others)
+
+    if picked is not None:
+        relations: dict[str, tuple[list[str], list[str]]] = {
+            entry.name: (list(entry.conflicts or []), list(entry.provides or []))
+            for entry in picked.values()
+        }
+        for name, version in installed.items():
+            if name not in relations:
+                relations[name] = _installed_exclusivity(prefix_path, name, version, entries or [])
+        for pkg, others in exclusive_with(relations).items():
+            if pkg in installing_set:
+                conflict_map.setdefault(pkg, set()).update(others)
+
+    for pkg in sorted(conflict_map):
+        if pkg not in installing_set:
+            continue
+        for conflict in sorted(conflict_map[pkg]):
+            if conflict == pkg:
+                continue
             if conflict in installing_set:
                 raise click.ClickException(
                     f"{pkg!r} conflicts with co-requested package {conflict!r}.\n"
                     f"You cannot install both at the same time.\n"
                     f"Remove {conflict!r} from the install request and retry."
                 )
-            if conflict in installed_names:
+            if conflict in installed:
                 prefix_str = str(prefix_path) if prefix_path else "<prefix>"
+                via = ", ".join(repr(n) for n in provides_for.get(pkg, []))
                 raise click.ClickException(
                     f"{pkg!r} conflicts with installed package {conflict!r}.\n"
-                    f"To install {pkg!r}, first uninstall the conflicting package:\n"
+                    + (f"{pkg!r} was picked to provide {via}.\n" if via else "")
+                    + f"To install {pkg!r}, first uninstall the conflicting package:\n"
                     f"  cvcpkg uninstall {conflict} --prefix {prefix_str}\n"
                     f"Then retry:\n"
                     f"  cvcpkg install {pkg} --prefix {prefix_str}\n"
@@ -1091,6 +1282,7 @@ def _resolve_build_tool_fallbacks(
     link: str,
     trust_mirror: bool | None,
     requested_org: dict[str, str],
+    follow_deps: bool = True,
 ) -> tuple[dict[str, CatalogEntry], dict[str, tuple[str, str]]]:
     """Resolve build tools that have no bundle for this config/link from another.
 
@@ -1100,9 +1292,10 @@ def _resolve_build_tool_fallbacks(
     release/shared bundles, so a static or debug install-deps used to fail with
     "not found in the catalog for this platform tuple".
 
-    Each tool resolves, with its own runtime closure, in the nearest variant that
-    has it (see _build_tool_variants).  Returns the picked entries and, per tool,
-    the (config, link) it came from.
+    Each tool resolves, with its own runtime closure (alone under --no-deps:
+    *follow_deps* False), in the nearest variant that has it (see
+    _build_tool_variants).  Returns the picked entries and, per tool, the
+    (config, link) it came from.
     """
     from cvcpkg.catalog import catalog_entries
     from cvcpkg.resolver import resolve
@@ -1124,7 +1317,7 @@ def _resolve_build_tool_fallbacks(
         here = [c for c in remaining if c.name in candidates]
         if not here:
             continue
-        for name, entry in resolve(here, candidates).picked.items():
+        for name, entry in resolve(here, candidates, follow_deps=follow_deps).picked.items():
             prev = picked.get(name)
             if prev is not None and not _same_bundle(prev, entry):
                 raise click.ClickException(
@@ -1290,6 +1483,10 @@ def install_deps(
     RECIPE is a path to a recipe.yaml, a directory containing one, or a recipe
     name resolved against the default / --recipes-dir recipes.
 
+    A dep's version: constraint in the recipe (==4.0.14+cvc.2, ^3.0, >=1.2)
+    holds, as it would on the command line of 'cvcpkg install'; if no published
+    bundle meets it, the install fails rather than taking another version.
+
     Host-tool deps (cmake/ninja/swig/…) are excluded by default — provide those
     from the system/CI; pass --include-host-tools to install them too.  All other
     flags mirror 'cvcpkg install' and are forwarded to it.
@@ -1311,7 +1508,7 @@ def install_deps(
     Cross-compile: install VTK's wasm libraries; cmake/ninja come from the host:
       cvcpkg install-deps recipes/vtk --platform wasm --arch wasm32 --prefix ./deps
     """
-    from cvcpkg.builder import Recipe, _dep_names_for_role, recipe_serves_platform
+    from cvcpkg.builder import Recipe, _dep_specs_for_role, recipe_serves_platform
     from cvcpkg.platform import detect_platform
 
     # ── Resolve RECIPE: a recipe.yaml path, a dir containing one, or a name ──
@@ -1336,9 +1533,21 @@ def install_deps(
     plat = platform if platform != "auto" else detect_platform()
     host_plat = host_platform or detect_platform()
 
-    build_names = _dep_names_for_role(r, "build", plat)
-    runtime_names = _dep_names_for_role(r, "runtime", plat)
-    host_tool_names = _dep_names_for_role(r, "host_tools", plat)
+    role_specs = {
+        role: _dep_specs_for_role(r, role, plat) for role in ("build", "runtime", "host_tools")
+    }
+    build_names = set(role_specs["build"])
+    runtime_names = set(role_specs["runtime"])
+    host_tool_names = set(role_specs["host_tools"])
+
+    # The recipe's version: pins, per dep across its roles.  They go to install
+    # as --constraint: forwarding bare names resolved the newest bundle whatever
+    # the recipe said (txwtf-cp312's ==4.0.14 libcvc/pycvc pins got 4.0.15).
+    pins: dict[str, list[str]] = {}
+    for specs in role_specs.values():
+        for name, name_specs in specs.items():
+            have = pins.setdefault(name, [])
+            have.extend(s for s in name_specs if s not in have)
 
     # When cross-compiling, a depends.build entry whose recipe has no build for
     # the target platform is a host build tool (cmake/ninja/… — placed under
@@ -1408,10 +1617,16 @@ def install_deps(
     # deps as the component set.
     ctx = click.get_current_context()
     for comps, pass_plat, pass_arch in passes:
+        pass_pins = tuple((n, ",".join(pins[n])) for n in comps if pins.get(n))
         click.echo(
             f"cvcpkg: install-deps {r.name} -> {len(comps)} dep(s) for {pass_plat}: "
             f"{' '.join(comps)}"
         )
+        if pass_pins:
+            click.echo(
+                f"cvcpkg: install-deps {r.name} pins: "
+                + ", ".join(f"{n} {spec}" for n, spec in pass_pins)
+            )
         ctx.invoke(
             install,
             components=tuple(comps),
@@ -1440,6 +1655,7 @@ def install_deps(
             trust_mirror=trust_mirror,
             accept_licenses=accept_licenses,
             build_tools=tuple(sorted(run_only_tools.intersection(comps))),
+            constraints=pass_pins,
         )
 
 

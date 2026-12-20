@@ -1,0 +1,159 @@
+schema_version: 1
+
+recipe:
+  name: whisper-cpp-cuda
+  # Same source, version and build as recipes/whisper-cpp, plus ggml's CUDA
+  # backend; bump the two together.  The shared parts of the build and the
+  # test are recipes/_common/whisper-cpp.{sh,ps1}.
+  upstream_version: "1.9.6"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/ggml-org/whisper.cpp
+  # whisper.cpp and ggml: MIT (see recipes/whisper-cpp).  The CUDA runtime
+  # (cudart_static, CUDA EULA Attachment A) is linked into ggml-cuda; cuBLAS
+  # is not shipped but installed from NVIDIA by the cuda-cublas dependency.
+  license: MIT
+  tags: [audio, speech, ml, inference, cuda, gpu]
+  description: >-
+    whisper.cpp with ggml's CUDA backend: the whisper-cpp package (libwhisper,
+    libparakeet, ggml, whisper-cli, whisper-server, whisper-stream,
+    parakeet-cli and the rest, with one CPU backend per instruction-set level)
+    plus bin/ggml-cuda.dll / bin/libggml-cuda.so, which runs Whisper and
+    Parakeet models on an NVIDIA GPU.  Compiled for Maxwell (sm_50) and newer,
+    with native code for Ampere (sm_86), Ada (sm_89) and Blackwell (sm_120a,
+    sm_121a) and PTX the driver compiles on first use for the rest.  The CUDA
+    runtime is linked in; cuBLAS comes from the cuda-cublas package, which
+    `cvcpkg install` lays out from NVIDIA's own archive.  Needs the NVIDIA
+    driver; without a GPU the programs fall back to the CPU backends.
+    `cvcpkg install whisper-cpp` picks this package on a host with an NVIDIA
+    GPU.
+
+# Capability-provider selection (docs/capabilities-and-hardware.md):
+# whisper-cpp-cuda fills the `whisper-cpp` slot, so a dependency on
+# whisper-cpp (the model packages' build dependency, say) accepts it, and on a
+# host whose capability probe reports `cuda` (an NVIDIA GPU, or nvcc) it is
+# preferred over the CPU build.  A prefix holds one or the other.  Its fleet
+# jobs run only on builders that advertise `cuda`.
+provides: ["whisper-cpp"]
+requires_capabilities: ["cuda"]
+
+source:
+  # GitHub's archive of the v1.9.6 tag (2026-11-23).
+  type: tarball
+  url: https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz
+  sha256: "7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445"
+  strip_components: 1
+
+# no-talk-llama.patch and ggml-module-dir.patch: as in recipes/whisper-cpp
+# (talk-llama fetches llama.cpp from GitHub at configure time; ggml also looks
+# for its modules in <libdir>/../bin).  cuda-static-cudart.patch: ggml-cuda
+# links CUDA::cudart_static instead of the shared cudart, so the module needs
+# only the driver and cuBLAS at run time, not cuda-toolkit.
+patches:
+  - no-talk-llama.patch
+  - ggml-module-dir.patch
+  - cuda-static-cudart.patch
+
+depends:
+  build:
+    - cmake
+    - ninja
+    - sdl2
+    # nvcc, cudart and the headers, laid out from NVIDIA's archives in the
+    # job's dependency prefix (not redistributable; never published).
+    - cuda-toolkit
+    - cuda-cublas
+  runtime:
+    - sdl2
+    # ggml-cuda links cuBLAS and cuBLASLt dynamically.  NVIDIA's licence does
+    # not allow publishing them on their own, so cvcpkg install builds this
+    # dependency on the installing machine from NVIDIA's archive (~0.5 GiB on
+    # Windows, ~0.2 GiB of it unpacked on Linux; see recipes/cuda-cublas).
+    - cuda-cublas
+  host_tools: []
+
+build:
+  # ggml-cuda compiles every quantized matmul kernel for 10 GPU architectures:
+  # 73 min on a 4-core hosted Linux runner, and the Windows fleet job
+  # (MSVC + nvcc) was reaped at the 2 h default at step ~270 of 370.
+  timeout_seconds: 21600
+  matrix:
+    - platform: linux
+      arch: [x86_64]
+      script: build.sh
+    - platform: windows
+      arch: [x86_64]
+      script: build.ps1
+
+package:
+  files:
+    - include/whisper.h
+    - include/parakeet.h
+    - include/ggml.h
+    - include/ggml-backend.h
+    - include/ggml-cpu.h
+    - include/ggml-cuda.h
+    - { glob: "lib/libwhisper*", platforms: [linux] }
+    - { glob: "lib/libparakeet*", platforms: [linux] }
+    - { glob: "lib/libggml.*", platforms: [linux] }
+    - { glob: "lib/libggml-base*", platforms: [linux] }
+    - { glob: "bin/libggml-cuda.so", platforms: [linux] }
+    - { glob: "lib/whisper.lib", platforms: [windows] }
+    - { glob: "lib/parakeet.lib", platforms: [windows] }
+    - { glob: "lib/ggml.lib", platforms: [windows] }
+    - { glob: "lib/ggml-base.lib", platforms: [windows] }
+    - { glob: "bin/ggml-cuda.dll", platforms: [windows] }
+    - bin/whisper-cli*
+    - bin/whisper-server*
+    - bin/whisper-bench*
+    - bin/whisper-quantize*
+    - bin/whisper-vad-speech-segments*
+    - bin/parakeet-cli*
+    - bin/parakeet-quantize*
+    - bin/whisper-stream*
+    - bin/whisper-command*
+    - bin/whisper-lsp*
+    - lib/cmake/whisper/
+    - lib/cmake/parakeet/
+    - lib/cmake/ggml/
+    - lib/pkgconfig/whisper.pc
+    - lib/pkgconfig/parakeet.pc
+    - share/whisper-cpp/samples/jfk.wav
+  cmake_packages:
+    - { name: whisper, targets: ["whisper"] }
+    - { name: parakeet, targets: ["parakeet"] }
+    - { name: ggml, targets: ["ggml::ggml", "ggml::ggml-base"] }
+  pkg_config:
+    - whisper
+    - parakeet
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Using the GPU"
+    description: >-
+      The programs use the GPU by default and say so in their log
+      ("whisper_backend_init_gpu: using CUDA0 backend"); -ng (--no-gpu)
+      forces the CPU and, in whisper-cli, -dev <n> picks another GPU.  Models, the microphone
+      programs and the CPU-backend note are as in the whisper-cpp package.
+      A program of your own must call ggml_backend_load_all() before
+      whisper_init_* to load the backend modules.  The first run on a
+      GPU that has no native code here (anything but sm_86, sm_89, sm_120a and
+      sm_121a) JIT-compiles the PTX, which takes a while once and is then
+      cached by the driver.
+  - title: "Driver"
+    description: >-
+      Built with CUDA 12.9.  The native code (sm_86, sm_89, sm_120a, sm_121a)
+      runs on any driver that supports CUDA 12 through NVIDIA's minor-version
+      compatibility (Linux 525.60.13, Windows 528.33 or newer); other GPUs
+      run the PTX, which needs a driver from the CUDA 12.9 branch (R575) or
+      newer.  Without a usable driver the CUDA module does not load and ggml
+      runs on the CPU.
+  - title: "Not built"
+    description: >-
+      whisper-talk-llama (as in whisper-cpp); the Vulkan, SYCL and HIP
+      backends; Core ML and OpenVINO encoders.  Linux arm64 (no cuda-toolkit
+      there yet).

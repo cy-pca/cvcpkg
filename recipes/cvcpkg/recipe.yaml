@@ -4,11 +4,14 @@ recipe:
   # The latest cvcpkg-v* release.  This recipe cannot pin the commit it lives
   # in, so it pins the release TAG's source tarball and is bumped after each
   # release, like any upstream (docs/operator-runbook.md, "Cutting a release").
-  upstream_version: "2.5.11"
-  # 2.5.11: the release that carries #517 (Haiku delegation: no unbounded ssh
-  # wait, Haiku-side source mtime re-stamping) and #508 (noarch bundles are
-  # none/none) to the fleet; the single-file builders self-update from this
-  # package.
+  upstream_version: "2.5.18"
+  # 2.5.18: recipes only. Its bundled recipes include cuda-cublas (#677,
+  # #679), which is redistributable: false, so `cvcpkg install
+  # whisper-cpp-cuda` can build it locally; 2.5.17's bundled set predates it
+  # and failed with "no candidate for 'cuda-cublas'". The single-file builders
+  # self-update from this package. Its Windows build still needs
+  # pyinstaller-cp312 cvc.5, whose bootloader is compiled from source (#609,
+  # 2.5.14).
   cvc_revision: 1
 
   maintainer: "cvcpkg group"
@@ -30,8 +33,8 @@ recipe:
 # GitHub assets are (.github/workflows/cvcpkg-standalone.yml).
 source:
   type: tarball
-  url: https://github.com/cy-pca/cvcpkg/archive/refs/tags/cvcpkg-v2.5.11.tar.gz
-  sha256: "58ec85aaac022d74aa861f4409719493cfe79c15a7ab018f58f42be8539c5ebd"
+  url: https://github.com/cy-pca/cvcpkg/archive/refs/tags/cvcpkg-v2.5.18.tar.gz
+  sha256: "40f559651b62e1352b2dcd40d05b44f20d88e14b671e31c189d1b9a8949a5197"
   strip_components: 1
 
 # Every edge is BUILD-only: PyInstaller copies the interpreter, the stdlib and
@@ -99,6 +102,10 @@ depends:
     - { name: pycparser-cp312, platforms: [macos] }
     - { name: typing-extensions-cp312, platforms: [macos] }
     - { name: yaml, platforms: [macos] }
+  # Nothing: see the note above the block.  Declared explicitly: without a
+  # runtime key, publish records every build dep above as the bundle's runtime
+  # deps, so installing cvcpkg would pull in python312, pyinstaller and the rest.
+  runtime: []
   host_tools:
     - python312
 

@@ -23,7 +23,11 @@ recipe:
   # Resolving relative to the library finds those same packages wherever the
   # prefix is, and needs no hard dependency on them (xkeyboard-config is
   # linux-only, and libx11 would pull X11 into Wayland-only consumers).
-  cvc_revision: 3
+  # Bumped 3 -> 4: the published 1.7.0+cvc.3 bundles predate `runtime: []`
+  # (#622) and list their build deps (xkbcommon-src, ninja, meson, pkg-config,
+  # bison, wayland, wayland-protocols) as runtime deps, so every Qt install on
+  # Linux pulled meson and ninja. Metadata only; the library is unchanged.
+  cvc_revision: 4
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -64,6 +68,11 @@ depends:
     - name: wayland-protocols
       version: "^1.38"
       platforms: [linux, freebsd]
+  # libxkbcommon links only libc (no x11, no xkbregistry, no tools; see
+  # build.sh), and finds its XKB data relative to itself.  Declared explicitly:
+  # without a runtime key, publish records the build deps above as the
+  # bundle's runtime deps.
+  runtime: []
   host_tools: []
 
 build:

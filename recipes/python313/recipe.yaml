@@ -53,7 +53,34 @@ recipe:
   # ... is missing" and left them out.  _common/python-externals.targets takes
   # them from the deps' share/licenses/ (bzip2 cvc.7, libffi cvc.7, openssl
   # cvc.10).  Other platforms rebuild unchanged.
-  cvc_revision: 10
+  # Bumped 10 -> 11: netbsd-ctypes-alloca.patch.  On NetBSD, _ctypes called
+  # libc's alloca() instead of the compiler builtin (NetBSD's <stdlib.h> leaves
+  # that to the compiler, and -std=c11 turns it off), and every ctypes foreign
+  # call segfaulted.  glibc, macOS, FreeBSD and OpenBSD already define the
+  # macro, so other platforms rebuild unchanged.
+  # Bumped 11 -> 12: Windows ships python313.dll and python3.dll in bin\ too
+  # (_common/build-python.ps1 step 3b).  The layout keeps them at the prefix root beside
+  # python.exe, where an executable in bin\ that embeds Python (libcvc's arix and
+  # ariglx, volrover3) could not load python313.dll and would not start, and where its
+  # abi3 extension modules did not find python3.dll.  Other platforms rebuild unchanged.
+  # Bumped 12 -> 13 (linux x86_64, the BSDs): the stdlib ships its .pyc again, as
+  # python312 cvc.24.  make install's compileall -j0 starts a forkserver, whose
+  # AF_UNIX socket goes under TMPDIR, and a fleet build's TMPDIR (in its job dir
+  # since cvcpkg 2.5.2) made that path too long.  compileall died and the Makefile
+  # ignored it, so linux cvc.11 and the BSDs' cvc.10 and cvc.11 have no stdlib .pyc
+  # (linux cvc.11 is 55 MB, cvc.10 91 MB).  _common/build-python.sh compiles
+  # serially now, and fails the build if the stdlib is not byte-compiled.  Other
+  # platforms rebuild unchanged.
+  # Also in cvc.13 (FreeBSD, OpenBSD): nothing from the build host's /usr/local,
+  # which the builders' linkage gate now refuses to pack.  cvc.11 needs ports'
+  # libintl.so.8, and on OpenBSD _blake2 linked ports' libb2.
+  # _common/build-python.sh drops -L/usr/local/lib, keeps pkg-config to the deps
+  # prefix and turns libintl off.
+  # And (FreeBSD, NetBSD): _decimal uses CPython's bundled libmpdec, as on every
+  # other platform.  3.13 defaults to --with-system-libmpdec, so cvc.11's needs the
+  # host's libmpdec.so.4 (ports, pkgsrc); build-python.sh passes
+  # --without-system-libmpdec.
+  cvc_revision: 13
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -72,7 +99,9 @@ source:
   type: package
   package: python313-src
 
-patches: []
+patches:
+  # NetBSD: map alloca to __builtin_alloca in _ctypes (see cvc_revision).
+  - netbsd-ctypes-alloca.patch
 
 depends:
   build:
@@ -169,7 +198,7 @@ build:
 package:
   files:
     - { glob: "bin/python3.13*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm] }
-    - { glob: "bin/pip3.13*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm] }
+    - { glob: "bin/pip3.13*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi] }
     - { glob: "bin/idle3.13*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm] }
     - { glob: "bin/pydoc3.13*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm] }
     - { glob: "lib/libpython3.13*", platforms: [cosmo, freebsd, linux, macos, netbsd, openbsd, wasi, wasm] }
@@ -190,6 +219,11 @@ package:
     # abi3 extension module names python3.dll in its import table, so without
     # this the prefix cannot load a single stable-ABI wheel.
     - { glob: "python3.dll", platforms: [windows] }
+    # Copies of the interpreter's DLLs in bin\, where cvcpkg keeps a prefix's shared
+    # libraries and an executable that embeds Python finds them
+    # (_common/build-python.ps1 step 3b).
+    - { glob: "bin/python313.dll", platforms: [windows] }
+    - { glob: "bin/python3.dll", platforms: [windows] }
     - { glob: "vcruntime140*.dll", platforms: [windows] }
     - { glob: "DLLs/", platforms: [windows] }
     - { glob: "Lib/", platforms: [windows] }

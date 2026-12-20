@@ -179,7 +179,12 @@ List all variants/versions for a specific component.
 ### `GET /v1/search`
 
 Search the catalog with filters, pagination, and aggregated facet buckets
-— this is what backs the landing-page search box.
+— this is what backs the search page.
+
+With a `q`, packages come best match first: the package named `q`, then
+names starting with it, names containing it, tags containing it, and last
+the packages where only another field (description, maintainer, ...)
+matches. Ties go by name. `q` is trimmed and matched case-insensitively.
 
 **Auth**: None (a token, if sent, widens results to private orgs the
 caller belongs to).
@@ -198,15 +203,57 @@ caller belongs to).
 | `tag` | string | `""` | Filter by a single tag name |
 | `recipe_version` | string | `""` | Filter by recipe version |
 | `include_yanked` | bool | `false` | Include yanked packages |
-| `limit` | int | `50` | Page size (0–200) |
-| `offset` | int | `0` | Offset for pagination |
+| `limit` | int | `50` | Page size (0–200), in units of `group` |
+| `offset` | int | `0` | Offset for pagination, in units of `group` |
 | `facets` | bool | `true` | Compute facet buckets over the filtered result set |
+| `group` | string | `"build"` | `build`: page bundle rows in `packages`. `package`: page packages (org/name) in `groups`, one summary each, and leave `packages` empty |
+| `sort` | string | `""` | Order the whole result by one key before `limit`/`offset` page it; a leading `-` sorts descending. See [Sorting](#sorting-a-search) |
 
-**Response** `200 OK`: `total`, `package_count` (distinct names),
-`total_size_bytes`, `packages` (same shape as `GET /v1/packages`),
-`limit`, `offset`, `query`, and `facets` with bucket lists for
-`platforms`, `archs`, `build_types`, `links`, `releases`, `orgs`,
+**Response** `200 OK`: `total` (matching bundle rows), `package_count`
+(distinct packages), `total_size_bytes`, `packages` (same shape as
+`GET /v1/packages`), `groups`, `group`, `sort` (the sort applied, `""` for
+the default order), `limit`, `offset`, `query`, and `facets` with bucket
+lists for `platforms`, `archs`, `build_types`, `links`, `releases`, `orgs`,
 `tags`, and `licenses`.
+
+Each entry of `groups` (with `group=package`) is `{name, org, version,
+platforms, archs, builds, size_bytes}`: the newest matching version, the
+sorted platforms and architectures, and the number and total size of the
+matching bundle rows. A page of `limit` packages is full however many
+builds each one has, which is why the search page asks for
+`group=package`.
+
+#### Sorting a search
+
+`sort` is one key, with a leading `-` for descending: `sort=name`,
+`sort=-size`. Empty or absent keeps the default order: best match first
+with a `q`, by name without one. The sort applies to every matching row or
+package before `limit` and `offset` cut the page, so a table that pages
+through the result sees all of it in that order.
+
+| `group` | Keys |
+|---|---|
+| `build` | `name`, `version`, `platform`, `arch`, `build_type`, `link`, `size` (`size_bytes`), `published` (`published_at`), `org` |
+| `package` | `name`, `org`, `version` (the newest matching version), `builds` (number of matching rows), `size` (their total `size_bytes`) |
+
+- **Text** keys compare case-insensitively, then exactly.
+- **Versions** compare in version order, the order that picks a package's
+  latest: `1.10` after `1.9`, `+cvc.10` after `+cvc.2`, a pre-release before
+  its release, and an unparseable version before every parseable one.
+- **Ties** keep the default order, in both directions: `-` reverses the key
+  only. After that a unique id decides: on the database backend the row id
+  (rows of one package come newest-published first), for packages their
+  org/name, on the file index (and a mirror) a bundle's place in the index.
+  So paging with `limit`/`offset` never repeats or skips a row.
+- **Totals and facets** are the same with or without a sort.
+- A key the group does not have is a `422` whose `detail[0].msg` names the
+  keys, e.g. `sort=platform&group=package` or `sort=bogus`.
+
+On the database backend every key but `version` is an SQL `ORDER BY`.
+SQL cannot order version strings, so `sort=version` reads the versions of
+all matching rows (for `group=package`, each package's distinct versions),
+orders them in the server, then loads the page's rows. It costs one more
+query over the matching rows, like the one the facets already make.
 
 ### `GET /v1/deps`
 
@@ -331,10 +378,12 @@ Upload and publish a package bundle.
 | `recipe_version` | string | ❌ | Recipe revision hash |
 | `required_deps` | string | ❌ | JSON list of runtime deps, `[{"name", "org"?, "version"?}, ...]` (default `[]`) |
 | `provides` | string | ❌ | JSON list of virtual slot names this package fills (default `[]`) |
+| `requires_capabilities` | string | ❌ | JSON list of host capabilities the bundle needs, e.g. `["cuda"]` (default `[]`). The resolver never picks the bundle on a host that lacks one; `/v1/catalog` serves it per bundle |
+| `conflicts` | string | ❌ | JSON list of packages this one may not share a prefix with, e.g. `["mujoco"]` on `mujoco3` (default `[]`). `/v1/catalog` serves it per bundle, and `cvcpkg install` refuses the pair whichever is installed first (see [mutual-exclusion.md](mutual-exclusion.md)) |
 
 **Body**: `multipart/form-data` with a `file` field containing the `.tar.zst` archive.
-`required_deps` and `provides` may also be sent as form fields of the same
-name, and a form field wins over the query parameter.  A bundle with hundreds
+`required_deps`, `provides`, `requires_capabilities` and `conflicts` may also be
+sent as form fields of the same name, and a form field wins over the query parameter.  A bundle with hundreds
 of deps needs this: front-end proxies refuse request lines over about 8 KB
 (cvcpkg.org answers `414`).  Servers that support it list
 `publish-metadata-body` in `/healthz` `features`; `cvcpkg publish` uses the
@@ -352,15 +401,22 @@ form fields only when the query would be too long.
 }
 ```
 
+The archive is named after its coordinates unless another package's archive
+already has that name: a row relabelled after it was published, or an org's
+twin of a public package. It is then stored as
+`<name>-<version>-<platform>-<arch>-<build_type>-<link>.<sha256[:16]>.tar.zst`,
+so always download from the `archive_url` returned. The chunked
+`.../complete` names it the same way.
+
 **Errors**:
 
 | Code | Meaning |
 |---|---|
 | `401` | Missing or invalid token |
 | `403` | Insufficient role |
-| `409` | Duplicate package (same name+version+platform+arch+build_type+link) |
+| `409` | Duplicate package (same name+version+platform+arch+build_type+link), or both the archive's names are other packages' archives |
 | `413` | Upload exceeds size limit |
-| `422` | Invalid metadata, e.g. `required_deps` or `provides` not a JSON list |
+| `422` | Invalid metadata, e.g. `required_deps` or `provides` not a JSON list, or a `requires_capabilities` or `conflicts` entry that is not a non-empty name |
 | `429` | Rate limit exceeded |
 
 ### Chunked uploads
@@ -377,10 +433,11 @@ and does not check ownership.
 Initialise a chunked upload session.  Takes the same query parameters as
 `POST /v1/publish` (including the metadata params `description`,
 `homepage`, `license`, `maintainer`, `tags`, `required_deps`,
-`provides`, and `org`, which publish also accepts) plus `total_size`
-(bytes, `0` = unknown).  An optional JSON body
-`{"required_deps": [...], "provides": [...]}` carries those two as lists
-instead of query parameters, and wins over them (`publish-metadata-body`).
+`provides`, `requires_capabilities`, `conflicts`, and `org`, which publish
+also accepts) plus `total_size` (bytes, `0` = unknown).  An optional JSON body
+`{"required_deps": [...], "provides": [...], "requires_capabilities": [...], "conflicts": [...]}`
+carries those as lists instead of query parameters, and wins over them
+(`publish-metadata-body`).
 Rate limited; duplicates are rejected with `409` up front.
 
 **Response** `201 Created`:
@@ -1250,17 +1307,51 @@ Auth: `admin`.  Param: `days`.
 ### `GET /v1/admin/settings`
 
 Current server-wide settings: `global_cache_storage_limit_bytes`,
-`org_storage_limit_bytes`, `max_upload_bytes`, `rate_limit_rpm`.
-Auth: `admin`.
+`org_storage_limit_bytes`, `max_upload_bytes`, `rate_limit_rpm` (each the
+value in force).  Auth: `admin`.
+
+`settings` adds, for the two storage caps, where the value comes from:
+
+```json
+"settings": {
+  "global_cache_storage_limit_bytes": {
+    "value": 322122547200, "source": "db",
+    "env_var": "CVCPKG_GLOBAL_CACHE_STORAGE_LIMIT_BYTES",
+    "updated_at": "2026-12-13T20:00:00+00:00", "updated_by": "admin",
+    "fallback": {"value": 268435456000, "source": "env"}
+  },
+  "org_storage_limit_bytes": {
+    "value": 10737418240, "source": "default",
+    "env_var": "CVCPKG_ORG_STORAGE_LIMIT_BYTES"
+  }
+}
+```
+
+`source` is `db` (an admin stored it), `env` (its env var), `default`, or
+`runtime` (changed in memory on a mirror or a server without a database).
+`fallback` is what applies again if the stored value is dropped.
+`persistent` is `true` when a `PATCH` on this server is stored.
 
 ### `PATCH /v1/admin/settings`
 
-Update settings at runtime. Auth: `admin`.
+Change the storage caps. Auth: `admin`.  `cvcpkg server settings set` and
+`unset` call this.
 
-**Body**: JSON with one or both of `global_cache_storage_limit_bytes`,
-`org_storage_limit_bytes`.  Changes take effect immediately but are
-**not** persisted across restarts — use environment variables for
-permanent configuration.
+**Body**: a JSON object with one or both of `global_cache_storage_limit_bytes`
+(the cap on all non-yanked bytes, `0` = unlimited) and
+`org_storage_limit_bytes` (the cap a new organization starts with).  Each is a
+byte count, a size such as `"250GiB"`, or `null` to drop the stored value.
+Any other key is a `422`.
+
+On a server with a database that is not a mirror, the values are stored in the
+`server_settings` table: they take effect at once, win over the env vars, and
+survive restarts and deploys.  `null` drops the stored value, so the env var
+(or the built-in default) applies again.  A mirror, or a server without a
+database, changes the value in memory only, until the next restart, and
+refuses `null`.  Each change writes one `admin_settings_update` audit entry.
+
+To change one organization's cap, `PATCH /v1/orgs/{slug}` with
+`storage_limit_bytes` (or `cvcpkg org set-storage-limit`).
 
 ### `POST /v1/admin/backup`
 
