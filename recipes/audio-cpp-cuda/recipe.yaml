@@ -54,14 +54,18 @@ source:
 # time, not cuda-toolkit (as in recipes/whisper-cpp-cuda); audio.cpp's ggml
 # files are CRLF, and so are that patch's lines.
 # cuda-engine-cudart-static.patch: the same for audio.cpp's own CUDA code
-# (engine_runtime, linked into the programs), which also links cuFFT.
+# (engine_runtime and the fish_audio sampler, linked into the programs);
+# engine_runtime also links cuFFT.
 # cuda-rpath.patch: the Linux programs and libraries also look in
 # $ORIGIN/../../lib, the prefix's lib/, where cuda-cublas and cuda-cufft put
 # libcublas and libcufft.
+# gcc11-flow-sampler-ctor.patch: as in recipes/audio-cpp, for the Linux
+# builders' GCC 11.
 patches:
   - cuda-static-cudart.patch
   - cuda-rpath.patch
   - cuda-engine-cudart-static.patch
+  - gcc11-flow-sampler-ctor.patch
 
 depends:
   build:

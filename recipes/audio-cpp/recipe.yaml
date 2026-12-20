@@ -46,8 +46,13 @@ source:
 # ARMv9.2 + SME CPU backends are built only when the compiler takes their
 # -march (GCC 14+); the arm64 runners' GCC 11 rejects it.  audio.cpp's ggml
 # files are CRLF, and so are the patch's lines.
+# gcc11-flow-sampler-ctor.patch: one call in yingmusic_singer_plus's
+# denoiser constructs FlowSamplerEulerGraphModule({}), which GCC 11 (the
+# Linux builders' compiler) rejects as ambiguous with the copy and move
+# constructors; FlowSamplerEulerGraphModule() is the same default config.
 patches:
   - ggml-arm-sme-check.patch
+  - gcc11-flow-sampler-ctor.patch
 
 depends:
   build:
