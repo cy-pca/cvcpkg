@@ -2167,6 +2167,72 @@ SEED_PACKAGES = {
             "assert str(r.PatientName) == 'Test^Name' and (r.Rows, r.Columns) == (2, 3), r"
         ),
     },
+    # ── NetBox importer (KTI's deployment workbooks) ─────────────────────────
+    # pynetbox talks to NetBox's REST API; openpyxl reads the .xlsx workbooks.
+    # requests, urllib3 and packaging are already columns.  odfpy (.ods) is
+    # hand-written: PyPI has no wheel for it, so the generator cannot classify
+    # it.
+    "pynetbox": {
+        "version": "7.9.0",
+        "license": "Apache-2.0",
+        "deps": ["packaging", "requests", "urllib3"],
+        # requires-python >=3.12, and the generator does not read
+        # requires-python, so the cap keeps it off cp311.
+        "interpreters": ["312", "313", "313t"],
+        "files": ["pynetbox/", "pynetbox-*.dist-info/"],
+        # Offline: building an endpoint URL makes no request.
+        "check": (
+            "import pynetbox; "
+            "assert pynetbox.__version__ == '7.9.0', pynetbox.__version__; "
+            "nb = pynetbox.api('http://127.0.0.1:9'); "
+            "assert nb.dcim.devices.url == 'http://127.0.0.1:9/api/dcim/devices', "
+            "nb.dcim.devices.url"
+        ),
+    },
+    "openpyxl": {
+        "version": "3.1.5",
+        "license": "MIT",
+        "deps": ["et-xmlfile"],
+        "files": ["openpyxl/", "openpyxl-*.dist-info/"],
+        # Write a workbook to memory and read it back.
+        "check": (
+            "import io, openpyxl; "
+            "wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'Racks'; "
+            "ws.append(['name', 'u_height']); ws.append(['R01', 42]); "
+            "b = io.BytesIO(); wb.save(b); b.seek(0); "
+            "r = openpyxl.load_workbook(b)['Racks']; "
+            "assert [c.value for c in r[2]] == ['R01', 42], [c.value for c in r[2]]"
+        ),
+    },
+    "et-xmlfile": {
+        "version": "2.0.0",
+        # MIT, plus ElementTree code from CPython's standard library
+        # (LICENCE.python).
+        "license": "MIT AND PSF-2.0",
+        "deps": [],
+        "files": ["et_xmlfile/", "et_xmlfile-*.dist-info/"],
+        # Write <a>t</a> incrementally (an ExitStack stands in for the nested
+        # `with` blocks a one-line check cannot hold).
+        "check": (
+            "import io, contextlib, et_xmlfile; from et_xmlfile import xmlfile; "
+            "assert et_xmlfile.__version__ == '2.0.0', et_xmlfile.__version__; "
+            "b = io.BytesIO(); s = contextlib.ExitStack(); "
+            "xf = s.enter_context(xmlfile(b)); s.enter_context(xf.element('a')); "
+            "xf.write('t'); s.close(); assert b.getvalue() == b'<a>t</a>', b.getvalue()"
+        ),
+    },
+    # odfpy's one dependency.
+    "defusedxml": {
+        "version": "0.7.1",
+        "license": "PSF-2.0",
+        "deps": [],
+        "files": ["defusedxml/", "defusedxml-*.dist-info/"],
+        "check": (
+            "import defusedxml, defusedxml.ElementTree as ET; "
+            "assert defusedxml.__version__ == '0.7.1', defusedxml.__version__; "
+            "assert ET.fromstring('<a>b</a>').text == 'b'"
+        ),
+    },
 }
 
 # ── Hand-written column families the generated matrix may depend on ──────────
