@@ -2,8 +2,8 @@ schema_version: 1
 recipe:
   name: nasa-earth-imagery
   # The day the set was put together. Its newest files are the five days of MODIS cloud fraction,
-  # 2026-11-26 to 2026-11-30: a newer version brings newer days (build.sh's DAYS and sums).
-  upstream_version: "2026.12.20"
+  # 2026-12-16 to 2026-12-20: a newer version brings newer days (build.sh's DAYS and sums).
+  upstream_version: "2026.12.21"
   cvc_revision: 1
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
@@ -16,7 +16,7 @@ recipe:
     earth (its tools/make_textures.py reads share/nasa-earth-imagery): Blue Marble Next Generation
     (December, with topography and bathymetry, and with topography only), the Earth
     Observatory's GEBCO-based land elevation, The Blue Marble (2002) clouds, Black Marble 2016
-    city lights, five days of MODIS (Terra) daily cloud fraction from NASA GIBS with GIBS's
+    city lights, five days of MODIS (Aqua) daily cloud fraction from NASA GIBS with GIBS's
     colour map, and the CGI Moon Kit's LRO colour map and LOLA elevation. Installed with
     NOTICE.md, which gives each file's source, size and credit.
 
