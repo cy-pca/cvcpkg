@@ -1,0 +1,99 @@
+schema_version: 1
+recipe:
+  name: opnsense-nano
+  # OPNsense 26.7 (2026-07-15), the release image.  Deciso publishes images
+  # only at major releases; 26.7.x point releases are firmware updates.
+  # Moving to 27.1: new URLs, sha256 pins and key (one per release series)
+  # in build.sh, and the version file check holds them to this value.
+  upstream_version: "26.7"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://opnsense.org/
+  # OPNsense (opnsense/core) is BSD-2-Clause, as is most of the FreeBSD base;
+  # the image also aggregates third-party packages under their own licences
+  # (GPL among them).  share/licenses/opnsense-nano/ carries core's LICENSE
+  # and NOTICE.md says the rest.
+  license: BSD-2-Clause
+  tags: [opnsense, firewall, freebsd, images, data]
+  description: >-
+    Deciso's official OPNsense 26.7 nano image (amd64), byte for byte:
+    OPNsense-26.7-nano-amd64.img.bz2, whose sha256 is the one Deciso
+    publishes, with its RSA signature, the 26.7 signing key and Deciso's
+    signed checksums file, in share/opnsense-nano/.  Nothing is unpacked or
+    converted, so `sha256sum -c` and `openssl dgst -verify` check the files
+    against Deciso's own published values.  The build checked all of them,
+    and that the image inside is OPNsense 26.7.  For a qcow2 of the same
+    image, ready for Incus or QEMU, install opnsense-image.
+
+source:
+  # build.sh downloads the files and checks them; prebuilt means cvcpkg does
+  # not fetch or extract anything itself (as recipes/noaa-etopo-2022).  The
+  # sha256 is Deciso's, of the file as published; build.sh carries the same
+  # pin and a unit test holds the two equal.
+  type: prebuilt
+  url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-nano-amd64.img.bz2
+  sha256: 28d5e2f37e40d87468a924e3006ef10e2ddc6de485b85333d9e3958c84d0cb9d
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  # The .bz2 (0.5 GiB) plus the image decompressed once to check its
+  # signature (3 GiB), deleted before staging.
+  min_disk_gb: 5
+  matrix:
+    # noarch: the same files everywhere.  Needs curl, bzip2, openssl,
+    # sha256sum and grep on the builder.
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - share/opnsense-nano/
+    - share/licenses/opnsense-nano/
+
+notes: |-
+  WHAT THIS IS.  The file Deciso B.V. publishes as the OPNsense 26.7 nano
+  image, unmodified, so an audit can match it to Deciso's published sha256
+  without trusting cvcpkg.  Deciso (the Netherlands) started OPNsense in 2014
+  as a fork of pfSense, leads its development, holds its copyright and
+  trademark, and builds, signs and publishes the releases.
+
+  CHECKED AT BUILD TIME (build.sh; all fatal):
+    * OPNsense-26.7-nano-amd64.img.bz2 (490,849,116 bytes) has sha256
+      28d5e2f37e40d87468a924e3006ef10e2ddc6de485b85333d9e3958c84d0cb9d, the
+      value in OPNsense-26.7-checksums-amd64.sha256 and in the release
+      announcement (github.com/opnsense/changelog, community/26.7/26.7).
+    * The checksums file's own RSA signature verifies against the key, and
+      it lists that same sha256 for the .bz2.
+    * The image's RSA signature (.img.sig, over the UNCOMPRESSED image)
+      verifies.  The image is decompressed to a scratch file for this and the
+      scratch file deleted.
+    * The key is OPNsense-26.7.pub as committed beside this recipe, sha256
+      9f3b76ffef38fb6405595038b324b61043c9a2c375ae5c151d628508e9a845ce,
+      byte-identical to the key at pkg.opnsense.org and in the announcement.
+      Upstream's .pub.sig is a self-signature and is not used.
+    * The image says it is OPNsense 26.7 (product_version in its
+      /usr/local/opnsense/version/core) and names opnsense/core commit
+      821598263, the 26.7 tag.
+
+  SOURCE REVISIONS (each repository's 26.7 tag), for the audit trail:
+      github.com/opnsense/core     821598263289e177b40971600f06f5a91d9faef3
+      github.com/opnsense/src      12334a596709d195acb73f0f069da82c570a3d84
+      github.com/opnsense/ports    77a853b157a3afb62db0d28200894f072d0f7c95
+      github.com/opnsense/plugins  db3b854ab7e431061d911b887e6d7f1551b5a8f4
+      github.com/opnsense/tools    c1f4bcd493064132bd3efa8e0ebc8143de49d4ea
+  The image's kernel ident (stable/26.7-n283674-12334a596709) names the src
+  commit.
+
+  RELATION TO opnsense-image.  opnsense-image is the same image converted to
+  qcow2 (lossless: converting its disk.qcow2 back gives this .bz2's content
+  byte for byte), with the descriptors Incus needs.  This package is the
+  reference copy; that one is the bootable one.
