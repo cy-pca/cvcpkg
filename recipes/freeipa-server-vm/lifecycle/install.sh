@@ -2,7 +2,7 @@
 # freeipa-server-vm install hook: record the deployment (first install only),
 # then bring up the primary and any replicas.  Re-running converges.
 set -euo pipefail
-# shellcheck source=lifecycle/common.sh
+# shellcheck source=recipes/freeipa-server-vm/lifecycle/common.sh
 . "$CVC_PREFIX/libexec/freeipa-server-vm/common.sh"
 args=(--domain "${CVC_PARAM_DOMAIN:?}" --server "${CVC_PARAM_SERVER:-ipa1}"
       --dns "${CVC_PARAM_DNS:-yes}" --ca "${CVC_PARAM_CA:-yes}"
