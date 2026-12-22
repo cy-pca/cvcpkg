@@ -1,0 +1,78 @@
+schema_version: 1
+recipe:
+  name: prometheus
+  upstream_version: "3.17.0"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://prometheus.io/
+  license: Apache-2.0
+  tags: [monitoring, metrics, tools, prometheus]
+  description: >-
+    Prometheus 3.17.0, the monitoring server and time-series database, with
+    promtool (check and unit-test configurations and rules, query a server,
+    inspect a TSDB), repackaged from the project's release binaries. Also
+    installs upstream's example prometheus.yml under share/prometheus/.
+
+# The payload is upstream's prebuilt static Go binaries; nothing is compiled.
+prebuilt_payload: true
+
+# Fetched and checked by recipes/_common/prebuilt-fetch.sh, which reads the
+# file names and sha256s below: they are the enforced values.  From
+# sha256sums.txt on the v3.17.0 release (2026-12-11); upstream publishes no
+# signatures.  The linux-amd64 file was downloaded and checked against
+# sha256sums.txt (2026-12-21).  Both binaries: CGO_ENABLED=0, GOAMD64=v1
+# (`go version -m`), so they run on any x86-64 and any glibc.
+source:
+  type: prebuilt
+  base_url: https://github.com/prometheus/prometheus/releases/download/v3.17.0
+  artifacts:
+    linux-x86_64:
+      file: prometheus-3.17.0.linux-amd64.tar.gz
+      sha256: "9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427"
+    linux-arm64:
+      file: prometheus-3.17.0.linux-arm64.tar.gz
+      sha256: "149efa3659ecb9b656f49ed1c3f6527e5d069730a0f7f54e072afa8f2377ae04"
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/prometheus
+    - bin/promtool
+    - share/prometheus/prometheus.yml
+    - share/licenses/prometheus/LICENSE
+    - share/licenses/prometheus/NOTICE
+    - share/doc/prometheus/SOURCE
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Unchanged upstream binaries"
+    description: >-
+      bin/prometheus and bin/promtool are upstream's files byte for byte (not
+      stripped: they keep their debug info, 152 MB and 126 MB), so their
+      sha256s can be compared with a fresh copy of upstream's tarball.
+  - title: "promtool in CI"
+    description: >-
+      `promtool check config`, `promtool check rules` and `promtool test rules`
+      need no server, so a repository of rules can test them with this
+      package as a build or CI dependency; test.sh does all three.
+  - title: "Verified platforms"
+    description: >-
+      linux-x86_64 is built and tested (Ubuntu 24.04, an x86-64-v2 Xeon E5-2650
+      v2). linux-arm64 stages upstream's arm64 archive through the same script
+      and has not been built yet.

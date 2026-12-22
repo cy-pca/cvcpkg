@@ -1,0 +1,77 @@
+schema_version: 1
+recipe:
+  name: opentofu
+  upstream_version: "1.13.12"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://opentofu.org/
+  license: MPL-2.0
+  tags: [infrastructure, iac, tools, opentofu]
+  description: >-
+    OpenTofu 1.13.12 (`tofu`), the open-source infrastructure-as-code tool
+    forked from Terraform 1.5, repackaged from the project's signed release
+    binaries. Pair it with a provider package such as
+    terraform-provider-incus, which ships the provider as a local mirror so
+    `tofu init` needs no registry.
+
+# The payload is upstream's prebuilt static Go binary; nothing is compiled.
+prebuilt_payload: true
+
+# Fetched and checked by recipes/_common/prebuilt-fetch.sh, which reads the
+# file names and sha256s below: they are the enforced values.  From
+# tofu_1.13.12_SHA256SUMS on the v1.13.12 release (2026-12-17); upstream also
+# signs each archive with cosign (keyless, .sig + .pem) and GPG (.gpgsig).
+# The linux-amd64 file was downloaded and checked against SHA256SUMS
+# (2026-12-21).  Both binaries: CGO_ENABLED=0, GOAMD64=v1 (`go version -m`),
+# so they run on any x86-64 and any glibc.
+source:
+  type: prebuilt
+  base_url: https://github.com/opentofu/opentofu/releases/download/v1.13.12
+  artifacts:
+    linux-x86_64:
+      file: tofu_1.13.12_linux_amd64.tar.gz
+      sha256: "febcebe26ebe2929634b30af516666aa37ca41a96d327c05282180e3f135eaa7"
+    linux-arm64:
+      file: tofu_1.13.12_linux_arm64.tar.gz
+      sha256: "527353c62e14b9204064511e0b41edf01891e920f4ae916bf729513ac850ddc1"
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/tofu
+    - share/licenses/opentofu/LICENSE
+    - share/doc/opentofu/SOURCE
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Providers come from packages, not the registry"
+    description: >-
+      `tofu init` downloads providers from registry.opentofu.org unless a CLI
+      configuration says otherwise. For a pinned, offline install, put the
+      provider package in the same prefix (terraform-provider-incus installs
+      share/opentofu/plugins/registry.opentofu.org/lxc/incus/...) and point a
+      `provider_installation { filesystem_mirror { ... } }` block at
+      <prefix>/share/opentofu/plugins; that recipe's notes have the block.
+      Commit .terraform.lock.hcl with the provider's zh: hashes (upstream's
+      SHA256SUMS values) and `tofu init` checks the mirror's zip against them.
+  - title: "Verified platforms"
+    description: >-
+      linux-x86_64 is built and tested (Ubuntu 24.04, an x86-64-v2 Xeon E5-2650
+      v2). linux-arm64 stages upstream's arm64 archive through the same script
+      and has not been built yet.

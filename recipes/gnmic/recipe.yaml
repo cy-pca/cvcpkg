@@ -1,0 +1,64 @@
+schema_version: 1
+recipe:
+  name: gnmic
+  upstream_version: "0.50.0"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://gnmic.openconfig.net/
+  license: Apache-2.0
+  tags: [networking, gnmi, telemetry, openconfig, tools]
+  description: >-
+    gnmic 0.50.0, the OpenConfig gNMI client and collector (capabilities,
+    get, set, subscribe, a telemetry collector with Prometheus, Kafka and
+    file outputs, and YANG path generation), repackaged from the project's
+    release binaries.
+
+# The payload is upstream's prebuilt static Go binary; nothing is compiled.
+prebuilt_payload: true
+
+# Fetched and checked by recipes/_common/prebuilt-fetch.sh, which reads the
+# file names and sha256s below: they are the enforced values.  From
+# checksums.txt on the v0.50.0 release (2026-11-21); upstream publishes no
+# signatures.  The Linux_x86_64 file was downloaded and checked against
+# checksums.txt (2026-12-21).  CGO_ENABLED=0, GOAMD64=v1 (`go version -m`).
+source:
+  type: prebuilt
+  base_url: https://github.com/openconfig/gnmic/releases/download/v0.50.0
+  artifacts:
+    linux-x86_64:
+      file: gnmic_0.50.0_Linux_x86_64.tar.gz
+      sha256: "86b39675a0677f5a7ff6ed235630bd0f914c47d6181f0c0802f174134e44319e"
+    linux-arm64:
+      file: gnmic_0.50.0_Linux_aarch64.tar.gz
+      sha256: "a90f910cfd5830d01a662f1411f3b332aa76370b80071ba61d4e366b87026f15"
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/gnmic
+    - share/licenses/gnmic/LICENSE
+    - share/doc/gnmic/SOURCE
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Verified platforms"
+    description: >-
+      linux-x86_64 is built and tested (Ubuntu 24.04, an x86-64-v2 Xeon E5-2650
+      v2). linux-arm64 stages upstream's aarch64 archive through the same
+      script and has not been built yet.

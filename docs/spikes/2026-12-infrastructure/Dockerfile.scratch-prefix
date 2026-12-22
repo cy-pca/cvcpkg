@@ -1,0 +1,18 @@
+# Spike record (docs/spikes/2026-12-infrastructure.md), not a supported tool.
+# cvcpkg spike: feed an OCI image from a cvcpkg prefix.  Stage 1 installs
+# from a local mirror in the build context (built with --network=none);
+# stage 2 is FROM scratch, since the tools are static Go binaries.
+FROM ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS install
+COPY cvcpkg-linux-x86_64 /usr/local/bin/cvcpkg
+COPY mirror /mirror
+RUN echo "eb1dcd740f1b6ee1184df471d6f13c6606bfc6ed51ec911f0fe7832dca0d0419  /usr/local/bin/cvcpkg" | sha256sum -c - \
+ && chmod 0755 /usr/local/bin/cvcpkg \
+ && CVCPKG_TELEMETRY=0 cvcpkg install prometheus==3.17.0+cvc.1 node-exporter==1.13.1+cvc.1 \
+      --catalog /mirror/catalog.json --prefix /opt/kti \
+ && rm -rf /opt/kti/lib/cmake /opt/kti/bin/activate*
+
+FROM scratch
+COPY --from=install /opt/kti /opt/kti
+USER 65534:65534
+ENTRYPOINT ["/opt/kti/bin/prometheus"]
+CMD ["--config.file=/opt/kti/share/prometheus/prometheus.yml", "--storage.tsdb.path=/tmp/tsdb"]
