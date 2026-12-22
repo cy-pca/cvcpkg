@@ -67,5 +67,5 @@ ipa-client-install "${args[@]}" >/var/log/freeipa-vm-client-install.out 2>&1 \
 unset OTP
 tail -n 8 /var/log/freeipa-vm-client-install.out
 systemctl is-active sssd
-grep -rh -i '^AuthorizedKeysCommand ' /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null | head -n 1
+grep -rh -i '^AuthorizedKeysCommand ' /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null | sed -n 1p
 log "enrolled as $FQDN"

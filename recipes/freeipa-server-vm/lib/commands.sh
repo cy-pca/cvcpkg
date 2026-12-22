@@ -635,6 +635,24 @@ cmd_pull_backups() {
 
 # ── restore drill ─────────────────────────────────────────────────────────
 
+# drill_cleanup: delete the drill VMs, bridge and ACL (only those marked ours).
+drill_cleanup() {
+    local dbr dacl name ip
+    dbr=$(printf '%.13s' "$BRIDGE")d0
+    dacl="$PROJECT-drill"
+    for name in $(pcli list -f csv -c n 2>/dev/null | grep '^drill-' || true); do
+        if ours instance "$name"; then
+            log "deleting $name"
+            pcli delete -f "$name"
+            ip=$(vm_ip "$name")
+            [ -z "$ip" ] || ssh-keygen -R "$ip" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
+            save_setting "IP_${name//-/_}" ""
+        fi
+    done
+    if ours network "$dbr"; then log "deleting bridge $dbr"; cli network delete "$dbr" >/dev/null; fi
+    if ours acl "$dacl"; then log "deleting network ACL $dacl"; cli network acl delete "$dacl" >/dev/null; fi
+}
+
 # Rebuild a server from this code plus a backup, on its own bridge with an ACL
 # that drops all traffic to and from the deployment's subnet (the restored server
 # has the live one's FQDN and replication agreements, so it must never reach
@@ -642,11 +660,15 @@ cmd_pull_backups() {
 cmd_restore_drill() {
     load_deployment "$1"
     shift
-    local file="" keep=no
+    local file="" keep=no cleanup=no
     while [ $# -gt 0 ]; do
-        case "$1" in --backup) file=$2; shift 2 ;; --keep) keep=yes; shift ;; *) die "unknown option $1" ;; esac
+        case "$1" in
+            --backup) file=$2; shift 2 ;; --keep) keep=yes; shift ;; --cleanup) cleanup=yes; shift ;;
+            *) die "unknown option $1" ;;
+        esac
     done
     [ "$BRIDGE_CREATE" = yes ] || die "the restore drill needs a deployment with its own bridge (and DRILL_SUBNET)"
+    if [ "$cleanup" = yes ]; then drill_cleanup; return; fi
     valid_subnet24 "$DRILL_SUBNET" || die "no DRILL_SUBNET recorded"
     [ -n "$file" ] || file=$(find "$WORK/backups" -name '*.tar.gpg' | sort | tail -n 1)
     [ -s "$file" ] || die "no backup to restore (freeipa-vm backup $DEPLOYMENT)"
@@ -674,6 +696,7 @@ cmd_restore_drill() {
         if is_cluster; then for r in $(cluster_members); do cli network create "$dbr" --target "$r" >/dev/null; done; fi
         cli network create "$dbr" ipv4.address="$(host_ip "$DRILL_SUBNET" 1)/24" ipv4.nat=true ipv6.address=none \
             user.cvcpkg.owner="$OWNER" user.freeipa-vm.deployment="$DEPLOYMENT" >/dev/null
+        set_description network "$dbr" "FreeIPA deployment $DEPLOYMENT: restore drill (freeipa-vm)"
     fi
     if [ -z "$(owner_of acl "$dacl")" ]; then
         cli network acl create "$dacl" user.cvcpkg.owner="$OWNER" >/dev/null
@@ -716,25 +739,32 @@ for t in user group host hostgroup hbacrule sudorule service; do
     printf '%s=%s\n' "$t" "$(ipa "$t-find" --sizelimit=0 --pkey-only 2>/dev/null | sed -n 's/^Number of entries returned //p')"
 done
 printf 'ipa_version=%s\n' "$(rpm -q --qf '%{VERSION}-%{RELEASE}' ipa-server)"
-ipa cert-show 1 >/dev/null && echo "ca=ok" || echo "ca=FAILED"
+# Dogtag can take a few minutes to answer after the restart.
+for _ in $(seq 1 18); do
+    if ipa cert-show 1 >/dev/null 2>/run/freeipa-vm-ca.err; then echo "ca=ok"; break; fi
+    sleep 10
+done
+[ -f /run/freeipa-vm-ca.err ] && ! grep -q '^' /run/freeipa-vm-ca.err || echo "ca=FAILED: $(tail -n 1 /run/freeipa-vm-ca.err)"
 EOF
 )
     printf '%s\n' "$got" | tee "$LOGS/$(date -u +%Y%m%dT%H%M%SZ)-restore-drill.result" >&2
     local k want have bad=0
-    while IFS='=' read -r k want; do
-        case "$k" in server|ipa_version) continue ;; esac
-        have=$(sed -n "s/^$k=//p" <<<"$got")
-        if [ "$have" = "$want" ]; then log "  $k: $have (matches)"; else log "  $k: $have, backup had $want"; bad=1; fi
-    done <"$manifest"
-    [ "$SETUP_CA" != yes ] || grep -q '^ca=ok' <<<"$got" || bad=1
-    if [ "$keep" = no ]; then
-        log "deleting the drill VM, its bridge and ACL"
-        pcli delete -f "$dvm"
-        cli network delete "$dbr"
-        cli network acl delete "$dacl"
-        save_setting "IP_${dvm//-/_}" ""
-        ssh-keygen -R "$dip" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
+    if [ -f "$manifest" ]; then
+        while IFS='=' read -r k want; do
+            case "$k" in server|ipa_version) continue ;; esac
+            have=$(sed -n "s/^$k=//p" <<<"$got")
+            if [ "$have" = "$want" ]; then log "  $k: $have (matches)"; else log "  $k: $have, backup had $want"; bad=1; fi
+        done <"$manifest"
+    else
+        warn "no manifest for $base (a scheduled backup, pulled): checking only that the restored server answers"
     fi
+    [ "$SETUP_CA" != yes ] || grep -q '^ca=ok' <<<"$got" || bad=1
+    if [ "$bad" -ne 0 ]; then
+        log "keeping $dvm, $dbr and $dacl for inspection (freeipa-vm ssh $DEPLOYMENT $dvm);"
+        log "delete them with: freeipa-vm restore-drill $DEPLOYMENT --cleanup"
+        keep=yes
+    fi
+    [ "$keep" = yes ] || drill_cleanup
     [ "$bad" -eq 0 ] || die "restore drill FAILED: the restored server does not match the backup"
     log "restore drill PASSED"
 }

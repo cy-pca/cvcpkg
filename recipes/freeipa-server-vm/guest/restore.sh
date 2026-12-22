@@ -22,12 +22,31 @@ pkgs=(ipa-server firewalld)
 dnf -y -q install "${pkgs[@]}"
 log "$(rpm -q ipa-server)"
 d=/var/lib/ipa/backup/$BACKUP
-[ -f "$d/header" ] || { log "no backup in $d"; exit 1; }
-log "backup header:"
-sed -n '1,12p' "$d/header"
-log "running ipa-restore (log: /var/log/iparestore.log)"
-ipa-restore --unattended --password "$DM_PASSWORD" "$d" >/var/log/freeipa-vm-restore.out 2>&1 \
-    || { tail -n 30 /var/log/freeipa-vm-restore.out; exit 1; }
+marker=/var/lib/freeipa-vm/restored-$BACKUP
+if [ -f "$marker" ]; then
+    log "already restored from $BACKUP"
+else
+    [ -f "$d/header" ] || { log "no backup in $d"; exit 1; }
+    log "backup header:"
+    sed -n '1,12p' "$d/header"
+    log "running ipa-restore (log: /var/log/iparestore.log)"
+    ipa-restore --unattended --password "$DM_PASSWORD" "$d" >/var/log/freeipa-vm-restore.out 2>&1 \
+        || { tail -n 30 /var/log/freeipa-vm-restore.out; exit 1; }
+    tail -n 5 /var/log/freeipa-vm-restore.out
+    mkdir -p /var/lib/freeipa-vm
+    touch "$marker"
+fi
 unset DM_PASSWORD
-tail -n 5 /var/log/freeipa-vm-restore.out
+# ipa-restore puts back the backed-up /etc/hosts, which maps this FQDN to the
+# original server's address.  On a machine with another address (a drill, or a
+# rebuild elsewhere) the CA then cannot reach its own LDAP: map it to this one.
+if ! grep -q "^${IP}[[:space:]]\+$FQDN\([[:space:]]\|$\)" /etc/hosts; then
+    log "pointing $FQDN at $IP in the restored /etc/hosts and restarting IPA"
+    sed -i "/[[:space:]]${FQDN//./\\.}\([[:space:]]\|\$\)/d" /etc/hosts
+    printf '%s %s %s\n' "$IP" "$FQDN" "${FQDN%%.*}" >>/etc/hosts
+    ipactl restart >/dev/null 2>&1 || true
+fi
+# SSSD's Kerberos locator still names the KDC address from before the restore.
+rm -f /var/lib/sss/pubconf/kdcinfo.* /var/lib/sss/pubconf/kpasswdinfo.*
+systemctl restart sssd
 ipactl status

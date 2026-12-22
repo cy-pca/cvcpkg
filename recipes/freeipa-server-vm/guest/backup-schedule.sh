@@ -34,4 +34,4 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload
 systemctl enable --now freeipa-backup.timer
-systemctl list-timers freeipa-backup.timer --no-pager | head -n 2
+systemctl list-timers freeipa-backup.timer --no-pager --no-legend
