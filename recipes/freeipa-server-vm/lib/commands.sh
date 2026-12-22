@@ -320,6 +320,19 @@ EOF
     fi
     add_to_list REPLICAS "$name"
     set_dns_forwarding
+    if [ "$SETUP_DNS" = yes ]; then
+        # The new server's SRV, URI and ipa-ca records (idempotent).
+        admin_run <<<'ipa dns-update-system-records >/dev/null' || warn "ipa dns-update-system-records failed"
+    fi
+    # A new replica gets a share of the UID/GID (DNA) range only when it first
+    # creates an entry; get it now, so it can create users if the primary is lost.
+    admin_run "$name" <<'EOF' || warn "could not give $name a DNA range"
+if ! ipa-replica-manage dnarange-show 2>/dev/null | grep -q "^$(hostname -f): [0-9]"; then
+    ipa user-add freeipa-vm-dna-probe --first=dna --last=probe >/dev/null
+    ipa user-del freeipa-vm-dna-probe >/dev/null
+fi
+ipa-replica-manage dnarange-show 2>/dev/null
+EOF
     log "replica $name.$DOMAIN joined. Topology:"
     admin_run <<'EOF'
 ipa topologysegment-find domain --sizelimit=0 | grep -E 'Segment name|Left node|Right node' || true

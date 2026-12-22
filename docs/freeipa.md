@@ -253,10 +253,12 @@ EOF
   [Test record](#test-record).)
 - `!authenticate` is for users without IPA passwords (key-only); drop it to make sudo ask for
   the user's IPA password.
-- **SSSD caches policy.** A new or changed sudo rule reaches a client at SSSD's next smart
-  refresh (up to 15 minutes by default), HBAC rules within seconds. For an immediate effect run
-  `sss_cache -E` on the client (in `sssd-tools`, which `client-install.sh` installs on
-  Debian/Ubuntu), or restart `sssd`.
+- **SSSD caches policy.** HBAC rules apply within seconds. A *new* sudo rule reaches a client at
+  SSSD's next smart refresh (`ldap_sudo_smart_refresh_interval`, 15 minutes by default): a
+  lookup refreshes only rules the client already has, so neither `sss_cache -E` nor restarting
+  `sssd` makes it appear sooner (both tested). To apply one at once, reset the client's cache:
+  `systemctl stop sssd; rm -f /var/lib/sss/db/cache_* /var/lib/sss/mc/*; systemctl start sssd`.
+  Rules that exist before a machine enrols apply from its first login.
 - Users' SSH keys come from IPA at each login (`sss_ssh_authorizedkeys`); host keys enrolled
   machines publish in IPA can be trusted by clients through `/var/lib/sss/pubconf/known_hosts`.
 

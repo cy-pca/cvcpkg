@@ -50,7 +50,7 @@ case " $ID ${ID_LIKE:-} " in
     *" debian "*|*" ubuntu "*)
         export DEBIAN_FRONTEND=noninteractive
         apt-get -qq update
-        # sssd-tools: sss_cache, to make a client see a policy change at once
+        # sssd-tools: sss_cache and friends, for expiring cached users and groups
         apt-get -qq -y install freeipa-client sssd-tools >/dev/null
         log "$(dpkg-query -W -f='freeipa-client ${Version}' freeipa-client)" ;;
     *" rhel "*|*" fedora "*|*" centos "*)

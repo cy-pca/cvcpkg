@@ -138,9 +138,11 @@ ensure_bridge() {
 # each INGRESS_ALLOW entry (CIDR, or CIDR:tcp/636,tcp/443), and rejects the rest.
 acl_name() { printf '%s-ingress' "$PROJECT"; }
 ensure_acl() {
-    [ -n "${INGRESS_ALLOW:-}" ] || return 0
     local acl entry src ports p proto port
     acl=$(acl_name)
+    # No sources and no ACL yet: nothing to do.  An ACL of ours with INGRESS_ALLOW
+    # now empty is rebuilt to admit the deployment's subnet only.
+    [ -n "${INGRESS_ALLOW:-}" ] || ours acl "$acl" || return 0
     check_owner acl "$acl"
     if [ -z "$(owner_of acl "$acl")" ]; then
         log "creating network ACL $acl"
