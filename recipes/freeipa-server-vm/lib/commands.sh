@@ -795,13 +795,14 @@ cmd_plan() {
     echo "  project $PROJECT: $(verdict project "$PROJECT")"
     if [ "$(owner_of project "$PROJECT")" = "$OWNER" ]; then
         local name state type
-        while IFS=, read -r name state type; do
+        # fd 3: over SSH, the verdict's own calls would otherwise read the list.
+        while IFS=, read -r name state type <&3; do
             [ -n "$name" ] || continue
-            echo "    instance $name ($type, $state), its disk and snapshots: $(verdict instance "$name")"
-        done < <(pcli list -f csv -c n,s,t)
-        echo "    images: $(pcli image list -f csv -c l | paste -sd' ' -)"
+            echo "    instance $name ($type, $state), its disk and snapshots: $(verdict instance "$name" </dev/null)"
+        done 3< <(pcli list -f csv -c n,s,t)
+        echo "    images: $(pcli image list -f csv -c l,f,d | awk -F, '{print ($1 != "" ? $1 : $2) " (" $3 ")"}' | paste -sd' ' -)"
     fi
-    if [ -n "${INGRESS_ALLOW:-}" ]; then echo "  network ACL $(acl_name): $(verdict acl "$(acl_name)")"; fi
+    echo "  network ACL $(acl_name): $(verdict acl "$(acl_name)")"
     echo "  network ACL $PROJECT-drill: $(verdict acl "$PROJECT-drill")"
     if [ "$BRIDGE_CREATE" = yes ]; then echo "  bridge $BRIDGE ($SUBNET): $(verdict network "$BRIDGE")"; else echo "  network $BRIDGE: not ours, left alone"; fi
     echo "  bridge $dbr (restore drills): $(verdict network "$dbr")"
@@ -842,7 +843,7 @@ cmd_down() {
             fi
         done
         for name in $(pcli image list -f csv -c f); do pcli image delete "$name"; done
-        for name in $(pcli profile list -f csv -c n); do [ "$name" = default ] || pcli profile delete "$name"; done
+        for name in $(pcli profile list -f csv | cut -d, -f1); do [ "$name" = default ] || pcli profile delete "$name"; done
         if [ "$foreign" -eq 0 ]; then
             log "deleting project $PROJECT"
             cli project delete "$PROJECT"

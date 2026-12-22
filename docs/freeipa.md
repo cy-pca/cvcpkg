@@ -137,7 +137,8 @@ $F init lab --host ops@node2.example.com --cli lxc --target node2 --pool bulk \
 - **LXD 5.0** differences, handled automatically: no `cloud-init:config` disk and no 9p for
   EL10's kernel, so every VM gets a NoCloud seed ISO built on the controller, copied to the
   host's cache and removed after the first boot; `lxc console --show-log` does not work for
-  VMs (not needed).
+  VMs (not needed); network ACLs attach to a whole bridge, not to one NIC, so `--ingress-allow`
+  covers every VM on the deployment's bridge and the restore drill's ACL sits on its own bridge.
 - An LXD host whose image server lacks EL10 is fine: the image comes from AlmaLinux, not from
   the host's image remote.
 
@@ -366,7 +367,9 @@ The servers run firewalld with services `freeipa-4`, `dns` (with integrated DNS)
 Between servers: all of the above (replication is LDAP on 389). Clients never need anything from
 each other. `--ingress-allow` adds an Incus/LXD ACL on the servers' NICs that admits the
 deployment's own subnet (the host included) and only the sources you list, for example
-`--ingress-allow 192.0.2.10/32:tcp/636` for one application's LDAPS.
+`--ingress-allow 192.0.2.10/32:tcp/636` for one application's LDAPS. (On Incus it sits on the
+servers' NICs; on LXD 5.0, on the whole bridge.) Change it later with
+`freeipa-vm set lab INGRESS_ALLOW="..."` and `freeipa-vm up lab`.
 
 ## Backups and the restore drill
 
@@ -396,7 +399,13 @@ $F restore-drill lab             # rebuild a server from code + the latest backu
   before restoring, creates a VM with the backed-up server's FQDN, installs the same packages,
   restores with `ipa-restore` and the Directory Manager password, and compares users, groups,
   hosts, host groups, HBAC rules, sudo rules and services with the counts recorded at backup
-  time, plus a CA request. Then it deletes the VM, bridge and ACL (`--keep` keeps them).
+  time, plus a search of the CA's certificates. Then it deletes the VM, bridge and ACL (`--keep`
+  keeps them; a failed drill keeps them for inspection, and `--cleanup` deletes them).
+- **Restoring onto another address** (the drill, or a rebuild elsewhere): `ipa-restore` puts back
+  the backed-up `/etc/hosts`, which maps the server's FQDN to its *old* address, and SSSD's Kerberos
+  locator remembers the old KDC address. The CA then cannot reach its own LDAP (`pki-tomcatd` times
+  out at start) and `kinit` finds no KDC. `guest/restore.sh` maps the FQDN to the new address,
+  clears SSSD's `kdcinfo` files and restarts IPA and SSSD.
 - **A real restore** (the server is lost): bring up a VM with the same FQDN and IPA version
   (`freeipa-vm up` after `down` keeps the state directory, or by hand), copy the backup into
   `/var/lib/ipa/backup/`, decrypt it, run `ipa-restore`, then re-initialise the other servers from
@@ -522,7 +531,10 @@ commands (`init` + `up` + `replica` + `verify`; `plan`; `down --yes`), and mark 
   invalid opcode on pre-Haswell CPUs, and its incus-agent could not listen on vsock under
   SELinux; LXD's image server has no EL10 at all.)
 - **SSH, not the Incus agent**, so the same code drives local and remote hosts and machines that
-  are not ours, and works on LXD 5.0, where EL10 cannot mount the agent's 9p drive.
+  are not ours, and works on LXD 5.0, where EL10 cannot mount the agent's 9p drive. Client images
+  from images.linuxcontainers.org ship without an SSH server, so the seed installs
+  `openssh-server`, and leaves root with no usable password rather than a locked one (that
+  image's sshd refuses a locked account even with a key).
 - **One-time passwords for replicas and clients**, so only the primary ever holds the admin
   password, and only for `kinit`.
 - **Marking, never adopting**, as the NetBox VM prototype for lifecycle hooks did: an existing
@@ -543,6 +555,28 @@ organisation's security policy before production use.
 
 ## Test record
 
-Tested on 2026-12-22 with made-up data and test domains only.
+Tested on 2026-12-22 with made-up data and test domains only (`*.internal`), on two hosts whose
+CPUs lack AVX2 (x86-64-v2 only), from one controller. Every object was deleted afterwards.
 
-(Filled in from the runs below; the PR carries the full evidence.)
+| | Incus 7.8, local (Ubuntu 24.04 host, Xeon Ivy Bridge) | LXD 5.0.13 cluster member over SSH (Ubuntu 22.04 host, Xeon E5-2660) |
+|--|--|--|
+| `up` (primary, CA + DNS) | 29 min 42 s; re-run converges in 55 s | 32 min 49 s (VM via a seed ISO, reached through the host as jump host) |
+| `verify` | web UI 200, `login_password` 200, JSON-RPC `ping` "IPA server version 4.13.4. API version 2.257", `user_find`, on both servers | same, run on the host |
+| client enrol | Ubuntu 24.04, freeipa-client 4.11.1, 10 min 8 s | Ubuntu 22.04, freeipa-client 4.9.8, 8 min 42 s |
+| HBAC (`allow_all` off) | alice and bob log in; carol refused (`pam_sss(sshd:account): Access denied`) | same |
+| sudo | alice `(ALL : ALL) NOPASSWD: ALL`, `sudo -n id -u` = 0; bob refused | same |
+| SSH keys from IPA | keys only in IPA (`sss_ssh_authorizedkeys`), no `~/.ssh` on the client | same |
+| replica | 26 min 59 s; topology segment ipa1 ↔ ipa2; replica given its own DNA range | 31 min 57 s; idempotent re-run |
+| backup | full `ipa-backup` on the replica, 1 min 31 s, 2.8 MB gpg; timer + `pull-backups` | taken on the replica |
+| restore drill | PASSED: users, groups, hosts, host groups, HBAC rules, sudo rules, services match; CA answers; isolation checked first | PASSED, same checks |
+| secrets | 0 of 4 generated secrets in controller logs, instance configs, guest `/var/log`, `/var/lib/cloud`, `/etc/cloud`, `/root`, `/home`, the journal or the host cache | 0 of 3, same places |
+| teardown | `down --yes --purge` 8.8 s: no project, bridge, ACL, route or state left; other projects untouched | 1 min 13 s: both members clean, the other 88 instances unchanged |
+
+Also tested: the cvcpkg lifecycle-hooks path (#698's code, recipe plus `lifecycle.yaml`):
+`cvcpkg install --param ...` brought up a verified server in 30 min 8 s, a changed `--param` was
+refused, uninstall without a terminal printed the plan and refused, and `uninstall --yes` deleted
+everything in 4.8 s. An LDAP consumer (a scratch NetBox with django-auth-ldap) bound with a
+`bind-account` over LDAPS with the CA checked, mapped a nested group through `memberOf`, and was
+refused for a user outside its login group. Not tested: CA-less installs (`--ca no`), `--dns no`,
+RHEL-family clients, `enroll` of a machine that is not a VM of ours, x86-64-v3 images, a real
+(non-drill) restore.
