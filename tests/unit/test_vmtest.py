@@ -1934,6 +1934,22 @@ class TestOpnsenseImageRecipe:
         assert f"OPNSENSE_VERSION={version}\n" in build
         assert (recipe_dir / f"OPNsense-{version}.pub").is_file()
 
+    def test_the_declared_source_is_the_one_build_sh_checks(self):
+        # recipe.yaml's source block is what the catalog shows; build.sh's pins
+        # are what the build enforces.  An audit reads the first, so they must
+        # not drift apart.
+        import re
+
+        recipe_dir = RECIPES / "opnsense-image"
+        source = yaml.safe_load((recipe_dir / "recipe.yaml").read_text())["source"]
+        build = (recipe_dir / "build.sh").read_text(encoding="utf-8")
+        pinned = re.search(r"^BZ2_SHA256=([0-9a-f]{64})$", build, re.M)
+        assert pinned and source["sha256"] == pinned.group(1)
+        version = re.search(r"^OPNSENSE_VERSION=(\S+)$", build, re.M).group(1)
+        assert source["url"] == (
+            f"https://pkg.opnsense.org/releases/{version}/OPNsense-{version}-nano-amd64.img.bz2"
+        )
+
 
 class TestConsoleCommand:
     def _invoke(self, args):

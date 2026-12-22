@@ -171,7 +171,28 @@ enabled under System > Settings > Administration.
 
 ## Provenance
 
-- `OPNsense-26.7-nano-amd64.img.bz2`, sha256
+OPNsense is built, signed and published by **Deciso B.V.**, the Dutch company
+that started it in 2014 as a fork of pfSense and still leads its development;
+it holds OPNsense's copyright and trademark. This package is Deciso's 26.7
+nano image, unmodified.
+
+The image was built by opnsense/tools (`make nano`) from these repositories,
+each at its `26.7` tag. The first two are also read off the image itself:
+core's commit from `/usr/local/opnsense/version/core` (this package's
+`guest_build`), src's from the kernel's ident,
+`FreeBSD 15.1-RELEASE-p1 stable/26.7-n283674-12334a596709`.
+
+| Repository | Commit |
+|---|---|
+| [opnsense/core](https://github.com/opnsense/core/tree/26.7) | `821598263289e177b40971600f06f5a91d9faef3` |
+| [opnsense/src](https://github.com/opnsense/src/tree/26.7) (FreeBSD 15.1 base and kernel) | `12334a596709d195acb73f0f069da82c570a3d84` |
+| [opnsense/ports](https://github.com/opnsense/ports/tree/26.7) (third-party packages; each port's `distinfo` pins its upstream sources) | `77a853b157a3afb62db0d28200894f072d0f7c95` |
+| [opnsense/plugins](https://github.com/opnsense/plugins/tree/26.7) | `db3b854ab7e431061d911b887e6d7f1551b5a8f4` |
+| [opnsense/tools](https://github.com/opnsense/tools/tree/26.7) (the build system; `config/26.7/`) | `c1f4bcd493064132bd3efa8e0ebc8143de49d4ea` |
+
+What was checked when this package was built:
+
+- `OPNsense-26.7-nano-amd64.img.bz2` (490,849,116 bytes), sha256
   `28d5e2f37e40d87468a924e3006ef10e2ddc6de485b85333d9e3958c84d0cb9d`, as listed
   in `OPNsense-26.7-checksums-amd64.sha256` and in the release announcement
   (github.com/opnsense/changelog, `community/26.7/26.7`).
@@ -179,7 +200,9 @@ enabled under System > Settings > Administration.
   uncompressed image and was checked at build time against the 26.7 public key
   (`OPNsense-26.7.pub`, sha256
   `9f3b76ffef38fb6405595038b324b61043c9a2c375ae5c151d628508e9a845ce`), the same
-  key at pkg.opnsense.org and in that announcement.
+  key at pkg.opnsense.org and in that announcement. The `.pub.sig` upstream
+  ships beside the key is a self-signature, so it proves nothing and is not
+  used.
 - `image.yaml`'s `guest_build` is the opnsense/core commit the image was cut
   from, read off the image.
 - `disk.qcow2` is lossless: `qemu-img convert -f qcow2 -O raw disk.qcow2

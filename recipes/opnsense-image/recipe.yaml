@@ -45,9 +45,12 @@ recipe:
 source:
   # build.sh downloads the image and its signature, checks both against the
   # pins in build.sh, and converts it.  prebuilt: there is no source tree to
-  # extract (as recipes/noaa-etopo-2022).
+  # extract (as recipes/noaa-etopo-2022).  sha256 is the upstream file's, as
+  # Deciso publishes it; cvcpkg does not fetch a prebuilt source itself, so
+  # build.sh carries the same pin and a unit test holds the two equal.
   type: prebuilt
   url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-nano-amd64.img.bz2
+  sha256: 28d5e2f37e40d87468a924e3006ef10e2ddc6de485b85333d9e3958c84d0cb9d
 
 patches: []
 
@@ -157,12 +160,46 @@ notes: |-
   forced stop (incus stop --force) a couple of minutes after the import lost
   the imported config, while a clean `incus stop` (ACPI, ~10 s) kept it.
 
-  PROVENANCE: the .bz2's sha256 is pinned from
-  OPNsense-26.7-checksums-amd64.sha256, which matches the release
-  announcement in github.com/opnsense/changelog (community/26.7/26.7).  The
-  RSA signature (.sig) covers the UNCOMPRESSED .img and is checked against
-  OPNsense-26.7.pub, which is committed here and pinned by its sha256 in
-  build.sh; that key was found byte-identical at pkg.opnsense.org and in the
-  same announcement.  The .pub.sig upstream ships beside the key is a
-  self-signature, not a chain from the 26.1 key, so it proves nothing and is
-  not used.
+  PROVENANCE (checked 2026-12-21; README-import.md ships the same record):
+
+    Producer.  Deciso B.V. (the Netherlands), which started OPNsense in 2014
+    as a fork of pfSense, leads its development and holds its copyright and
+    trademark, builds, signs and publishes the release images.  This package
+    is that image, unmodified; cvcpkg only converts its container format.
+
+    Artifact.  https://pkg.opnsense.org/releases/26.7/
+      OPNsense-26.7-nano-amd64.img.bz2  468 MiB (490,849,116 bytes),
+        Last-Modified 2026-07-13 15:28:41 GMT, released 2026-07-15
+        sha256 28d5e2f37e40d87468a924e3006ef10e2ddc6de485b85333d9e3958c84d0cb9d
+        from OPNsense-26.7-checksums-amd64.sha256 (its .sig verifies against
+        the key below) and identical in the release announcement,
+        github.com/opnsense/changelog community/26.7/26.7.
+      OPNsense-26.7-nano-amd64.img.sig  RSA-SHA256 over the UNCOMPRESSED
+        .img (3,221,225,472 bytes); it does not verify against the .bz2.
+      OPNsense-26.7.pub  the 26.7 series key, committed here, sha256
+        9f3b76ffef38fb6405595038b324b61043c9a2c375ae5c151d628508e9a845ce of
+        the PEM file (1c940b2f...0d02 of its DER form), byte-identical at
+        pkg.opnsense.org and in that announcement.  The .pub.sig upstream
+        ships beside it is a self-signature, not a chain from the 26.1 key,
+        so it proves nothing and is not used.
+
+    Sources the image was built from (each repository's 26.7 tag; the first
+    two are also read off the image itself: core's commit from
+    /usr/local/opnsense/version/core, src's from the kernel ident
+    "FreeBSD 15.1-RELEASE-p1 stable/26.7-n283674-12334a596709"):
+      github.com/opnsense/core     821598263289e177b40971600f06f5a91d9faef3
+      github.com/opnsense/src      12334a596709d195acb73f0f069da82c570a3d84
+      github.com/opnsense/ports    77a853b157a3afb62db0d28200894f072d0f7c95
+      github.com/opnsense/plugins  db3b854ab7e431061d911b887e6d7f1551b5a8f4
+      github.com/opnsense/tools    c1f4bcd493064132bd3efa8e0ebc8143de49d4ea
+    opnsense/tools assembles the image (`make nano`) from base and kernel
+    sets built from src, packages built from ports (config/26.7/ports.conf;
+    FreeBSD 15.1, OpenSSL 3.5, PHP 8.5, Python 3.13, Perl 5.42 per
+    config/26.7/build.conf), and core.  The third-party ports' own upstream
+    sources (distfiles) are pinned by each port's distinfo in opnsense/ports.
+
+    What cvcpkg adds.  Nothing to the guest.  build.sh checks the sha256,
+    the signature and the guest's own version, then `qemu-img convert -f raw
+    -O qcow2`, which is lossless: converting disk.qcow2 back gives the
+    upstream .img byte for byte, and its signature verifies again (checked).
+    The descriptors, README and Incus metadata beside the disk are cvcpkg's.
