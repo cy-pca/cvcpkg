@@ -12,6 +12,44 @@ import click
 from cvcpkg.cli import cli
 from cvcpkg.cli._helpers import _prefix_opt, _resolve_recipes_dirs
 
+def _lifecycle_plans(prefix_path: Path, names: list[str]) -> list:
+    """(Lifecycle, recorded values) for each package with recorded lifecycle
+    state, after printing each one's ``plan`` hook output as its damage report.
+    """
+    from cvcpkg.lifecycle import LifecycleError, load_lifecycle, read_state, run_script
+
+    hooked = []
+    for name in names:
+        state = read_state(prefix_path, name)
+        if state is None:
+            continue
+        try:
+            lc = load_lifecycle(prefix_path, name)
+        except LifecycleError as exc:
+            raise click.ClickException(str(exc)) from exc
+        if lc is None:
+            continue
+        values = {str(k): str(v) for k, v in (state.get("params") or {}).items()}
+        click.echo(
+            f"cvcpkg: {name} made changes outside the prefix ("
+            + ", ".join(f"{k}={v}" for k, v in values.items())
+            + f"; state: {state.get('status', '?')})."
+        )
+        if lc.plan is not None:
+            proc = run_script(prefix_path, lc, "plan", values, capture=True)
+            for line in (proc.stdout or "").splitlines():
+                click.echo(f"    {line}")
+            if proc.returncode != 0:
+                raise click.ClickException(
+                    f"{name}'s plan hook exited {proc.returncode}, so what its teardown "
+                    f"would destroy is unknown; nothing removed.\n{(proc.stderr or '').strip()}"
+                )
+        elif lc.uninstall is not None:
+            click.echo("    (its recipe gives no plan of what its uninstall hook removes)")
+        hooked.append((lc, values))
+    return hooked
+
+
 # ── uninstall ───────────────────────────────────────────────────
 
 
@@ -32,7 +70,19 @@ from cvcpkg.cli._helpers import _prefix_opt, _resolve_recipes_dirs
     is_flag=True,
     help="Show what would be removed without touching the prefix.",
 )
-def uninstall(components: tuple[str, ...], prefix: str, cascade: bool, dry_run: bool) -> None:
+@click.option(
+    "-y",
+    "--yes",
+    is_flag=True,
+    help=(
+        "Do not ask before removing.  On a terminal, uninstall shows what it "
+        "will remove and asks first; without a terminal it refuses to run a "
+        "package's teardown (its lifecycle uninstall hook) unless --yes is given."
+    ),
+)
+def uninstall(
+    components: tuple[str, ...], prefix: str, cascade: bool, dry_run: bool, yes: bool
+) -> None:
     """Uninstall component bundles from a prefix.
 
     Removes the files each named component's bundle extracted into the
@@ -46,11 +96,19 @@ def uninstall(components: tuple[str, ...], prefix: str, cascade: bool, dry_run: 
     component that was built from source has no archive, so it cannot be
     uninstalled this way — recreate the prefix without it instead.
 
+    A package whose recipe declares a ``lifecycle:`` block (see
+    cvcpkg.lifecycle) also made changes outside the prefix when it was
+    installed.  Its ``plan`` hook reports what tearing those down destroys,
+    uninstall shows that report, and its ``uninstall`` hook runs, with the
+    parameters recorded at install, before any file is removed.  A failed
+    hook leaves the package installed so the command can be re-run.
+
     \b
     Examples:
       cvcpkg uninstall python313 --prefix ./deps
       cvcpkg uninstall boost --cascade --prefix ./deps
       cvcpkg uninstall zlib --dry-run --prefix ./deps
+      cvcpkg uninstall netbox-vm --yes --prefix ./ops
     """
     from cvcpkg.cache import default_cache_dir
     from cvcpkg.lockfile import Lockfile
@@ -144,9 +202,41 @@ def uninstall(components: tuple[str, ...], prefix: str, cascade: bool, dry_run: 
         click.echo(
             f"cvcpkg: keeping {len(plan.shared_kept)} path(s) also owned by remaining packages."
         )
+    hooked = _lifecycle_plans(prefix_path, removal_names)
     if dry_run:
         click.echo("cvcpkg: dry run -- nothing removed.")
         return
+
+    import sys
+
+    if not yes:
+        if sys.stdin.isatty():
+            if not click.confirm("cvcpkg: proceed with the removal above?", default=False):
+                raise click.ClickException("not confirmed -- nothing removed.")
+        elif hooked:
+            raise click.ClickException(
+                f"{', '.join(lc.package for lc, _ in hooked)} will tear down what "
+                f"it created outside the prefix (above), and there is no terminal "
+                f"to confirm on.  Re-run with --yes to go ahead."
+            )
+
+    from cvcpkg.lifecycle import run_script, state_path, write_state
+
+    # Teardown first, in reverse of the removal order, stopping at the first failure:
+    # the files (the hook scripts among them) stay, so a re-run can retry.
+    for lc, values in reversed(hooked):
+        if lc.uninstall is None:
+            continue
+        click.echo(f"cvcpkg: running {lc.package}'s uninstall hook ...")
+        proc = run_script(prefix_path, lc, "uninstall", values)
+        if proc.returncode != 0:
+            write_state(prefix_path, lc.package, values, "uninstall-failed")
+            raise click.ClickException(
+                f"{lc.package}'s uninstall hook exited {proc.returncode}; nothing was removed "
+                f"from the prefix.  Fix the cause and re-run the uninstall."
+            )
+    for lc, _values in hooked:
+        state_path(prefix_path, lc.package).unlink(missing_ok=True)
 
     all_paths = [p for name in removal_names for p in plan.remove[name]]
     result = execute_removal(prefix_path, all_paths)
