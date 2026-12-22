@@ -232,20 +232,31 @@ ipa hbacrule-add-user ops-ssh-web --groups=ops
 ipa hbacrule-add-host ops-ssh-web --hostgroups=web
 ipa hbacrule-add-service ops-ssh-web --hbacsvcs=sshd
 ipa hbactest --user=alice --host=web1.ipa.lab.example.com --service=sshd
-# what they may run
-ipa sudorule-add ops-sudo-web --cmdcat=all --runasusercat=all
+# what they may run: a sudo rule, AND an HBAC rule for the sudo services
+ipa sudorule-add ops-sudo-web --cmdcat=all --runasusercat=all --runasgroupcat=all
 ipa sudorule-add-user ops-sudo-web --groups=ops
 ipa sudorule-add-host ops-sudo-web --hostgroups=web
 ipa sudorule-add-option ops-sudo-web --sudooption='!authenticate'
+ipa hbacrule-add ops-sudo-web
+ipa hbacrule-add-user ops-sudo-web --groups=ops
+ipa hbacrule-add-host ops-sudo-web --hostgroups=web
+ipa hbacrule-add-service ops-sudo-web --hbacsvcs=sudo --hbacsvcs=sudo-i
+ipa hbactest --user=alice --host=web1.ipa.lab.example.com --service=sudo
 EOF
 ```
 
 - **Disable `allow_all` before relying on HBAC.** A new domain lets every user log in everywhere.
   With `allow_all` disabled, add a rule for admins too, or keep a local break-glass account.
+- **HBAC governs every PAM service, sudo included.** With `allow_all` disabled, a sudo rule alone
+  is not enough: sudo fails with `PAM account management error: Permission denied` until an HBAC
+  rule allows the `sudo` (and `sudo-i`) services for those users on those hosts. (Tested: see
+  [Test record](#test-record).)
 - `!authenticate` is for users without IPA passwords (key-only); drop it to make sudo ask for
   the user's IPA password.
-- SSSD caches policy: a change reaches a client within its cache timeout (about 5 minutes for
-  sudo rules), or at once after `sss_cache -E` there.
+- **SSSD caches policy.** A new or changed sudo rule reaches a client at SSSD's next smart
+  refresh (up to 15 minutes by default), HBAC rules within seconds. For an immediate effect run
+  `sss_cache -E` on the client (in `sssd-tools`, which `client-install.sh` installs on
+  Debian/Ubuntu), or restart `sssd`.
 - Users' SSH keys come from IPA at each login (`sss_ssh_authorizedkeys`); host keys enrolled
   machines publish in IPA can be trusted by clients through `/var/lib/sss/pubconf/known_hosts`.
 

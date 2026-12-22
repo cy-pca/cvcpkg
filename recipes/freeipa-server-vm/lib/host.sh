@@ -101,9 +101,11 @@ ensure_project() {
 
 # routes_on_host: the host's IPv4 routes (prefixes), one per line.
 routes_on_host() {
+    # Every IPv4 prefix in the routing table (blackhole, unreachable and other
+    # typed routes included) and every address on an interface.
     host_sh <<'EOF'
-ip -4 -o route show | awk '$1 != "default" {print $1}'
-ip -4 -o addr show | awk '{print $4}'
+{ ip -4 -o route show table all; ip -4 -o addr show; } | tr ' ' '\n' \
+    | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$' | sort -u
 EOF
 }
 
@@ -222,7 +224,7 @@ EOF
 # the only secret in a seed, and the seed is removed after the first boot
 # (finish_first_boot).
 user_data() {
-    local name=$1 fqdn=$2 ip=$3 hk="$SECRETS/ssh/host-$1"
+    local name=$1 fqdn=$2 ip=$3 kind=${4:-alma} hk="$SECRETS/ssh/host-$1"
     cat <<EOF
 #cloud-config
 hostname: $name
@@ -233,6 +235,7 @@ disable_root: false
 ssh_pwauth: false
 users:
   - name: root
+    lock_passwd: false
     ssh_authorized_keys:
       - $(cat "$SSH_KEY.pub")
 ssh_deletekeys: true
@@ -248,6 +251,12 @@ write_files:
       ::1 localhost localhost.localdomain
       $ip $fqdn $name
 EOF
+    # images.linuxcontainers.org's Ubuntu/Debian cloud images have no SSH server
+    # (Incus users reach them with `incus exec`); the vendor clouds' images do.
+    if [ "$kind" != alma ]; then printf 'packages:\n  - openssh-server\n'; fi
+    # A locked root ("!" in shadow) is refused by some sshd builds even with a key:
+    # leave root with no usable password instead ("*").
+    printf 'bootcmd:\n  - [usermod, -p, "*", root]\n'
 }
 
 # new_host_key NAME IP: generate NAME's SSH host key and pin it for IP.
@@ -261,7 +270,7 @@ new_host_key() {
     printf '%s %s\n' "$ip" "$(cut -d' ' -f1,2 "$hk.pub")" >>"$KNOWN_HOSTS"
 }
 
-# make_seed_iso NAME FQDN IP: a NoCloud seed ISO on the host; prints its path.
+# make_seed_iso NAME FQDN IP [KIND]: a NoCloud seed ISO on the host; prints its path.
 # Used where the server has no cloud-init:config disk (LXD 5.0): EL10 kernels have
 # no 9p, so LXD's agent drive (and the user-data in it) never mounts.
 make_seed_iso() {
@@ -269,7 +278,7 @@ make_seed_iso() {
     for mk in genisoimage mkisofs xorriso; do command -v "$mk" >/dev/null && break; mk=; done
     [ -n "$mk" ] || die "an LXD host needs genisoimage, mkisofs or xorriso on the controller to build the cloud-init seed"
     d=$(mktemp -d)
-    user_data "$name" "$fqdn" "$ip" >"$d/user-data"
+    user_data "$name" "$fqdn" "$ip" "${4:-alma}" >"$d/user-data"
     printf 'instance-id: %s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$fqdn" >"$d/meta-data"
     iso="$d/seed.iso"
     if [ "$mk" = xorriso ]; then
@@ -326,9 +335,9 @@ create_vm() {
     if [ "$CLI" = lxc ]; then
         # LXD 5.0 has no cloud-init:config disk, and EL10 kernels have no 9p for its
         # agent drive: give every VM a NoCloud ISO instead.
-        pcli config device add "$name" seed disk source="$(make_seed_iso "$name" "$fqdn" "$ip")" >/dev/null
+        pcli config device add "$name" seed disk source="$(make_seed_iso "$name" "$fqdn" "$ip" "$kind")" >/dev/null
     else
-        user_data "$name" "$fqdn" "$ip" | pcli config set "$name" cloud-init.user-data -
+        user_data "$name" "$fqdn" "$ip" "$kind" | pcli config set "$name" cloud-init.user-data -
         if [ "$kind" = alma ]; then pcli config device add "$name" seed disk source=cloud-init:config >/dev/null; fi
     fi
     pcli start "$name"

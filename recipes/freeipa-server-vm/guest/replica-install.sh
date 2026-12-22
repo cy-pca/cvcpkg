@@ -64,5 +64,8 @@ unset OTP
 tail -n 15 /var/log/freeipa-vm-replica-install.out
 log "ipactl status:"
 ipactl status
+# The default 10 s per check is too short for Dogtag's checks on a busy host.
+hc=/etc/ipahealthcheck/ipahealthcheck.conf
+grep -q '^timeout' "$hc" 2>/dev/null || sed -i '/^\[default\]/a timeout = 60' "$hc"
 log "ipa-healthcheck (failures only):"
 ipa-healthcheck --failures-only --output-type human || true

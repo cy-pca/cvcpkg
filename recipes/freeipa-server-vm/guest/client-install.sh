@@ -43,13 +43,15 @@ if [ -n "$HOSTS_LINES" ]; then
     done
 fi
 
+# shellcheck source=/dev/null
 . /etc/os-release
 log "$PRETTY_NAME"
 case " $ID ${ID_LIKE:-} " in
     *" debian "*|*" ubuntu "*)
         export DEBIAN_FRONTEND=noninteractive
         apt-get -qq update
-        apt-get -qq -y install freeipa-client >/dev/null
+        # sssd-tools: sss_cache, to make a client see a policy change at once
+        apt-get -qq -y install freeipa-client sssd-tools >/dev/null
         log "$(dpkg-query -W -f='freeipa-client ${Version}' freeipa-client)" ;;
     *" rhel "*|*" fedora "*|*" centos "*)
         dnf -y -q install ipa-client

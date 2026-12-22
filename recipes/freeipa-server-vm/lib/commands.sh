@@ -7,6 +7,7 @@ freeipa-vm: instantiate a FreeIPA backend (servers, replicas, enrolled clients)
 on an Incus or LXD host, local or reached over SSH.
 
   freeipa-vm init DEPLOYMENT --domain DOMAIN [options]    record settings; touches nothing
+  freeipa-vm set DEPLOYMENT KEY=VALUE...   change a recorded setting (then `up` applies it)
   freeipa-vm up DEPLOYMENT                 project, bridge, image, the primary server
   freeipa-vm replica DEPLOYMENT NAME [--ip IP]            add a replica (HA)
   freeipa-vm client DEPLOYMENT NAME [--ip IP] [--image IMG]  a test client VM, enrolled
@@ -65,7 +66,7 @@ main() {
     case "$cmd" in
         help|-h|--help) usage ;;
         version|--version) printf 'freeipa-vm %s\n' "$FREEIPA_VM_VERSION" ;;
-        init|up|replica|client|enroll|admin|ssh|bind-account|connection|verify|backup|schedule-backups|pull-backups|restore-drill|status|plan|down)
+        init|set|up|replica|client|enroll|admin|ssh|bind-account|connection|verify|backup|schedule-backups|pull-backups|restore-drill|status|plan|down)
             [ $# -ge 1 ] || die "usage: freeipa-vm $cmd DEPLOYMENT ..."
             "cmd_${cmd//-/_}" "$@" ;;
         *) usage >&2; die "unknown command: $cmd" ;;
@@ -170,6 +171,26 @@ cmd_init() {
     log "next: freeipa-vm up $DEPLOYMENT"
 }
 
+# ── set ───────────────────────────────────────────────────────────────────
+
+# Settings that can change after `up`; the rest (domain, realm, names, subnet,
+# host) are fixed for a deployment's life.
+SETTABLE="INGRESS_ALLOW ADMIN_EMAIL CPU MEMORY DISK CLIENT_IMAGE IMAGE IMAGE_ARCH FORWARDERS DRILL_SUBNET"
+
+cmd_set() {
+    load_deployment "$1"
+    shift
+    [ $# -gt 0 ] || die "usage: freeipa-vm set DEPLOYMENT KEY=VALUE... (keys: $SETTABLE)"
+    local kv k
+    for kv in "$@"; do
+        k=${kv%%=*}
+        [[ " $SETTABLE " == *" $k "* ]] || die "$k cannot be changed with set (keys: $SETTABLE)"
+        save_setting "$k" "${kv#*=}"
+        log "$k=${kv#*=}"
+    done
+    log "apply with: freeipa-vm up $DEPLOYMENT (new VMs get new sizes; FORWARDERS apply to new servers)"
+}
+
 # ── up ────────────────────────────────────────────────────────────────────
 
 preflight() {
@@ -201,7 +222,7 @@ cmd_up() {
 install_server() {
     local -a env=(FQDN="$SERVER.$DOMAIN" DOMAIN="$DOMAIN" REALM="$REALM" IP="$(vm_ip "$SERVER")"
         SETUP_DNS="$SETUP_DNS" SETUP_CA="$SETUP_CA" FORWARDERS="$FORWARDERS" DNSSEC="$DNSSEC"
-        ADMIN_EMAIL="$ADMIN_EMAIL")
+        ADMIN_EMAIL="$ADMIN_EMAIL" REVERSE_ZONE="$(reverse_zone)")
     {
         printf 'ADMIN_PASSWORD=%q\nDM_PASSWORD=%q\n' "$(secret admin.password)" "$(secret dm.password)"
         if [ "$SETUP_CA" != yes ]; then
@@ -213,6 +234,14 @@ install_server() {
             | guest_ssh "$SERVER" 'umask 077; mkdir -p /run/freeipa-vm/certs && tar -C /run/freeipa-vm/certs -xf -'
     fi
     guest_run "$SERVER" server-install.sh "${env[@]}"
+}
+
+# reverse_zone: the in-addr.arpa zone of the bridge's /24, when we made the bridge.
+reverse_zone() {
+    [ "$BRIDGE_CREATE" = yes ] && valid_subnet24 "$SUBNET" || return 0
+    local a b c
+    IFS=. read -r a b c _ <<<"$SUBNET"
+    printf '%s.%s.%s.in-addr.arpa.' "$c" "$b" "$a"
 }
 
 fetch_ca() {
