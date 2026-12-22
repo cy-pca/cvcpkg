@@ -685,12 +685,38 @@ $defs:
           reachable — already the assertion that catches a wrong disk_bus.
       connect:
         type: string
-        enum: [ssh, agent]
+        enum: [ssh, agent, console]
         description: >
           How to reach the guest.  `agent` uses the hypervisor's exec channel
           and needs the incus agent running in the guest, which non-Linux
           guests (Haiku, the BSDs) do not have; `ssh` needs the private half of
           the key baked into the image and works for any guest with sshd.
+          `console` only READS the guest's serial console and passes once every
+          `console.expect` pattern has matched, for a guest that ships with
+          neither (a firewall appliance with SSH off); no `script` with it.
+      console:
+        type: object
+        additionalProperties: false
+        properties:
+          expect:
+            type: array
+            minItems: 1
+            items: { type: string, minLength: 1 }
+            description: >
+              Regular expressions (Python syntax) the serial console must show,
+              matched IN ORDER, each searched for after the previous match.
+              Terminal control sequences are stripped first.  Required with
+              `connect: console`, rejected with any other mode.
+      network:
+        type: string
+        enum: [profile, isolated]
+        description: >
+          What the test VM is plugged into.  `profile` (the default) is
+          whatever the hypervisor profile gives it.  `isolated` replaces the
+          profile's NICs with ONE `p2p` link whose host end is on no bridge:
+          the guest still sees a NIC, but nothing else on the builder does.
+          For a guest that acts on its network as soon as it boots, such as a
+          firewall that serves DHCP on its LAN port.
       ssh:
         type: object
         additionalProperties: false

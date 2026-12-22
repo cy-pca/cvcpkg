@@ -112,6 +112,11 @@ class FakeHypervisor:
     ``partial`` names kinds that FAIL but still leave their object behind —
     the half-finished ``incus init`` and the interrupted multi-gigabyte
     ``image import``, which are the states an exit code alone cannot describe.
+
+    ``console_frames`` are what successive ``console --show-log`` calls print
+    (the last one repeats), and ``nics`` is the VM's expanded NIC devices,
+    which ``config device add`` edits the way the daemon would — unless
+    ``device_add_ignored``, a daemon that accepts the add and changes nothing.
     """
 
     def __init__(
@@ -127,6 +132,9 @@ class FakeHypervisor:
         overrides: dict | None = None,
         partial: tuple[str, ...] = (),
         on_call=None,
+        console_frames: tuple[str, ...] = (),
+        nics: dict | None = None,
+        device_add_ignored: bool = False,
     ) -> None:
         self.address = address
         self.leases_after = leases_after
@@ -146,6 +154,14 @@ class FakeHypervisor:
         self.images: list[str] = list(stale_images)
         self._address_polls = 0
         self._ssh_probes = 0
+        self.console_frames = console_frames
+        self._console_reads = 0
+        self.nics = (
+            {"eth0": {"type": "nic", "name": "eth0", "network": "incusbr0"}}
+            if nics is None
+            else {name: dict(device) for name, device in nics.items()}
+        )
+        self.device_add_ignored = device_add_ignored
 
     # -- classification ------------------------------------------
 
@@ -164,6 +180,12 @@ class FakeHypervisor:
             return "init"
         if rest[:3] == ["config", "device", "set"]:
             return "device-set"
+        if rest[:3] == ["config", "device", "add"]:
+            return "device-add"
+        if rest[:2] == ["config", "show"]:
+            return "config-show"
+        if rest[0] == "console":
+            return "console-log"
         if rest[0] == "start":
             return "start"
         if rest[0] == "delete":
@@ -190,6 +212,12 @@ class FakeHypervisor:
             self.instances.remove(argv[2])
         elif kind == "image-delete" and argv[3] in self.images:
             self.images.remove(argv[3])
+        elif kind == "device-add" and not self.device_add_ignored:
+            name, device_type, settings = argv[5], argv[6], argv[7:]
+            if device_type == "none":
+                self.nics.pop(name, None)
+            else:
+                self.nics[name] = {"type": device_type, **dict(kv.split("=", 1) for kv in settings)}
 
     # -- runner --------------------------------------------------
 
@@ -230,6 +258,15 @@ class FakeHypervisor:
             return vmtest.CommandResult(tuple(argv), 255, "", "Connection refused")
         if kind in ("ssh-script", "exec-script"):
             return vmtest.CommandResult(tuple(argv), self.guest_rc, self.guest_stdout)
+        if kind == "console-log":
+            if not self.console_frames:
+                return vmtest.CommandResult(tuple(argv), 0, "")
+            frame = self.console_frames[min(self._console_reads, len(self.console_frames) - 1)]
+            self._console_reads += 1
+            return vmtest.CommandResult(tuple(argv), 0, frame)
+        if kind == "config-show":
+            devices = {**self.nics, "root": {"type": "disk", "path": "/", "pool": "default"}}
+            return vmtest.CommandResult(tuple(argv), 0, yaml.safe_dump({"devices": devices}))
         return vmtest.CommandResult(tuple(argv), 0)
 
     # -- assertions helpers --------------------------------------
@@ -1595,3 +1632,394 @@ class TestBuildWiring:
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
         }
         assert "build_recipe" in calls
+
+
+# ── 15. Serial-console guests: connect: console, BIOS, isolated NIC ──
+
+
+#: A guest that runs neither sshd nor the incus agent, administered from its
+#: serial console (the shape of opnsense-image): legacy BIOS only, and it
+#: serves DHCP on its first NIC, so its test VM must not sit on a shared bridge.
+CONSOLE_DESCRIPTOR = {
+    **DESCRIPTOR,
+    "image": {
+        "package": "opnsense-image",
+        "version": "26.7+cvc.1",
+        "guest_os": "opnsense",
+        "guest_arch": "x86_64",
+        "guest_release": "26.7",
+        "variant": "nano",
+    },
+    "boot": {
+        "firmware": "bios",
+        "disk_bus": "virtio-scsi",
+        "net_model": "virtio-net",
+        "console": "serial",
+        "secureboot": False,
+        "cpu_min": 2,
+        "memory_min_mib": 2048,
+        "disk_min_gib": 3,
+    },
+    "access": {"ssh_pubkey_baked": False},
+}
+
+EXPECT = (
+    r"Root file system: /dev/ufs/OPNsense_Nano",
+    r"\*\*\* \S+: OPNsense 26\.7 \(amd64\) \*\*\*",
+    r"LAN \(vtnet0\) +-> v4: 192\.168\.1\.1/24",
+    r"login:",
+)
+
+#: What `incus console --show-log` prints part-way through a boot, and at the
+#: end: CRLF line ends and terminal control sequences included.
+BOOTING = "\x1b[2J\x1b[001;001HSeaBIOS\r\nBooting from Hard Disk...\r\n"
+BOOTED = (
+    BOOTING
+    + "Root file system: /dev/ufs/OPNsense_Nano\r\n"
+    + "\x1b[0m*** OPNsense.internal: OPNsense 26.7 (amd64) ***\r\n\r\n"
+    + " LAN (vtnet0)    -> v4: 192.168.1.1/24\r\n\r\n"
+    + "FreeBSD/amd64 (OPNsense.internal) (ttyu0)\r\n\r\nlogin: "
+)
+
+
+@pytest.fixture
+def console_image(tmp_path: Path) -> images.InstalledImage:
+    return _write_image(tmp_path / "prefix", CONSOLE_DESCRIPTOR)
+
+
+def _console_spec(**kw) -> vmtest.VmTestSpec:
+    kw.setdefault("hypervisors", ("incus",))
+    kw.setdefault("connect", "console")
+    kw.setdefault("console_expect", EXPECT)
+    kw.setdefault("network", "isolated")
+    return vmtest.VmTestSpec(**kw)
+
+
+class TestConsoleSpecParsing:
+    def test_a_console_block_parses(self):
+        spec = vmtest.VmTestSpec.from_dict(
+            {
+                "requires_capabilities": ["incus"],
+                "connect": "console",
+                "network": "isolated",
+                "console": {"expect": list(EXPECT)},
+            }
+        )
+        assert spec is not None
+        assert spec.connect == "console"
+        assert spec.network == "isolated"
+        assert spec.console_expect == EXPECT
+
+    def test_network_defaults_to_the_profile(self):
+        spec = vmtest.VmTestSpec.from_dict({"connect": "agent"})
+        assert spec is not None and spec.network == "profile"
+
+    @pytest.mark.parametrize(
+        ("block", "message"),
+        [
+            ({"connect": "console"}, "needs test.vm.console.expect"),
+            ({"connect": "console", "console": {"expect": []}}, "needs test.vm.console.expect"),
+            ({"connect": "ssh", "console": {"expect": ["login:"]}}, "only read with connect"),
+            (
+                {"connect": "console", "console": {"expect": ["login:"]}, "script": "t.sh"},
+                "cannot run over connect: console",
+            ),
+            ({"connect": "console", "console": {"expect": ["("]}}, "not a valid regular"),
+            ({"connect": "console", "console": {"expect": "login:"}}, "must be a list"),
+            ({"connect": "console", "console": ["login:"]}, "must be a mapping"),
+            ({"connect": "ssh", "network": "isolated"}, "no network for connect: ssh"),
+            ({"connect": "agent", "network": "bridged"}, "test.vm.network must be one of"),
+            ({"connect": "telnet"}, "test.vm.connect must be one of"),
+        ],
+    )
+    def test_incoherent_blocks_are_refused(self, block, message):
+        with pytest.raises(vmtest.VmTestError, match=message):
+            vmtest.VmTestSpec.from_dict(block)
+
+
+class TestConsoleMode:
+    def test_passes_once_every_pattern_has_matched(self, console_image):
+        fake = FakeHypervisor(console_frames=("", BOOTING, BOOTING, BOOTED))
+        result = _run(console_image, fake, _console_spec())
+        assert result.status == vmtest.PASSED, result.reason
+        assert "all 4 expected patterns" in result.reason
+        assert fake.kinds.count("console-log") == 4
+        # The matched lines are the evidence the build log carries.
+        assert result.output.splitlines() == [
+            "console: Root file system: /dev/ufs/OPNsense_Nano",
+            "console: *** OPNsense.internal: OPNsense 26.7 (amd64) ***",
+            "console: LAN (vtnet0)    -> v4: 192.168.1.1/24",
+            "console: login:",
+        ]
+        assert result.destroyed and not result.leaked
+
+    def test_needs_no_ssh_key_and_never_probes_a_network(self, console_image):
+        # No key is a SKIP for connect: ssh; a console test has no use for one.
+        fake = FakeHypervisor(console_frames=(BOOTED,))
+        result = vmtest.run_vm_test(
+            spec=_console_spec(),
+            image=console_image,
+            capabilities={"incus"},
+            runner=fake,
+            env={},
+            sleep=lambda _s: None,
+        )
+        assert result.status == vmtest.PASSED, result.reason
+        assert not {"ssh-probe", "ssh-script", "list-ip", "exec-probe"} & set(fake.kinds)
+
+    def test_reads_the_console_with_show_log(self, console_image):
+        # --show-log prints the ring buffer and returns; a bare `console`
+        # would attach and wait on a terminal.
+        fake = FakeHypervisor(console_frames=(BOOTED,))
+        _run(console_image, fake, _console_spec())
+        assert fake.argv_for("console-log")[-1] == "--show-log"
+
+    def test_patterns_match_in_order(self, console_image):
+        # A login prompt that came BEFORE the banner (an earlier boot stage)
+        # must not satisfy "the banner, then the login prompt".
+        early_login = "login: \r\n*** OPNsense.internal: OPNsense 26.7 (amd64) ***\r\n"
+        clock = FakeClock()
+        fake = FakeHypervisor(
+            console_frames=(early_login,), on_call=clock.advance_on("console-log", 60)
+        )
+        spec = _console_spec(console_expect=(EXPECT[1], EXPECT[3]), boot_timeout_seconds=300)
+        result = _run(console_image, fake, spec, clock=clock)
+        assert result.status == vmtest.FAILED
+        assert "'login:'" in result.reason
+        assert "1/2 patterns seen" in result.reason
+
+    def test_a_console_that_never_finishes_times_out_and_is_destroyed(self, console_image):
+        clock = FakeClock()
+        fake = FakeHypervisor(
+            console_frames=(BOOTING,), on_call=clock.advance_on("console-log", 60)
+        )
+        result = _run(console_image, fake, _console_spec(boot_timeout_seconds=300), clock=clock)
+        assert result.status == vmtest.FAILED
+        assert "did not show" in result.reason
+        assert "within 300s" in result.reason
+        assert "0/4 patterns seen" in result.reason
+        assert "Booting from Hard Disk..." in result.reason, "the last console line helps triage"
+        assert fake.kinds[-2:] == ["delete", "image-delete"]
+        assert result.destroyed
+
+    def test_an_unreadable_console_keeps_polling_until_the_deadline(self, console_image):
+        clock = FakeClock()
+        fake = FakeHypervisor(
+            overrides={"console-log": vmtest.CommandResult(("incus",), 1, "", "not running")},
+            on_call=clock.advance_on("console-log", 60),
+        )
+        result = _run(console_image, fake, _console_spec(boot_timeout_seconds=300), clock=clock)
+        assert result.status == vmtest.FAILED
+        assert fake.kinds.count("console-log") >= 4
+        assert result.destroyed
+
+    def test_a_directly_built_spec_is_checked_too(self, console_image, guest_script):
+        # `cvcpkg image test` builds its spec without from_dict.
+        with pytest.raises(vmtest.VmTestError, match="at least one expected console pattern"):
+            _run(console_image, FakeHypervisor(), _console_spec(console_expect=()))
+        with pytest.raises(vmtest.VmTestError, match="cannot run over connect: console"):
+            _run(console_image, FakeHypervisor(), _console_spec(), script=guest_script)
+        with pytest.raises(vmtest.VmTestError, match="nothing for connect: ssh"):
+            _run(console_image, FakeHypervisor(), _spec(network="isolated"))
+
+
+class TestFirmware:
+    def test_bios_boots_seabios(self, console_image):
+        # The default UEFI firmware finds no EFI system partition on such a
+        # disk and stops at "No bootable option or device was found".
+        fake = FakeHypervisor(console_frames=(BOOTED,))
+        _run(console_image, fake, _console_spec())
+        init = fake.argv_for("init")
+        assert "security.csm=true" in init
+        assert "security.secureboot=false" in init
+
+    def test_uefi_is_left_at_the_default(self, image):
+        fake = FakeHypervisor()
+        _run(image, fake)
+        assert not any("security.csm" in arg for arg in fake.argv_for("init"))
+
+
+class TestIsolatedNetwork:
+    def test_the_profiles_nic_becomes_a_p2p_link_before_start(self, console_image):
+        fake = FakeHypervisor(console_frames=(BOOTED,))
+        result = _run(console_image, fake, _console_spec())
+        assert result.status == vmtest.PASSED, result.reason
+        assert fake.argv_for("device-add")[-3:] == ["eth0", "nic", "nictype=p2p"]
+        assert fake.kinds.index("device-add") < fake.kinds.index("start")
+        assert fake.nics == {"eth0": {"type": "nic", "nictype": "p2p"}}
+
+    def test_extra_profile_nics_are_masked(self, console_image):
+        bridged = {"type": "nic", "network": "incusbr0"}
+        fake = FakeHypervisor(
+            console_frames=(BOOTED,), nics={"eth0": dict(bridged), "eth1": dict(bridged)}
+        )
+        result = _run(console_image, fake, _console_spec())
+        assert result.status == vmtest.PASSED, result.reason
+        adds = [
+            list(argv[-3:])
+            for argv, k in zip(fake.calls, fake.kinds, strict=True)
+            if k == "device-add"
+        ]
+        assert adds[0][-2:] == ["eth1", "none"]
+        assert adds[1] == ["eth0", "nic", "nictype=p2p"]
+        assert list(fake.nics) == ["eth0"]
+
+    def test_a_profile_with_no_nic_still_gets_one(self, console_image):
+        # The guest should see a NIC: OPNsense assigns it LAN, which the
+        # console banner then proves.
+        fake = FakeHypervisor(console_frames=(BOOTED,), nics={})
+        result = _run(console_image, fake, _console_spec())
+        assert result.status == vmtest.PASSED, result.reason
+        assert fake.argv_for("device-add")[-3:] == [vmtest.ISOLATED_NIC, "nic", "nictype=p2p"]
+
+    def test_isolation_that_did_not_take_never_starts_the_vm(self, console_image):
+        # A guest left on the shared bridge would serve DHCP to every
+        # container on it, so the read-back is what decides, not the exit code.
+        fake = FakeHypervisor(console_frames=(BOOTED,), device_add_ignored=True)
+        result = _run(console_image, fake, _console_spec())
+        assert result.status == vmtest.FAILED
+        assert "isolation did not take" in result.reason
+        assert "eth0 still reach a network" in result.reason
+        assert "start" not in fake.kinds
+        assert result.destroyed
+
+    def test_an_unreadable_device_list_never_starts_the_vm(self, console_image):
+        fake = FakeHypervisor(
+            console_frames=(BOOTED,),
+            overrides={"config-show": vmtest.CommandResult(("incus",), 1, "", "boom")},
+        )
+        result = _run(console_image, fake, _console_spec())
+        assert result.status == vmtest.FAILED
+        assert "cannot be isolated" in result.reason
+        assert "start" not in fake.kinds
+        assert result.destroyed
+
+    def test_the_profile_network_is_left_alone_by_default(self, image):
+        fake = FakeHypervisor()
+        _run(image, fake)
+        assert not {"config-show", "device-add"} & set(fake.kinds)
+
+
+class TestOpnsenseImageRecipe:
+    def test_validates_and_parses(self):
+        from cvcpkg.builder import Recipe
+        from cvcpkg.validation import validate_recipe_dir
+
+        recipe_dir = RECIPES / "opnsense-image"
+        assert validate_recipe_dir(recipe_dir) == []
+        spec = vmtest.VmTestSpec.from_dict(Recipe.load(recipe_dir).vm_test)
+        assert spec is not None
+        assert (spec.connect, spec.network) == ("console", "isolated")
+        assert spec.requires_capabilities == ("incus",)
+
+    def test_the_banner_it_waits_for_names_the_release_it_ships(self):
+        # Bumping upstream_version without the banner pattern would only be
+        # caught by a builder with Incus; this catches it everywhere.
+        import re
+
+        from cvcpkg.builder import Recipe
+
+        recipe = Recipe.load(RECIPES / "opnsense-image")
+        spec = vmtest.VmTestSpec.from_dict(recipe.vm_test)
+        assert spec is not None
+        banner = f"*** OPNsense.internal: OPNsense {recipe.upstream_version} (amd64) ***"
+        assert any(re.search(p, banner) for p in spec.console_expect), spec.console_expect
+
+    def test_the_build_script_pins_the_same_release(self):
+        from cvcpkg.builder import Recipe
+
+        recipe_dir = RECIPES / "opnsense-image"
+        build = (recipe_dir / "build.sh").read_text(encoding="utf-8")
+        version = Recipe.load(recipe_dir).upstream_version
+        assert f"OPNSENSE_VERSION={version}\n" in build
+        assert (recipe_dir / f"OPNsense-{version}.pub").is_file()
+
+    def test_the_declared_source_is_the_one_build_sh_checks(self):
+        # recipe.yaml's source block is what the catalog shows; build.sh's pins
+        # are what the build enforces.  An audit reads the first, so they must
+        # not drift apart.
+        import re
+
+        recipe_dir = RECIPES / "opnsense-image"
+        source = yaml.safe_load((recipe_dir / "recipe.yaml").read_text())["source"]
+        build = (recipe_dir / "build.sh").read_text(encoding="utf-8")
+        pinned = re.search(r"^BZ2_SHA256=([0-9a-f]{64})$", build, re.M)
+        assert pinned and source["sha256"] == pinned.group(1)
+        version = re.search(r"^OPNSENSE_VERSION=(\S+)$", build, re.M).group(1)
+        assert source["url"] == (
+            f"https://pkg.opnsense.org/releases/{version}/OPNsense-{version}-nano-amd64.img.bz2"
+        )
+
+
+class TestConsoleCommand:
+    def _invoke(self, args):
+        from click.testing import CliRunner
+
+        from cvcpkg.cli import cli
+
+        return CliRunner().invoke(cli, ["image", "test", *args])
+
+    def test_console_mode_passes(self, tmp_path, monkeypatch):
+        _write_image(tmp_path / "prefix", CONSOLE_DESCRIPTOR)
+        monkeypatch.setenv("CVCPKG_CAPABILITIES", "incus")
+        fake = FakeHypervisor(console_frames=(BOOTED,))
+        monkeypatch.setattr(vmtest, "subprocess_runner", fake)
+        monkeypatch.setattr(vmtest, "POLL_INTERVAL_SECONDS", 0)
+        args = ["opnsense-image", "--prefix", str(tmp_path / "prefix"), "--connect", "console"]
+        args += ["--network", "isolated"]
+        for pattern in EXPECT:
+            args += ["--expect", pattern]
+        result = self._invoke(args)
+        assert result.exit_code == 0, result.output
+        assert "PASSED" in result.output
+        assert "console: login:" in result.output
+        assert "device-add" in fake.kinds
+
+    def test_expect_needs_console_mode(self, tmp_path):
+        _write_image(tmp_path / "prefix", CONSOLE_DESCRIPTOR)
+        args = ["opnsense-image", "--prefix", str(tmp_path / "prefix"), "--expect", "login:"]
+        result = self._invoke(args)
+        assert result.exit_code == 1
+        assert "--connect console" in result.output
+
+    def test_a_bad_pattern_is_refused_before_anything_boots(self, tmp_path):
+        _write_image(tmp_path / "prefix", CONSOLE_DESCRIPTOR)
+        args = ["opnsense-image", "--prefix", str(tmp_path / "prefix"), "--connect", "console"]
+        result = self._invoke([*args, "--expect", "("])
+        assert result.exit_code == 1
+        assert "not a valid regular expression" in result.output
+
+
+class TestConsoleValidation:
+    """The console rules reach `cvcpkg validate` through the engine's parser."""
+
+    _recipe = TestValidation._recipe
+    _errors = TestValidation._errors
+
+    def test_console_without_expect_is_caught(self, tmp_path):
+        errors = self._errors(tmp_path, kind="image", test={"vm": {"connect": "console"}})
+        assert any("needs test.vm.console.expect" in e for e in errors)
+
+    def test_a_complete_console_block_validates(self, tmp_path):
+        errors = self._errors(
+            tmp_path,
+            kind="image",
+            test={
+                "vm": {
+                    "requires_capabilities": ["incus"],
+                    "hypervisors": ["incus"],
+                    "connect": "console",
+                    "network": "isolated",
+                    "console": {"expect": list(EXPECT)},
+                    "boot_timeout_seconds": 600,
+                }
+            },
+        )
+        assert errors == []
+
+    def test_the_schema_rejects_unknown_network_and_console_keys(self, tmp_path):
+        for bad in ({"network": "bridged"}, {"console": {"expect": ["x"], "send": "root"}}):
+            errors = self._errors(
+                tmp_path, kind="image", test={"vm": {"connect": "console", **bad}}
+            )
+            assert errors, f"schema should have rejected test.vm: {bad}"
