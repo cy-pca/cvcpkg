@@ -128,7 +128,7 @@ done
 # "EFI PART" at LBA 1 is a GPT header.  Hex, because the bytes there are binary on this image.
 _lba1="$(od -An -tx1 -j 512 -N 8 "${WORK}/${IMG_NAME}" | tr -d ' \n')"
 _efi=""
-for _t in "${_mbr_types[@]}"; do [[ "${_t}" == ee || "${_t}" == ef ]] && _efi=1; done
+for _t in ${_mbr_types[@]+"${_mbr_types[@]}"}; do [[ "${_t}" == ee || "${_t}" == ef ]] && _efi=1; done
 if [[ "${_lba1}" == 4546492050415254 || -n "${_efi}" ]]; then
     echo "ERROR: ${IMG_NAME} now has a GPT or an EFI partition (MBR types ${_mbr_types[*]});" >&2
     echo "       re-measure boot.firmware under Incus before shipping it as 'bios'." >&2
