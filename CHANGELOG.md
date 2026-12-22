@@ -28,6 +28,46 @@ documented per-recipe in `recipes/<name>/recipe.yaml`.
 
 ---
 
+## v2.5.21
+
+**Image packages can test appliances that have neither SSH nor a guest
+agent.** `test.vm` learns three settings, and the builders need them to build
+`opnsense-image`: 2.5.20 rejects `connect: console`, so a fleet build of that
+recipe fails before it starts.
+
+- **`test.vm` for appliance images** (#693).
+  - `boot.firmware: bios` now boots the throwaway VM with
+    `security.csm=true` (SeaBIOS). The engine read `firmware` before but never
+    acted on it.
+  - `connect: console` polls `incus console <vm> --show-log`, strips control
+    sequences, and passes once every `console.expect` regex has matched, in
+    order. No SSH key is needed; the matched lines go into the build log.
+  - `network: isolated` replaces the profile's first NIC with a `p2p` link on
+    no bridge and masks its other NICs, then checks the expanded config, so a
+    guest that runs its own DHCP server (OPNsense's LAN does) cannot answer
+    other instances on a builder's bridge.
+  - `cvcpkg image test` gains `--connect console`, `--expect REGEX`
+    (repeatable) and `--network`, and `cvcpkg validate` checks `test.vm`
+    blocks with the same rules the engine uses.
+- **New recipes**
+  - `opnsense-image` 26.7 (#693): OPNsense's preinstalled nano disk for
+    amd64, unmodified, as qcow2, in the image-package layout. The download's
+    sha256 is pinned and its RSA signature is checked against OPNsense's
+    pinned 26.7 key. It boots under Incus with `security.csm=true` only (no
+    EFI partition). No `config.xml` is baked in; the shipped README covers
+    first-boot configuration.
+  - Infrastructure tools from upstream's release binaries, linux x86_64 and
+    arm64 (#692): `opentofu` 1.13.12, `terraform-provider-incus` 1.2.1 (as an
+    OpenTofu filesystem mirror, so `tofu init` needs no registry),
+    `prometheus` 3.17.0 (with `promtool`), `node-exporter` 1.13.1 and
+    `gnmic` 0.50.0. `recipes/_common/prebuilt-fetch.sh` checks each download
+    against the sha256 in the recipe's own `source.artifacts`.
+  - `pynetbox` 7.9.0 (cp312, cp313, cp313t), `openpyxl` 3.1.5,
+    `et-xmlfile` 2.0.0, `defusedxml` 0.7.1 and `odfpy` 1.4.1 (cp311 to
+    cp313t), built from their sdists (#691).
+- **Docs:** `docs/spikes/2026-12-infrastructure.md`, a tested assessment of
+  cvcpkg for infrastructure tooling (#692).
+
 ## v2.5.20
 
 **A recipes-only release, so `cvcpkg install audio-cpp-cuda` works.**
