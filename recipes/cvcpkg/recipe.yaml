@@ -4,15 +4,14 @@ recipe:
   # The latest cvcpkg-v* release.  This recipe cannot pin the commit it lives
   # in, so it pins the release TAG's source tarball and is bumped after each
   # release, like any upstream (docs/operator-runbook.md, "Cutting a release").
-  upstream_version: "2.5.20"
-  # 2.5.20: recipes only. Its bundled recipes include cuda-cufft (#686),
-  # which is redistributable: false, so `cvcpkg install audio-cpp-cuda` can
-  # build it locally, as 2.5.18 did for cuda-cublas. It also carries 2.5.19's
-  # streaming `pack` (#681), so packing a multi-GB package no longer needs
-  # several times its size in RAM; 2.5.19 itself was never published here.
-  # The single-file builders self-update from this package. Its Windows build
-  # still needs pyinstaller-cp312 cvc.5, whose bootloader is compiled from
-  # source (#609, 2.5.14).
+  upstream_version: "2.5.21"
+  # 2.5.21: test.vm learns firmware: bios, connect: console and network:
+  # isolated (#693), which the single-file builders need to build
+  # opnsense-image (2.5.20 rejects connect: console). Its bundled recipes add
+  # opnsense-image (#693), the infrastructure tools (#692) and the KTI
+  # importer's Python packages (#691). The single-file builders self-update
+  # from this package. Its Windows build still needs pyinstaller-cp312 cvc.5,
+  # whose bootloader is compiled from source (#609, 2.5.14).
   cvc_revision: 1
 
   maintainer: "cvcpkg group"
@@ -34,8 +33,8 @@ recipe:
 # GitHub assets are (.github/workflows/cvcpkg-standalone.yml).
 source:
   type: tarball
-  url: https://github.com/cy-pca/cvcpkg/archive/refs/tags/cvcpkg-v2.5.20.tar.gz
-  sha256: "994284fb33781857ae62e94676b1d09d8af375068ca19b01b218c4cc106fd7d0"
+  url: https://github.com/cy-pca/cvcpkg/archive/refs/tags/cvcpkg-v2.5.21.tar.gz
+  sha256: "d5a5e3727bbddb72e0383fa19fd372046238d288e788c6e7e16af46606fadd5a"
   strip_components: 1
 
 # Every edge is BUILD-only: PyInstaller copies the interpreter, the stdlib and
