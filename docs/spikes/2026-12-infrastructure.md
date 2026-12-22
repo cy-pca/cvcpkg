@@ -372,8 +372,12 @@ Effort is engineering time on cvcpkg, excluding review and fleet rebuild time.
 
 - Any build on a real arm64 machine, a Grace or GB300 host, or a 64K-page kernel; only qemu-user and
   ELF inspection.
-- The fleet path for these recipes: `builds submit`, publishing, and the macOS/Windows columns (the recipes
-  are linux-only).
+- Most of the fleet path. On the PR's first dev-fleet build (`build-on-dev`, DAG `pr-692-50954418064-1`),
+  opentofu, terraform-provider-incus, prometheus and node-exporter built, tested and packed on a linux/x86_64
+  dev builder. gnmic (job #25822) failed, and its log was not reachable from prettyhatemachine. A likely
+  cause, `gnmic version | head -1` under `pipefail` (1 SIGPIPE failure in 300 local runs), is fixed in the
+  PR; the rerun is the check. Publishing and the macOS/Windows columns were not tested (the recipes are
+  linux-only).
 - `cvcpkg-server --mirror-mode` and a self-hosted server as the site mirror; `install.sh` on arm64.
 - `pip install` of cvcpkg on Rocky 9 (cvcpkg is not on PyPI; a source checkout needs Python >= 3.10).
 - Upstream signatures: OpenTofu's cosign/GPG and the Incus provider's GPG were not verified here, only the
