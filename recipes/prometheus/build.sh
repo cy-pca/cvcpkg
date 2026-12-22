@@ -40,5 +40,9 @@ It is licensed under the Apache License 2.0 (../../licenses/prometheus/LICENSE, 
 Source: https://github.com/prometheus/prometheus/tree/v${VER}
 EOF
 
-"${CVC_INSTALL_DIR}/bin/prometheus" --version | head -1
-"${CVC_INSTALL_DIR}/bin/promtool" --version | head -1
+# First line only, without `| head -1`: under pipefail, head exiting early can
+# kill the writer with SIGPIPE and fail the build (gnmic writes line by line).
+for tool in prometheus promtool; do
+    out="$("${CVC_INSTALL_DIR}/bin/${tool}" --version 2>&1)"
+    echo "${out%%$'\n'*}"
+done

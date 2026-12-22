@@ -14,7 +14,8 @@ echo "-- gnmic smoke test (${CVC_PLATFORM:-native}) --"
 
 G="${CVC_INSTALL_DIR}/bin/gnmic"
 [ -x "${G}" ] || { echo "FAIL: ${G} missing or not executable"; exit 1; }
-v="$("${G}" version | head -1)"
+v="$("${G}" version)"
+v="${v%%$'\n'*}"   # first line; no `| head -1` under pipefail (SIGPIPE)
 echo "  ${v}"
 case "${v}" in
     *"version : ${EXPECT_VER}") ;;
@@ -43,7 +44,7 @@ module lab {
   }
 }
 EOF
-paths="$("${G}" path --file "${T}/lab.yang")"
+paths="$("${G}" path --file "${T}/lab.yang" | sort)"
 want='/interfaces/interface[name=*]/mtu
 /interfaces/interface[name=*]/name
 /interfaces/interface[name=*]/state/oper-status'
@@ -54,7 +55,8 @@ if out="$("${G}" -a 127.0.0.1:1 --insecure --timeout 2s capabilities 2>&1)"; the
     echo "FAIL: capabilities against a closed port succeeded"; exit 1
 fi
 case "${out}" in
-    *"CapabilitiesRequest failed"*) echo "  OK: capabilities to a closed port fails cleanly" ;;
+    # gnmic's own summary line, whatever the dial error was (refused, timeout).
+    *"one or more requests failed"*) echo "  OK: capabilities to a closed port fails cleanly" ;;
     *) echo "${out}"; echo "FAIL: unexpected capabilities error"; exit 1 ;;
 esac
 

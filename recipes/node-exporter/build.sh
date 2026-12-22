@@ -35,4 +35,7 @@ It is licensed under the Apache License 2.0 (../../licenses/node-exporter/LICENS
 Source: https://github.com/prometheus/node_exporter/tree/v${VER}
 EOF
 
-"${CVC_INSTALL_DIR}/bin/node_exporter" --version 2>&1 | head -1
+# First line only, without `| head -1`: under pipefail, head exiting early can
+# kill the writer with SIGPIPE and fail the build (gnmic writes line by line).
+out="$("${CVC_INSTALL_DIR}/bin/node_exporter" --version 2>&1)"
+echo "${out%%$'\n'*}"

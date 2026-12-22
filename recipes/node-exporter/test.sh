@@ -14,7 +14,8 @@ echo "-- node-exporter smoke test (${CVC_PLATFORM:-native}) --"
 
 NE="${CVC_INSTALL_DIR}/bin/node_exporter"
 [ -x "${NE}" ] || { echo "FAIL: ${NE} missing or not executable"; exit 1; }
-v="$("${NE}" --version 2>&1 | head -1)"
+v="$("${NE}" --version 2>&1)"
+v="${v%%$'\n'*}"   # first line; no `| head -1` under pipefail (SIGPIPE)
 echo "  ${v}"
 case "${v}" in
     "node_exporter, version ${EXPECT_VER} "*) ;;

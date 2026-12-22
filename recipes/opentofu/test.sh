@@ -29,7 +29,8 @@ provider_installation {
 EOF
 export TF_CLI_CONFIG_FILE="${T}/tofurc"
 
-ver="$("${TOFU}" version | head -1)"
+ver="$("${TOFU}" version)"
+ver="${ver%%$'\n'*}"   # first line; no `| head -1` under pipefail (SIGPIPE)
 echo "  ${ver}"
 [ "${ver}" = "OpenTofu v${EXPECT_VER}" ] || { echo "FAIL: expected OpenTofu v${EXPECT_VER}"; exit 1; }
 

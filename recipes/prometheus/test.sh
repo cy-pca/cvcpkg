@@ -18,7 +18,8 @@ PROM="${CVC_INSTALL_DIR}/bin/prometheus"
 PT="${CVC_INSTALL_DIR}/bin/promtool"
 for b in "${PROM}" "${PT}"; do
     [ -x "${b}" ] || { echo "FAIL: ${b} missing or not executable"; exit 1; }
-    v="$("${b}" --version 2>&1 | head -1)"
+    v="$("${b}" --version 2>&1)"
+    v="${v%%$'\n'*}"   # first line; no `| head -1` under pipefail (SIGPIPE)
     echo "  ${v}"
     case "${v}" in
         *" version ${EXPECT_VER} "*) ;;

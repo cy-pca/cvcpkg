@@ -33,4 +33,7 @@ It is licensed under the Apache License 2.0 (../../licenses/gnmic/LICENSE).
 Source: https://github.com/openconfig/gnmic/tree/v${VER}
 EOF
 
-"${CVC_INSTALL_DIR}/bin/gnmic" version | head -1
+# First line only, without `| head -1`: under pipefail, head exiting early can
+# kill the writer with SIGPIPE and fail the build (gnmic writes line by line).
+out="$("${CVC_INSTALL_DIR}/bin/gnmic" version)"
+echo "${out%%$'\n'*}"
