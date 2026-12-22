@@ -41,7 +41,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import yaml
 
@@ -50,6 +50,16 @@ _PARAM_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
 class LifecycleError(Exception):
     """A lifecycle block, parameter or script failed."""
+
+
+def _inside_prefix(script: str) -> bool:
+    """True for a relative path that cannot climb out of the prefix, judged by
+    POSIX and Windows rules both: a recipe is written once for every host, and
+    ``/usr/bin/x`` is not absolute to Windows (no drive) nor ``C:\\x`` to POSIX."""
+    posix, win = PurePosixPath(script), PureWindowsPath(script)
+    if posix.is_absolute() or win.is_absolute() or win.drive or win.root:
+        return False
+    return ".." not in posix.parts and ".." not in win.parts
 
 
 @dataclass
@@ -96,7 +106,7 @@ class Lifecycle:
             uninstall=raw.get("uninstall"),
         )
         for script in (lc.install, lc.plan, lc.uninstall):
-            if script is not None and (Path(script).is_absolute() or ".." in Path(script).parts):
+            if script is not None and not _inside_prefix(script):
                 raise LifecycleError(
                     f"{package}: lifecycle script {script!r} must be relative to the prefix"
                 )
@@ -210,8 +220,14 @@ def run_script(
     script = prefix / rel
     if not script.is_file():
         raise LifecycleError(f"{lc.package}: lifecycle {phase} script {script} is missing")
+    from cvcpkg.builder import BuildError, _find_bash
     from cvcpkg.tokenenv import scrub_token_env
 
+    try:
+        # Git for Windows' bash, not System32's WSL stub, on Windows.
+        bash = _find_bash()
+    except BuildError as exc:
+        raise LifecycleError(f"{lc.package}: lifecycle scripts need bash: {exc}") from exc
     env = os.environ.copy()
     scrub_token_env(env)
     env["CVC_PREFIX"] = str(prefix)
@@ -220,7 +236,7 @@ def run_script(
     for name, value in params.items():
         env[f"CVC_PARAM_{name.upper()}"] = value
     return subprocess.run(
-        ["bash", str(script)],
+        [bash, str(script)],
         cwd=str(prefix),
         env=env,
         stdin=subprocess.DEVNULL,

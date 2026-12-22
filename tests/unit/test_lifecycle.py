@@ -158,7 +158,13 @@ class TestParams:
             lc.resolve({"world": "/w", "nmae": "x"})
 
     def test_scripts_must_stay_in_the_prefix(self):
-        for bad in ("/usr/bin/evil", "../outside.sh"):
+        for bad in (
+            "/usr/bin/evil",
+            "../outside.sh",
+            "C:\\evil.sh",
+            "\\\\host\\share\\x.sh",
+            "a/../../b.sh",
+        ):
             with pytest.raises(LifecycleError, match="relative to the prefix"):
                 Lifecycle.from_dict("vmpkg", {**LIFECYCLE, "install": bad})
 
