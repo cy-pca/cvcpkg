@@ -719,6 +719,9 @@ ingress:
 - action: allow
   state: enabled
 EOF
+    # On the drill bridge itself (it holds only drill VMs): Incus and LXD 5.0 alike.
+    cli network set "$dbr" security.acls="$dacl" security.acls.default.egress.action=allow \
+        security.acls.default.ingress.action=allow
     # The drill VM: same FQDN as the backed-up server, fresh image.
     save_setting "IP_${dvm//-/_}" "$dip"
     create_vm "$dvm" "$dip" alma "$(image_ref)" "$CPU" "$MEMORY" "$DISK" "$dbr" drill
@@ -739,12 +742,16 @@ for t in user group host hostgroup hbacrule sudorule service; do
     printf '%s=%s\n' "$t" "$(ipa "$t-find" --sizelimit=0 --pkey-only 2>/dev/null | sed -n 's/^Number of entries returned //p')"
 done
 printf 'ipa_version=%s\n' "$(rpm -q --qf '%{VERSION}-%{RELEASE}' ipa-server)"
+# The CA answers a search (serials are random, so there is no "certificate 1");
 # Dogtag can take a few minutes to answer after the restart.
+ca="ca=FAILED: no answer from the CA"
 for _ in $(seq 1 18); do
-    if ipa cert-show 1 >/dev/null 2>/run/freeipa-vm-ca.err; then echo "ca=ok"; break; fi
+    n=$(ipa cert-find --sizelimit=5 2>/run/freeipa-vm-ca.err | sed -n 's/^Number of entries returned //p')
+    if [ "${n:-0}" -gt 0 ]; then ca="ca=ok"; break; fi
+    ca="ca=FAILED: $(tail -n 1 /run/freeipa-vm-ca.err)"
     sleep 10
 done
-[ -f /run/freeipa-vm-ca.err ] && ! grep -q '^' /run/freeipa-vm-ca.err || echo "ca=FAILED: $(tail -n 1 /run/freeipa-vm-ca.err)"
+echo "$ca"
 EOF
 )
     printf '%s\n' "$got" | tee "$LOGS/$(date -u +%Y%m%dT%H%M%SZ)-restore-drill.result" >&2
@@ -845,12 +852,13 @@ cmd_down() {
     elif [ -n "$(owner_of project "$PROJECT")" ]; then
         log "leaving project $PROJECT alone: not ours"
     fi
-    for name in "$(acl_name)" "$PROJECT-drill"; do
-        if ours acl "$name"; then log "deleting network ACL $name"; cli network acl delete "$name"; fi
-    done
+    # Bridges first: on LXD a bridge refers to its ACL.
     for name in "$BRIDGE" "$dbr"; do
         [ "$name" != "$BRIDGE" ] || [ "$BRIDGE_CREATE" = yes ] || continue
         if ours network "$name"; then log "deleting bridge $name"; cli network delete "$name"; fi
+    done
+    for name in "$(acl_name)" "$PROJECT-drill"; do
+        if ours acl "$name"; then log "deleting network ACL $name"; cli network acl delete "$name"; fi
     done
     host_sh "$DEPLOYMENT" <<'EOF'
 rm -rf "${FREEIPA_VM_HOST_CACHE:-$HOME/.cache/freeipa-vm}/seeds/$1"

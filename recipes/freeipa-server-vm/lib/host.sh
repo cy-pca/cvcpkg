@@ -168,6 +168,12 @@ ensure_acl() {
             done
         done
     } | cli network acl edit "$acl"
+    if [ "$CLI" != incus ]; then
+        # LXD 5.0 applies ACLs per bridge, not per NIC: it then covers every VM on it.
+        [ "$BRIDGE_CREATE" = yes ] || die "--ingress-allow on LXD needs a bridge freeipa-vm created (ACLs apply per bridge there)"
+        cli network set "$BRIDGE" security.acls="$acl" security.acls.default.ingress.action=reject \
+            security.acls.default.egress.action=allow
+    fi
 }
 
 # ── Images ────────────────────────────────────────────────────────────────
@@ -324,13 +330,10 @@ create_vm() {
     pcli init "$image" "$name" --vm "${t[@]}" "${c[@]}" -d root,size="$disk" >/dev/null
     local -a nic=(nic network="$nic_net" name=eth0)
     [ -n "$ip" ] && nic+=(ipv4.address="$ip")
-    case "${9:-}" in
-        server) if [ -n "${INGRESS_ALLOW:-}" ]; then
-                    nic+=(security.acls="$(acl_name)" security.acls.default.egress.action=allow)
-                fi ;;
-        drill) nic+=(security.acls="$PROJECT-drill" security.acls.default.egress.action=allow
-                     security.acls.default.ingress.action=allow) ;;
-    esac
+    # Incus can put an ACL on one NIC; LXD 5.0 only on a whole bridge (ensure_acl).
+    if [ "${9:-}" = server ] && [ "$CLI" = incus ] && ours acl "$(acl_name)"; then
+        nic+=(security.acls="$(acl_name)" security.acls.default.egress.action=allow)
+    fi
     pcli config device add "$name" eth0 "${nic[@]}" >/dev/null
     new_host_key "$name" "$ip"
     # The seed carries the host's private key, so it never goes on a command line.
