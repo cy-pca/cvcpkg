@@ -1,0 +1,376 @@
+# shellcheck shell=bash disable=SC2153  # settings come from deployment.env
+# freeipa-vm: the hypervisor host (Incus or LXD), local or reached over SSH.
+#
+# HOST empty: the incus/lxc client and any host-side files are on this machine.
+# HOST user@host: every client call and host-side step runs there over SSH, and
+# the controller reaches the VMs with that host as an SSH jump host.  Secrets
+# never go to the host: they travel from the controller to a VM over SSH stdin.
+#
+# Every object freeipa-vm creates (project, bridge, ACL, instance) carries
+# user.cvcpkg.owner=$OWNER.  An object with one of our names but without our
+# marker is never adopted, changed or deleted.
+
+CLI_TIMEOUT=${FREEIPA_VM_CLI_TIMEOUT:-1200}
+
+host_ssh_opts=(-o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30)
+
+# host_sh [ARGS...]: run a bash script (stdin) on the host.
+host_sh() {
+    if [ -n "$HOST" ]; then
+        ssh "${host_ssh_opts[@]}" "$HOST" bash -s -- "$@"
+    else
+        bash -s -- "$@"
+    fi
+}
+
+# cli ARGS...: the incus/lxc client on the host.
+cli() {
+    if [ -n "$HOST" ]; then
+        timeout "$CLI_TIMEOUT" ssh "${host_ssh_opts[@]}" "$HOST" "$(printf '%q ' "$CLI" "$@")"
+    else
+        timeout "$CLI_TIMEOUT" "$CLI" "$@"
+    fi
+}
+
+# Project-scoped and cluster-aware variants.
+pcli() { cli "$@" --project "$PROJECT"; }
+target_args() { [ -n "${TARGET:-}" ] && printf -- '--target\n%s\n' "$TARGET"; true; }
+
+detect_cli() {
+    local c
+    if [ -n "$HOST" ]; then
+        for c in incus lxc; do
+            # shellcheck disable=SC2029  # $c is expanded here on purpose
+            ssh "${host_ssh_opts[@]}" "$HOST" "command -v $c" >/dev/null 2>&1 && { printf '%s' "$c"; return; }
+        done
+    else
+        for c in incus lxc; do command -v "$c" >/dev/null 2>&1 && { printf '%s' "$c"; return; }; done
+    fi
+    die "neither incus nor lxc found on ${HOST:-this machine}"
+}
+
+is_cluster() { cli cluster list -f csv >/dev/null 2>&1; }
+cluster_members() { cli cluster list -f csv | cut -d, -f1; }
+
+# owner_of KIND NAME: its user.cvcpkg.owner, "-" if unset, "" if absent.
+# KIND: project, network, acl, instance (in $PROJECT).
+owner_of() {
+    local kind=$1 name=$2 v
+    case "$kind" in
+        project) cli project show "$name" >/dev/null 2>&1 || return 0
+                 v=$(cli project get "$name" user.cvcpkg.owner) ;;
+        network) cli network show "$name" >/dev/null 2>&1 || return 0
+                 v=$(cli network get "$name" user.cvcpkg.owner) ;;
+        acl)     cli network acl show "$name" >/dev/null 2>&1 || return 0
+                 v=$(cli network acl get "$name" user.cvcpkg.owner) ;;
+        instance) pcli config show "$name" >/dev/null 2>&1 || return 0
+                 v=$(pcli config get "$name" user.cvcpkg.owner) ;;
+        *) die "owner_of: unknown kind $kind" ;;
+    esac
+    printf '%s\n' "${v:--}"
+}
+
+# check_owner KIND NAME: refuse an existing object that is not ours.
+check_owner() {
+    local o
+    o=$(owner_of "$1" "$2")
+    [ -z "$o" ] || [ "$o" = "$OWNER" ] \
+        || die "$1 $2 already exists and was not created by this deployment (owner: $o); refusing to touch it"
+}
+
+ours() { [ "$(owner_of "$1" "$2")" = "$OWNER" ]; }
+
+# set_description KIND NAME TEXT (show | edit: LXD 5.0 has no `set --property`).
+set_description() {
+    cli "$1" show "$2" | sed "s|^description:.*|description: \"$3\"|" | cli "$1" edit "$2"
+}
+
+ensure_project() {
+    check_owner project "$PROJECT"
+    if [ -z "$(owner_of project "$PROJECT")" ]; then
+        log "creating project $PROJECT"
+        cli project create "$PROJECT" -c features.images=true -c features.profiles=true \
+            -c user.cvcpkg.owner="$OWNER" >/dev/null
+        cli project set "$PROJECT" user.freeipa-vm.deployment="$DEPLOYMENT"
+        set_description project "$PROJECT" "FreeIPA deployment $DEPLOYMENT (freeipa-vm). Delete with: freeipa-vm down $DEPLOYMENT"
+    fi
+    if ! pcli profile device show default 2>/dev/null | grep -q '^root:'; then
+        pcli profile device add default root disk path=/ pool="$POOL" >/dev/null
+    fi
+}
+
+# routes_on_host: the host's IPv4 routes (prefixes), one per line.
+routes_on_host() {
+    host_sh <<'EOF'
+ip -4 -o route show | awk '$1 != "default" {print $1}'
+ip -4 -o addr show | awk '{print $4}'
+EOF
+}
+
+ensure_bridge() {
+    if [ "$BRIDGE_CREATE" != yes ]; then
+        cli network show "$BRIDGE" >/dev/null 2>&1 || die "network $BRIDGE does not exist on the host"
+        return 0
+    fi
+    check_owner network "$BRIDGE"
+    if [ -z "$(owner_of network "$BRIDGE")" ]; then
+        local r gw
+        gw=$(host_ip "$SUBNET" 1)
+        for r in $(routes_on_host); do
+            overlaps "$r" "$SUBNET" && die "$SUBNET overlaps $r, which is already routed or assigned on the host"
+        done
+        log "creating bridge $BRIDGE ($SUBNET, NAT on)"
+        if is_cluster; then
+            local m
+            for m in $(cluster_members); do cli network create "$BRIDGE" --target "$m" >/dev/null; done
+        fi
+        cli network create "$BRIDGE" ipv4.address="$gw/24" ipv4.nat=true ipv6.address=none \
+            ipv4.dhcp.ranges="$(host_ip "$SUBNET" 200)-$(host_ip "$SUBNET" 250)" \
+            user.cvcpkg.owner="$OWNER" user.freeipa-vm.deployment="$DEPLOYMENT" >/dev/null
+        set_description network "$BRIDGE" "FreeIPA deployment $DEPLOYMENT (freeipa-vm)"
+    fi
+}
+
+# ensure_acl: an ingress ACL for the servers' NICs when INGRESS_ALLOW is set.
+# It admits the deployment's own subnet (the host's address there included) and
+# each INGRESS_ALLOW entry (CIDR, or CIDR:tcp/636,tcp/443), and rejects the rest.
+acl_name() { printf '%s-ingress' "$PROJECT"; }
+ensure_acl() {
+    [ -n "${INGRESS_ALLOW:-}" ] || return 0
+    local acl entry src ports p proto port
+    acl=$(acl_name)
+    check_owner acl "$acl"
+    if [ -z "$(owner_of acl "$acl")" ]; then
+        log "creating network ACL $acl"
+        cli network acl create "$acl" user.cvcpkg.owner="$OWNER" >/dev/null
+    fi
+    # Rebuild the rules from the settings, so a changed INGRESS_ALLOW converges.
+    {
+        printf 'name: %s\ndescription: "FreeIPA deployment %s: ingress to its servers"\n' "$acl" "$DEPLOYMENT"
+        printf 'config:\n  user.cvcpkg.owner: "%s"\n' "$OWNER"
+        printf 'egress: []\ningress:\n'
+        printf -- '- action: allow\n  source: %s\n  state: enabled\n' "${SUBNET:-0.0.0.0/0}"
+        for entry in $INGRESS_ALLOW; do
+            src=${entry%%:*}
+            if [ "$src" = "$entry" ]; then
+                printf -- '- action: allow\n  source: %s\n  state: enabled\n' "$src"
+                continue
+            fi
+            ports=${entry#*:}
+            for p in ${ports//,/ }; do
+                proto=${p%%/*} port=${p#*/}
+                printf -- '- action: allow\n  source: %s\n  protocol: %s\n  destination_port: "%s"\n  state: enabled\n' \
+                    "$src" "$proto" "$port"
+            done
+        done
+    } | cli network acl edit "$acl"
+}
+
+# ── Images ────────────────────────────────────────────────────────────────
+
+# image_ref: the image alias to create servers from, importing the pinned
+# AlmaLinux GenericCloud image into the project first if needed.
+image_ref() {
+    if [ -n "${IMAGE:-}" ]; then printf '%s' "$IMAGE"; return; fi
+    # shellcheck source=/dev/null
+    . "$FREEIPA_VM_SHARE/images.env"
+    local url sha file alias
+    case "$IMAGE_ARCH" in
+        x86_64_v2) url=$ALMALINUX_X86_64_V2_URL sha=$ALMALINUX_X86_64_V2_SHA256 ;;
+        x86_64)    url=$ALMALINUX_X86_64_URL sha=$ALMALINUX_X86_64_SHA256 ;;
+        *) die "image arch $IMAGE_ARCH: use x86_64_v2 or x86_64" ;;
+    esac
+    file=${url##*/}
+    alias="almalinux-$ALMALINUX_VERSION-genericcloud-${IMAGE_ARCH//_/-}"
+    if pcli image show "$alias" >/dev/null 2>&1; then printf '%s' "$alias"; return; fi
+    log "fetching $file on ${HOST:-this host} (sha256 $sha)"
+    local paths
+    paths=$(host_sh "$url" "$sha" "$file" "AlmaLinux $ALMALINUX_VERSION GenericCloud $IMAGE_ARCH" <<'EOF'
+set -euo pipefail
+url=$1 sha=$2 file=$3 desc=$4
+cache=${FREEIPA_VM_HOST_CACHE:-$HOME/.cache/freeipa-vm}/images
+mkdir -p "$cache"
+cd "$cache"
+if ! echo "$sha  $file" | sha256sum -c --status - 2>/dev/null; then
+    for _ in $(seq 1 20); do curl -fsSL -C - -o "$file.part" "$url" && break; sleep 3; done
+    echo "$sha  $file.part" | sha256sum -c --status - || { echo "sha256 mismatch for $file" >&2; exit 1; }
+    mv "$file.part" "$file"
+fi
+meta=$file.metadata.tar.xz
+if [ ! -s "$meta" ]; then
+    d=$(mktemp -d)
+    printf 'architecture: x86_64\ncreation_date: %s\nproperties:\n  description: "%s"\n  os: almalinux\n  variant: cloud\n' \
+        "$(date +%s)" "$desc" >"$d/metadata.yaml"
+    tar -C "$d" -cJf "$meta" metadata.yaml
+    rm -rf "$d"
+fi
+printf '%s\n%s\n' "$cache/$meta" "$cache/$file"
+EOF
+)
+    local meta disk
+    meta=$(sed -n 1p <<<"$paths") disk=$(sed -n 2p <<<"$paths")
+    log "importing it into project $PROJECT as $alias"
+    pcli image import "$meta" "$disk" --alias "$alias" >/dev/null
+    printf '%s' "$alias"
+}
+
+# ── Instances ─────────────────────────────────────────────────────────────
+
+# user_data NAME FQDN IP: cloud-config for a new VM: the controller's public
+# key for root, the host name, /etc/hosts and the VM's SSH host key, generated
+# on the controller so it can be pinned before the VM ever answers.  That key is
+# the only secret in a seed, and the seed is removed after the first boot
+# (finish_first_boot).
+user_data() {
+    local name=$1 fqdn=$2 ip=$3 hk="$SECRETS/ssh/host-$1"
+    cat <<EOF
+#cloud-config
+hostname: $name
+fqdn: $fqdn
+prefer_fqdn_over_hostname: true
+manage_etc_hosts: false
+disable_root: false
+ssh_pwauth: false
+users:
+  - name: root
+    ssh_authorized_keys:
+      - $(cat "$SSH_KEY.pub")
+ssh_deletekeys: true
+ssh_keys:
+  ed25519_private: |
+$(sed 's/^/    /' "$hk")
+  ed25519_public: $(cat "$hk.pub")
+write_files:
+  - path: /etc/hosts
+    permissions: "0644"
+    content: |
+      127.0.0.1 localhost localhost.localdomain
+      ::1 localhost localhost.localdomain
+      $ip $fqdn $name
+EOF
+}
+
+# new_host_key NAME IP: generate NAME's SSH host key and pin it for IP.
+new_host_key() {
+    local name=$1 ip=$2 hk="$SECRETS/ssh/host-$1"
+    rm -f "$hk" "$hk.pub"
+    ssh-keygen -q -t ed25519 -N '' -C "root@$name.$DOMAIN" -f "$hk"
+    touch "$KNOWN_HOSTS"
+    ssh-keygen -R "$ip" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
+    rm -f "$KNOWN_HOSTS.old"
+    printf '%s %s\n' "$ip" "$(cut -d' ' -f1,2 "$hk.pub")" >>"$KNOWN_HOSTS"
+}
+
+# make_seed_iso NAME FQDN IP: a NoCloud seed ISO on the host; prints its path.
+# Used where the server has no cloud-init:config disk (LXD 5.0): EL10 kernels have
+# no 9p, so LXD's agent drive (and the user-data in it) never mounts.
+make_seed_iso() {
+    local name=$1 fqdn=$2 ip=$3 d iso mk
+    for mk in genisoimage mkisofs xorriso; do command -v "$mk" >/dev/null && break; mk=; done
+    [ -n "$mk" ] || die "an LXD host needs genisoimage, mkisofs or xorriso on the controller to build the cloud-init seed"
+    d=$(mktemp -d)
+    user_data "$name" "$fqdn" "$ip" >"$d/user-data"
+    printf 'instance-id: %s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$fqdn" >"$d/meta-data"
+    iso="$d/seed.iso"
+    if [ "$mk" = xorriso ]; then
+        xorriso -as mkisofs -quiet -o "$iso" -V cidata -J -R "$d/user-data" "$d/meta-data" 2>/dev/null
+    else
+        "$mk" -quiet -output "$iso" -volid cidata -joliet -rock "$d/user-data" "$d/meta-data"
+    fi
+    local dest
+    dest=$(host_sh "$DEPLOYMENT" "$name" <<'EOF'
+d=${FREEIPA_VM_HOST_CACHE:-$HOME/.cache/freeipa-vm}/seeds/$1
+mkdir -p "$d" && chmod 700 "$d" && printf '%s/%s.iso\n' "$d" "$2"
+EOF
+)
+    if [ -n "$HOST" ]; then
+        scp -q "${host_ssh_opts[@]}" "$iso" "$HOST:$dest"
+    else
+        cp "$iso" "$dest"
+    fi
+    rm -rf "$d"
+    printf '%s' "$dest"
+}
+
+# create_vm NAME IP KIND IMAGE: create and start a VM unless it exists (ours).
+# KIND: alma (vendor GenericCloud: secure boot off, NoCloud seed disk) or
+# cloudimg (an image with Incus/LXD cloud-init support, e.g. ubuntu).
+create_vm() {
+    local name=$1 ip=$2 kind=$3 image=$4 fqdn="$1.$DOMAIN" cpu=${5:-$CPU} mem=${6:-$MEMORY} disk=${7:-$DISK} nic_net=${8:-$BRIDGE}
+    check_owner instance "$name"
+    if [ -n "$(owner_of instance "$name")" ]; then
+        log "instance $name exists (ours)"
+        [ "$(pcli list "^$name\$" -f csv -c s)" = RUNNING ] || pcli start "$name"
+        [ ! -f "$SECRETS/ssh/host-$name" ] || finish_first_boot "$name"
+        return 0
+    fi
+    log "creating VM $name ($fqdn, $ip, $cpu vCPU, $mem, $disk) from $image"
+    local -a t=()
+    mapfile -t t < <(target_args)
+    local -a c=(-c limits.cpu="$cpu" -c limits.memory="$mem" -c user.cvcpkg.owner="$OWNER"
+        -c user.freeipa-vm.deployment="$DEPLOYMENT")
+    [ "$kind" = alma ] && c+=(-c security.secureboot=false)
+    pcli init "$image" "$name" --vm "${t[@]}" "${c[@]}" -d root,size="$disk" >/dev/null
+    local -a nic=(nic network="$nic_net" name=eth0)
+    [ -n "$ip" ] && nic+=(ipv4.address="$ip")
+    case "${9:-}" in
+        server) if [ -n "${INGRESS_ALLOW:-}" ]; then
+                    nic+=(security.acls="$(acl_name)" security.acls.default.egress.action=allow)
+                fi ;;
+        drill) nic+=(security.acls="$PROJECT-drill" security.acls.default.egress.action=allow
+                     security.acls.default.ingress.action=allow) ;;
+    esac
+    pcli config device add "$name" eth0 "${nic[@]}" >/dev/null
+    new_host_key "$name" "$ip"
+    # The seed carries the host's private key, so it never goes on a command line.
+    if [ "$CLI" = lxc ]; then
+        # LXD 5.0 has no cloud-init:config disk, and EL10 kernels have no 9p for its
+        # agent drive: give every VM a NoCloud ISO instead.
+        pcli config device add "$name" seed disk source="$(make_seed_iso "$name" "$fqdn" "$ip")" >/dev/null
+    else
+        user_data "$name" "$fqdn" "$ip" | pcli config set "$name" cloud-init.user-data -
+        if [ "$kind" = alma ]; then pcli config device add "$name" seed disk source=cloud-init:config >/dev/null; fi
+    fi
+    pcli start "$name"
+    finish_first_boot "$name"
+}
+
+vm_ip() { setting "IP_${1//-/_}"; }
+
+# finish_first_boot NAME: once NAME answers SSH with its pinned host key,
+# switch cloud-init off in it (its job is done, and a later boot without the seed
+# must not regenerate the host keys), then remove the seed and the controller's
+# copy of the host's private key.
+finish_first_boot() {
+    local name=$1 hk="$SECRETS/ssh/host-$1" src
+    wait_ssh "$name"
+    guest_ssh "$name" 'touch /etc/cloud/cloud-init.disabled'
+    src=$(pcli config device get "$name" seed source 2>/dev/null || true)
+    if [ -n "$src" ]; then
+        if ! pcli config device remove "$name" seed >/dev/null 2>&1; then
+            # LXD 5.0 cannot hot-unplug a VM's disk: remove it while stopped.
+            log "$name: removing the seed needs a restart"
+            pcli stop "$name"
+            pcli config device remove "$name" seed >/dev/null
+            pcli start "$name"
+            wait_ssh "$name"
+        fi
+        if [ "$src" != cloud-init:config ]; then
+            host_sh "$src" <<'EOF'
+case $1 in */freeipa-vm/seeds/*) rm -f "$1" ;; esac
+EOF
+        fi
+    fi
+    pcli config unset "$name" cloud-init.user-data 2>/dev/null || true
+    rm -f "$hk"
+    log "$name: first boot done; seed removed, host key pinned"
+}
+
+# set_dns_forwarding: point the bridge's dnsmasq at the IPA DNS servers for the
+# IPA domain, so every VM on the bridge resolves it with the DHCP-given resolver.
+set_dns_forwarding() {
+    [ "$BRIDGE_CREATE" = yes ] && [ "$SETUP_DNS" = yes ] || return 0
+    local raw="" s
+    for s in $SERVER $REPLICAS; do raw+="server=/$DOMAIN/$(vm_ip "$s")"$'\n'; done
+    cli network set "$BRIDGE" raw.dnsmasq="$raw"
+}

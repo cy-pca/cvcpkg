@@ -1,0 +1,102 @@
+# The `lifecycle:` block for recipe.yaml, for cvcpkg's lifecycle-hooks
+# prototype (cy-pca/cvcpkg#698, a draft).  The recipe schema on master rejects
+# an unknown top-level key, so the block lives here until hooks land; on a
+# cvcpkg with hooks, append it to recipe.yaml and:
+#
+#   cvcpkg install freeipa-server-vm --prefix ./ops \
+#       --param deployment=lab --param domain=ipa.lab.example.com --param subnet=10.20.30.0/24
+#   cvcpkg uninstall freeipa-server-vm --prefix ./ops          # shows the plan, asks
+#
+# Each param is the `freeipa-vm init` option of the same name; empty means its
+# default.  The hooks run the same freeipa-vm commands as the plain-script path.
+lifecycle:
+  params:
+    - name: deployment
+      default: freeipa
+      pattern: "^[a-z][a-z0-9-]{0,30}$"
+      description: the deployment's name (state in FREEIPA_VM_HOME/<deployment>)
+    - name: domain
+      pattern: "^[a-z0-9-]+(\\.[a-z0-9-]+)+$"
+      description: the IPA DNS domain (required)
+    - name: realm
+      default: ""
+      description: Kerberos realm (empty, the domain upper-cased)
+    - name: server
+      default: ipa1
+      pattern: "^[a-z][a-z0-9-]{0,30}$"
+      description: the primary's host name
+    - name: replicas
+      default: ""
+      pattern: "^([a-z][a-z0-9-]{0,30}(,[a-z][a-z0-9-]{0,30})*)?$"
+      description: replica host names, comma-separated (e.g. ipa2)
+    - name: host
+      default: ""
+      description: the Incus/LXD host as [user@]host (empty, this machine)
+    - name: cli
+      default: ""
+      pattern: "^(|incus|lxc)$"
+      description: incus or lxc (empty, whichever the host has)
+    - name: project
+      default: ""
+      description: the Incus/LXD project (empty, freeipa-<deployment>)
+    - name: target
+      default: ""
+      description: the cluster member for every VM
+    - name: pool
+      default: ""
+      description: the storage pool (empty, the default project's)
+    - name: subnet
+      default: ""
+      pattern: "^(|[0-9]{1,3}(\\.[0-9]{1,3}){2}\\.0/24)$"
+      description: create a bridge with this /24 (or give network and ip)
+    - name: bridge
+      default: ""
+      description: that bridge's name (empty, fipa-<deployment>)
+    - name: network
+      default: ""
+      description: use this existing managed network instead
+    - name: ip
+      default: ""
+      description: the primary's address on that network
+    - name: dns
+      default: "yes"
+      pattern: "^(yes|no)$"
+      description: integrated DNS
+    - name: forwarders
+      default: ""
+      description: DNS forwarders, space-separated
+    - name: ca
+      default: "yes"
+      pattern: "^(yes|no)$"
+      description: integrated CA
+    - name: admin_email
+      default: ""
+      description: recorded on the admin user
+    - name: cpu
+      default: "2"
+      pattern: "^[0-9]+$"
+    - name: memory
+      default: 4GiB
+      pattern: "^[0-9]+[KMGT]iB$"
+    - name: disk
+      default: 20GiB
+      pattern: "^[0-9]+[KMGT]iB$"
+    - name: image
+      default: ""
+      description: a server image already on the host (empty, the pinned AlmaLinux 10)
+    - name: image_arch
+      default: ""
+      pattern: "^(|x86_64_v2|x86_64)$"
+    - name: ingress_allow
+      default: ""
+      description: space-separated CIDR[:tcp/636,...] admitted to the servers by an ACL
+    - name: state_dir
+      default: ""
+      description: FREEIPA_VM_HOME for this install (empty, ~/.local/share/freeipa-vm)
+    - name: purge
+      default: "no"
+      pattern: "^(yes|no)$"
+      description: uninstall also deletes the state directory (secrets and backups)
+  install: libexec/freeipa-server-vm/install.sh
+  plan: libexec/freeipa-server-vm/plan.sh
+  uninstall: libexec/freeipa-server-vm/uninstall.sh
