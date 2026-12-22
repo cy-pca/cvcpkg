@@ -1,0 +1,89 @@
+schema_version: 1
+recipe:
+  name: terraform-provider-incus
+  upstream_version: "1.2.1"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/lxc/terraform-provider-incus
+  license: MPL-2.0
+  tags: [infrastructure, iac, incus, opentofu, terraform]
+  description: >-
+    The Incus provider 1.2.1 for OpenTofu and Terraform (lxc/incus), as a
+    local provider mirror: upstream's release zip, unchanged, under
+    share/opentofu/plugins/registry.opentofu.org/lxc/incus/. Point a
+    filesystem_mirror at <prefix>/share/opentofu/plugins and `tofu init`
+    installs the provider with no registry or network access.
+
+# The payload is upstream's prebuilt static Go binary, kept zipped; nothing is
+# compiled.
+prebuilt_payload: true
+
+# Fetched and checked by recipes/_common/prebuilt-fetch.sh, which reads the
+# file names and sha256s below: they are the enforced values.  From
+# terraform-provider-incus_1.2.1_SHA256SUMS on the v1.2.1 release
+# (2026-10-14), which upstream signs with GPG (_SHA256SUMS.sig).  The
+# linux_amd64 zip was downloaded and checked against SHA256SUMS (2026-12-21).
+# The provider binary: CGO_ENABLED=0, GOAMD64=v1 (`go version -m`).
+source:
+  type: prebuilt
+  base_url: https://github.com/lxc/terraform-provider-incus/releases/download/v1.2.1
+  artifacts:
+    linux-x86_64:
+      file: terraform-provider-incus_1.2.1_linux_amd64.zip
+      sha256: "d70b27247cafd2b9be6e904733a7cdf681e5a1222ccfc6a9646401f518d277fe"
+    linux-arm64:
+      file: terraform-provider-incus_1.2.1_linux_arm64.zip
+      sha256: "fb6a6db87615775a50dc8860cff4d8e7950da2b09905911a5fcc26cf007d420a"
+
+patches: []
+
+depends:
+  # The test runs `tofu init` against the mirror this package installs.
+  build:
+    - name: opentofu
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - share/opentofu/plugins/registry.opentofu.org/lxc/incus/
+    - share/licenses/terraform-provider-incus/LICENSE.md
+    - share/doc/terraform-provider-incus/SOURCE
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Using the mirror (OpenTofu CLI configuration)"
+    description: >-
+      Add this to ~/.tofurc, or to a file named by TF_CLI_CONFIG_FILE, with
+      PREFIX replaced by the install prefix:
+      `provider_installation { filesystem_mirror { path =
+      "PREFIX/share/opentofu/plugins" include = ["registry.opentofu.org/lxc/incus"] }
+      direct { exclude = ["registry.opentofu.org/lxc/incus"] } }`.
+      Configurations keep `source = "lxc/incus"`. A mirror install records
+      only an h1: hash and reports the provider as "(unauthenticated)". To tie
+      it to upstream's signed checksums, commit a .terraform.lock.hcl that
+      holds the zh: hashes (run `tofu providers lock -platform=linux_amd64
+      -platform=linux_arm64` once with registry access, or copy them from
+      upstream's SHA256SUMS): the zip here is upstream's byte for byte, so
+      `tofu init` accepts it against them and refuses a zip that does not
+      match (test.sh checks both).
+  - title: "Terraform"
+    description: >-
+      Terraform reads the same packed layout but under the hostname
+      registry.terraform.io; a symlink or a second filesystem_mirror path is
+      enough. Only OpenTofu is tested here.
+  - title: "Verified platforms"
+    description: >-
+      linux-x86_64 is built and tested (Ubuntu 24.04, an x86-64-v2 Xeon E5-2650
+      v2). linux-arm64 stages upstream's arm64 zip through the same script and
+      has not been built yet.

@@ -1,0 +1,69 @@
+schema_version: 1
+recipe:
+  name: node-exporter
+  upstream_version: "1.13.1"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/prometheus/node_exporter
+  license: Apache-2.0
+  tags: [monitoring, metrics, exporter, prometheus]
+  description: >-
+    Prometheus node_exporter 1.13.1, the exporter for host metrics (CPU,
+    memory, disks, filesystems, network, hwmon, ...), repackaged from the
+    project's release binaries.
+
+# The payload is upstream's prebuilt static Go binary; nothing is compiled.
+prebuilt_payload: true
+
+# Fetched and checked by recipes/_common/prebuilt-fetch.sh, which reads the
+# file names and sha256s below: they are the enforced values.  From
+# sha256sums.txt on the v1.13.1 release (2026-11-19); upstream publishes no
+# signatures.  The linux-amd64 file was downloaded and checked against
+# sha256sums.txt (2026-12-21).  CGO_ENABLED=0, GOAMD64=v1 (`go version -m`).
+source:
+  type: prebuilt
+  base_url: https://github.com/prometheus/node_exporter/releases/download/v1.13.1
+  artifacts:
+    linux-x86_64:
+      file: node_exporter-1.13.1.linux-amd64.tar.gz
+      sha256: "5c00c5234f1ee45900b25539a5a0ab82146a098c15c16a4ec3bc855b597a6477"
+    linux-arm64:
+      file: node_exporter-1.13.1.linux-arm64.tar.gz
+      sha256: "96d82b3b261803f89815b325601cbbc58f49cd8265617bfde1527211934bdd48"
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/node_exporter
+    - share/licenses/node-exporter/LICENSE
+    - share/licenses/node-exporter/NOTICE
+    - share/doc/node-exporter/SOURCE
+
+test:
+  script: test.sh
+
+notes:
+  - title: "No service unit"
+    description: >-
+      The package installs the binary only. Running it as a service (a
+      systemd unit, its user, the listen address and the textfile collector
+      directory) belongs to the host's configuration management, not here.
+  - title: "Verified platforms"
+    description: >-
+      linux-x86_64 is built and tested (Ubuntu 24.04, an x86-64-v2 Xeon E5-2650
+      v2). linux-arm64 stages upstream's arm64 archive through the same script
+      and has not been built yet.
