@@ -1,0 +1,33 @@
+#cloud-config
+# Spike record (docs/spikes/2026-12-infrastructure.md), not a supported tool.
+# cvcpkg spike: install KTI's infrastructure tools from a site mirror, with no
+# internet.  The mirror (10.252.0.1:8080) serves the cvcpkg CLI, a catalog and
+# the bundle archives; every download is sha256-checked.
+write_files:
+  - path: /usr/local/sbin/kti-tools-install
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      set -eu
+      M=http://10.252.0.1:8080
+      exec >/var/log/kti-tools.log 2>&1
+      echo "== $(. /etc/os-release; echo "$PRETTY_NAME"), glibc $(getconf GNU_LIBC_VERSION)"
+      if curl -fsS -m 5 -o /dev/null https://cvcpkg.org/healthz; then echo "internet: REACHABLE"; else echo "internet: unreachable (as intended)"; fi
+      curl -fsS -o /usr/local/bin/cvcpkg "$M/cvcpkg-linux-x86_64"
+      echo "eb1dcd740f1b6ee1184df471d6f13c6606bfc6ed51ec911f0fe7832dca0d0419  /usr/local/bin/cvcpkg" | sha256sum -c -
+      chmod 0755 /usr/local/bin/cvcpkg
+      export HOME=/root CVCPKG_TELEMETRY=0
+      echo "== cvcpkg CLI"; /usr/local/bin/cvcpkg --version || echo "cvcpkg CLI FAILED rc=$?"
+      echo "== tools"
+      /usr/local/bin/cvcpkg install opentofu==1.13.12+cvc.1 terraform-provider-incus prometheus node-exporter gnmic \
+          --catalog "$M/catalog.json" --prefix /opt/kti-tools | tail -1 || echo "tools install FAILED"
+      /opt/kti-tools/bin/tofu version | head -1 || true
+      /opt/kti-tools/bin/promtool --version | head -1 || true
+      /opt/kti-tools/bin/node_exporter --version 2>&1 | head -1 || true
+      /opt/kti-tools/bin/gnmic version | head -1 || true
+      echo "== python312 (compiled by cvcpkg's fleet)"
+      /usr/local/bin/cvcpkg install python312 --catalog "$M/catalog.json" --prefix /opt/kti-py | tail -1 || echo "python install FAILED"
+      /opt/kti-py/bin/python3.12 -c 'import ssl, sqlite3, sys; print("python", sys.version.split()[0], ssl.OPENSSL_VERSION)' || echo "python3.12 FAILED rc=$?"
+      echo "== done"
+runcmd:
+  - [/usr/local/sbin/kti-tools-install]
