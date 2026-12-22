@@ -1,8 +1,9 @@
 # Image packages
 
 An **image package** ships a guest disk — a VM image — instead of headers and
-libraries. `haiku-image` is the first; `freebsd-image`, `netbsd-image` and
-friends follow the same shape.
+libraries. `haiku-image` is the first and `opnsense-image` (the upstream
+OPNsense firewall image, unmodified) the second; `freebsd-image`,
+`netbsd-image` and friends follow the same shape.
 
 This document is the contract between an image recipe and the provisioning
 script that consumes it. It describes **the packaging layer** — the layout, the
@@ -141,11 +142,13 @@ cvcpkg image verify "$PKG"
 DISK=$(cvcpkg image path "$PKG")
 META=$(cvcpkg image path "$PKG" --role incus-metadata)
 eval "$(cvcpkg image env "$PKG")"
+CSM=false; [ "${CVCPKG_IMAGE_FIRMWARE:-uefi}" = bios ] && CSM=true
 
 incus image import "$META" "$DISK" --alias "$PKG"
 incus init "$PKG" "$VM" --vm \
     -c limits.cpu="$CVCPKG_IMAGE_CPU_MIN" \
     -c limits.memory="${CVCPKG_IMAGE_MEMORY_MIN_MIB}MiB" \
+    -c security.csm="$CSM" \
     -c security.secureboot="$CVCPKG_IMAGE_SECUREBOOT" \
     -d root,size="${CVCPKG_IMAGE_DISK_MIN_GIB}GiB"
 incus config device set "$VM" root io.bus="$CVCPKG_IMAGE_DISK_BUS"
@@ -153,7 +156,10 @@ incus start "$VM"
 ```
 
 `CVCPKG_IMAGE_DISK_BUS` is not decoration: Haiku **panics** on `virtio-scsi`,
-which is Incus's default.
+which is Incus's default. Nor is `CVCPKG_IMAGE_FIRMWARE`: `bios` is a disk
+with no EFI system partition (OPNsense's nano image), which Incus's default
+UEFI firmware stops on with "No bootable option or device was found";
+`security.csm=true` boots SeaBIOS instead.
 
 **Cross-node:** on the target node, `cvcpkg install <pkg> && cvcpkg image
 export <pkg> --to /var/tmp/`, then `dd`/import from there.
@@ -202,6 +208,8 @@ disks:
      virtual_size_bytes: 10741612544, sha256: "…"}
 boot:
   firmware: uefi                # POLICY: hypervisor-default UEFI/OVMF, csm=false
+                                # (bios: no EFI partition; cvcpkg boots it with
+                                # security.csm=true)
   disk_bus: nvme                # MEASURED: bisected live — virtio-blk GP-faults
                                 # before userland, virtio-scsi has no Haiku driver
   net_model: virtio-net         # MEASURED: stock virtio NIC holds a DHCP lease
@@ -275,7 +283,7 @@ test:
     requires_capabilities: [incus]   # skipped (green) without it
     hypervisors: [incus]             # incus | lxd — classic lxc cannot boot a VM
     image: self                      # the image THIS build produced
-    connect: ssh                     # ssh | agent
+    connect: ssh                     # ssh | agent | console
     ssh:
       key_env: HAIKU_BUILDER_SSH_KEY # private half of the baked public key
     script: vm-test.sh               # runs INSIDE the guest
@@ -286,9 +294,60 @@ test:
 What cvcpkg does, in order: reap any `cvcpkg-vmtest-*` **instance and image** a
 previous run left behind, `incus image import` the `importers.<hypervisor>`
 metadata tarball plus `disks[].file`, `init` a VM sized from `boot:` (`cpu_min`,
-`memory_min_mib`, `disk_min_gib`, `secureboot`), pin the root device to
-`boot.disk_bus`, start it, wait for it to become reachable, run the guest
+`memory_min_mib`, `disk_min_gib`, `secureboot`, and `security.csm=true` for
+`firmware: bios`), pin the root device to `boot.disk_bus`, isolate its network
+if asked (below), start it, wait for it to become reachable, run the guest
 script, and **destroy the instance and the imported image**.
+
+### A guest with no sshd and no agent: `connect: console`
+
+Some guests ship with neither: OPNsense's factory config has SSH off, it runs
+no incus agent, and baking a key or a config into the image is what its
+package exists not to do. Its admin channel is the serial console, so the test
+reads that:
+
+```yaml
+test:
+  vm:
+    requires_capabilities: [incus]
+    hypervisors: [incus]
+    connect: console
+    network: isolated
+    console:
+      expect:                        # regular expressions, matched IN ORDER
+        - 'Root file system: /dev/ufs/OPNsense_Nano'
+        - '\*\*\* \S+: OPNsense 26\.7 \(amd64\) \*\*\*'
+        - 'LAN \(vtnet0\) +-> v4: 192\.168\.1\.1/24'
+        - 'login:'
+    boot_timeout_seconds: 600
+```
+
+cvcpkg polls `incus console <vm> --show-log` (which prints the console ring
+buffer and returns; it never attaches, so it cannot wait on input), strips
+terminal control sequences, and passes once every `console.expect` pattern
+has matched, each searched for after the previous match. The matched lines go
+into the build log as the evidence. Nothing is typed into the guest, so a
+`script` is refused with `connect: console`, `console.expect` is refused with
+any other mode, and no SSH key is needed (no key is not a skip here).
+
+`network: isolated` is for a guest that acts on its network as soon as it
+boots. OPNsense makes its first NIC a LAN port with a DHCP server on it, which
+on a builder's shared bridge (`incusbr0`, with the builder's containers on it)
+would hand out leases to everything there. With `isolated`, the profile's
+first NIC (or `eth0` if it has none) becomes a `p2p` link whose host end is on
+no bridge, any other profile NIC is masked with a `none` device, and the
+result is read back before the VM starts: a NIC that still names a network or
+parent fails the test without booting anything. The guest still sees a NIC.
+`isolated` cannot be combined with `connect: ssh`, which needs a network to
+reach the guest over. The default, `network: profile`, leaves the profile's
+NICs alone.
+
+The same modes are on the manual command:
+
+```sh
+cvcpkg image test opnsense-image --connect console --network isolated \
+    --expect 'OPNsense 26\.7 \(amd64\)' --expect 'login:'
+```
 
 Guarantees, in the order they matter:
 
@@ -373,3 +432,10 @@ former runs on a headless boot, and it is what the published image ships — the
 sshd `launch_daemon` job is the only launch job in the image (recipe `notes:`).
 Accepting both kept the test valid across the boot-repair change that swapped
 one for the other.
+
+`opnsense-image`'s console test needs no secret, so it runs wherever the
+builder has Incus (and `qemu-img`, which its build needs). It was run against
+a live Incus 7.8 daemon on 2026-12-21, by `cvcpkg build` and `cvcpkg pack` of
+the recipe and by `cvcpkg image test` against the installed package; the
+recipe's `notes:` hold what was measured
+([`recipes/opnsense-image/recipe.yaml`](../recipes/opnsense-image/recipe.yaml)).

@@ -1,0 +1,168 @@
+schema_version: 1
+recipe:
+  name: opnsense-image
+  # OPNsense 26.7 "The Road Ahead" (2026-07-15), the release IMAGE.  OPNsense
+  # publishes images only at major releases (26.1, 26.7, 27.1) and ships the
+  # point releases (26.7.x) as in-place firmware updates, so this tracks the
+  # image, not the latest 26.7.x: update the guest after first boot.
+  #
+  # build.sh refuses to build if the image's own version file
+  # (/usr/local/opnsense/version/core, product_version) disagrees with this
+  # value, so the package cannot name a guest it does not contain.  Moving to
+  # 27.1 means a new URL, a new sha256 pin, a new public key
+  # (OPNsense-27.1.pub, one per release series) and the console.expect banner
+  # in test.vm below.
+  upstream_version: "26.7"
+  cvc_revision: 1
+  # Enforced, not decorative: a `kind: image` recipe stages everything under
+  # share/<name>/ and ships a schema-valid share/<name>/image.yaml.
+  kind: image
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://opnsense.org/
+  # OPNsense itself (opnsense/core) is BSD-2-Clause, as is most of the FreeBSD
+  # base under it.  The image is an AGGREGATE: it also carries third-party
+  # packages under their own licences (GPL among them: OpenVPN, dnsmasq,
+  # strongSwan, ...), whose sources Deciso publishes at github.com/opnsense
+  # (core, src, ports, plugins).  README-import.md says so.
+  license: BSD-2-Clause
+  tags: [tools, images, opnsense, firewall, freebsd]
+  # This string is PUBLISHED (`cvcpkg search`/`cvcpkg info`), so it states the
+  # design and what was measured, and points at the import guide.
+  description: >-
+    The upstream OPNsense 26.7 "nano" firewall image (amd64), unmodified:
+    the preinstalled serial-console disk Deciso publishes, checked against its
+    sha256 and its RSA signature, converted to qcow2.  No site configuration
+    is baked in; it boots to OPNsense's factory defaults (LAN 192.168.1.1/24
+    on the first NIC, WAN DHCP on the second, root/opnsense, SSH off).  Boots
+    under Incus with legacy BIOS (security.csm=true; the image has no EFI
+    partition) and a virtio NIC.  Installs into share/opnsense-image/ as
+    disk.qcow2 plus an image.yaml/image.env descriptor pair, SHA256SUMS,
+    Incus/LXD import metadata, and README.md, which covers first-boot
+    configuration (the config importer, or the serial console).
+
+source:
+  # build.sh downloads the image and its signature, checks both against the
+  # pins in build.sh, and converts it.  prebuilt: there is no source tree to
+  # extract (as recipes/noaa-etopo-2022).
+  type: prebuilt
+  url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-nano-amd64.img.bz2
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  # The .bz2 (0.5 GiB), the raw image (3 GiB) and the qcow2 (2.1 GiB) exist at
+  # once, then the bundle is packed beside them.
+  min_disk_gb: 8
+  matrix:
+    # Linux x86_64, like haiku-image: the payload is an amd64 guest for an
+    # x86_64 hypervisor host.  Needs curl, bzip2, openssl, qemu-img (qemu-utils),
+    # sha256sum, tar and xz on the builder; build.sh says which is missing.
+    - platform: linux
+      script: build.sh
+      arch: [x86_64]
+
+package:
+  # Role-based names under share/<package-name>/, as docs/image-packages.md
+  # lays out.  The upstream file name, version and arch live in image.yaml and
+  # in `cvcpkg image export`'s output name, never here.
+  files:
+    - share/opnsense-image/image.yaml
+    - share/opnsense-image/image.env
+    - share/opnsense-image/disk.qcow2
+    - share/opnsense-image/SHA256SUMS
+    - share/opnsense-image/README.md
+    - share/opnsense-image/incus/metadata.yaml
+    - share/opnsense-image/incus/metadata.tar.xz
+
+test:
+  # No host-side script: the only assertion worth anything for an image is
+  # booting it.
+  vm:
+    requires_capabilities: [incus]
+    # Incus only: the boot facts in image.yaml were measured under Incus 7.8.
+    hypervisors: [incus]
+    image: self
+    # OPNsense runs no incus agent and ships with SSH off, and baking a key or
+    # a config into the image is what this package does not do.  Its serial
+    # console is its admin channel, so the test reads that.
+    connect: console
+    # With one NIC OPNsense makes it LAN, 192.168.1.1/24 with a DHCP server
+    # on it.  On a builder's shared bridge that would hand leases to every
+    # container there, so the test VM gets one p2p link on no bridge instead.
+    network: isolated
+    console:
+      # Matched in order.  Together they say: the boot loader found the root
+      # file system by its UFS label (so the disk bus works), the guest is the
+      # release this package claims, the virtio NIC attached and took the
+      # factory LAN address, and the console reached a login prompt.
+      expect:
+        - 'Root file system: /dev/ufs/OPNsense_Nano'
+        - '\*\*\* \S+: OPNsense 26\.7 \(amd64\) \*\*\*'
+        - 'LAN \(vtnet0\) +-> v4: 192\.168\.1\.1/24'
+        - 'login:'
+    # Measured: about 60 s from start to the login prompt on prettyhatemachine
+    # (Xeon E5-2650 v2, HDD-backed pool), including the importer's and the
+    # interface assignment's 7-second prompts.
+    boot_timeout_seconds: 600
+    timeout_seconds: 1500
+
+notes: |-
+  BOOTING THE IMAGE: measured with OPNsense 26.7 nano under Incus 7.8 (QEMU,
+  SeaBIOS 1.17.0) on prettyhatemachine (Ubuntu 24.04, Xeon E5-2650 v2),
+  2026-12-21.  These are the source for image.yaml's boot: block.
+
+    * Firmware MUST be legacy BIOS: security.csm=true.  The disk is a
+      whole-disk BSD label (FreeBSD boot blocks in a "dangerously dedicated"
+      fake MBR) with no EFI system partition, so Incus's default UEFI
+      firmware (OVMF) stops at "BdsDxe: No bootable option or device was
+      found".  With security.csm=true SeaBIOS boots it.  Secure boot off.
+    * Disk bus: any.  The root file system is mounted by its UFS label
+      (/dev/ufs/OPNsense_Nano), not a device name, and virtio-scsi (Incus's
+      default, da0), virtio-blk (vtbd0) and nvme (nda0) all boot to the login
+      prompt.  image.yaml says virtio-scsi, the default.
+    * NIC: Incus's virtio-net, which FreeBSD attaches as vtnet0.  On first
+      boot with no assignment OPNsense waits 7 seconds for a key, then assigns
+      the first NIC to LAN (192.168.1.1/24, DHCP server on) and the second, if
+      any, to WAN (DHCP client).  With no NIC it boots with none assigned.
+    * Console: serial, uart0 at 115200 (ttyu0), with VGA as a secondary
+      console.  `incus console <vm>` reaches the login prompt and the menu.
+    * The root file system grows to fill the volume on first boot ("da0a
+      resized"), so a root volume larger than disk_min_gib is used, not
+      wasted.  OPNsense's documented minimum install target is 4 GB.
+    * The guest's kernel is FreeBSD 15.1-RELEASE-p1
+      (stable/26.7-n283674-12334a596709); OPNsense core is commit 821598263,
+      which build.sh reads off the image as image.guest_build.
+
+  CONFIGURATION is not in the image, on purpose: it boots to OPNsense's
+  factory defaults (root / opnsense), and README-import.md shows the two ways
+  to give it a site's config.xml on first boot (the config importer from an
+  attached disk, or the serial console menu).  Never publish a bundle with a
+  site's config.xml in it.  Checked 2026-12-21: on first boot the importer
+  waits 7 seconds for a key on the serial console, then asks for a device; an
+  ISO with conf/config.xml attached under Incus is cd0, and its hostname and
+  LAN address (10.253.0.1/24 on a scratch bridge) took effect, the web GUI's
+  login page answered there, SSH stayed closed, and the config survived a
+  clean shutdown and start.  Two findings, both in README-import.md: an
+  imported config.xml without the nano image's serial console settings
+  (primaryconsole serial, secondaryconsole video, serialspeed 115200) moves
+  the console to VGA, so the serial port never offers a login; and once a
+  forced stop (incus stop --force) a couple of minutes after the import lost
+  the imported config, while a clean `incus stop` (ACPI, ~10 s) kept it.
+
+  PROVENANCE: the .bz2's sha256 is pinned from
+  OPNsense-26.7-checksums-amd64.sha256, which matches the release
+  announcement in github.com/opnsense/changelog (community/26.7/26.7).  The
+  RSA signature (.sig) covers the UNCOMPRESSED .img and is checked against
+  OPNsense-26.7.pub, which is committed here and pinned by its sha256 in
+  build.sh; that key was found byte-identical at pkg.opnsense.org and in the
+  same announcement.  The .pub.sig upstream ships beside the key is a
+  self-signature, not a chain from the 26.1 key, so it proves nothing and is
+  not used.

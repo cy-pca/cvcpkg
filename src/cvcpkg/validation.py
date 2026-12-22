@@ -229,6 +229,16 @@ def _validate_test_scripts(recipe_dir: Path, recipe_file: Path, doc: dict) -> li
     if vm_script and not (recipe_dir / str(vm_script)).is_file():
         errors.append(f"{recipe_file}: test.vm.script '{vm_script}' not found")
 
+    # The rules the schema cannot state: console.expect only with connect:
+    # console (and required there), patterns that compile, no script over a
+    # console.  The engine's own parser says them, so they cannot drift.
+    from cvcpkg.vmtest import VmTestError, VmTestSpec
+
+    try:
+        VmTestSpec.from_dict(vm)
+    except VmTestError as exc:
+        errors.append(f"{recipe_file}: {exc}")
+
     if vm.get("image", "self") == "self" and doc.get("recipe", {}).get("kind") != "image":
         errors.append(
             f"{recipe_file}: test.vm.image is 'self' but recipe.kind is not 'image' — "

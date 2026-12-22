@@ -28,6 +28,7 @@ Exit codes (``image path`` in particular is meant for ``$(...)`` capture):
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import click
@@ -359,12 +360,29 @@ def image_export(name: str, prefix: str, dest: str, role: str) -> None:
 )
 @click.option(
     "--connect",
-    type=click.Choice(["ssh", "agent"]),
+    type=click.Choice(list(_vmtest.CONNECT_MODES)),
     default="ssh",
-    help="How to reach the guest (default: ssh; agent needs the incus agent).",
+    help=(
+        "How to reach the guest (default: ssh; agent needs the incus agent; console "
+        "only reads the serial console and needs --expect)."
+    ),
 )
 @click.option("--ssh-user", default=None, help="Override image.yaml's access.ssh_user.")
 @click.option("--ssh-key", "ssh_key", default=None, help="Private key file for --connect ssh.")
+@click.option(
+    "--expect",
+    "expect",
+    multiple=True,
+    metavar="REGEX",
+    help="With --connect console: a line the console must show (repeatable, matched in order).",
+)
+@click.option(
+    "--network",
+    type=click.Choice(list(_vmtest.NETWORK_MODES)),
+    default="profile",
+    show_default=True,
+    help="isolated: one NIC on no bridge, for a guest that serves DHCP on its first port.",
+)
 @click.option(
     "--hypervisor",
     "hypervisors",
@@ -391,6 +409,8 @@ def image_test(
     connect: str,
     ssh_user: str | None,
     ssh_key: str | None,
+    expect: tuple[str, ...],
+    network: str,
     hypervisors: tuple[str, ...],
     timeout: int,
     boot_timeout: int,
@@ -406,16 +426,27 @@ def image_test(
     failure.  A skip always says which gate stopped it.
 
     \b
-    Example:
+    Examples:
       cvcpkg image test haiku-image --ssh-key ~/.ssh/haiku_builder
+      cvcpkg image test opnsense-image --connect console --network isolated \\
+          --expect 'OPNsense 26\\.7 \\(amd64\\)' --expect 'login:'
     """
     image = _load(prefix, name)
+    if expect and connect != "console":
+        _die("--expect is only read with --connect console", 1)
+    for pattern in expect:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            _die(f"--expect {pattern!r} is not a valid regular expression: {exc}", 1)
     spec = _vmtest.VmTestSpec(
         hypervisors=tuple(hypervisors) or _vmtest.VM_CAPABLE,
         script=Path(script).name if script else None,
         connect=connect,
         ssh_user=ssh_user,
         ssh_key_file=ssh_key,
+        console_expect=tuple(expect),
+        network=network,
         timeout_seconds=timeout,
         boot_timeout_seconds=boot_timeout,
     )

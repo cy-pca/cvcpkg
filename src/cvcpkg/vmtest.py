@@ -62,10 +62,22 @@ Only the incus/LXD REST CLIs can boot a virtual machine.  Classic LXC
 daemonless, so it can never satisfy a VM test; :func:`select_driver` says so in
 those words rather than failing later with a confusing CLI error.
 
-Nothing here has been run against a live Incus daemon in anger — the unit tests
-drive a recorded fake.  The command surface is the documented split-VM-image
-form (``incus image import metadata.tar.xz disk.qcow2``), which is exactly the
-pair of files the image layout ships.
+Some guests run neither sshd nor the incus agent out of the box — a firewall
+appliance like OPNsense ships with SSH off and is administered from its serial
+console.  ``connect: console`` covers them: cvcpkg reads the VM's serial
+console log (``incus console --show-log``) and passes once every
+``console.expect`` regular expression has matched, in order.  Nothing is
+typed into the guest, so there is no guest script in that mode.  Such a guest
+may also act on the network the moment it boots (OPNsense serves DHCP on its
+LAN port), so ``network: isolated`` replaces whatever NICs the profile gives
+the VM with one ``p2p`` link whose host end is on no bridge: the guest sees a
+NIC, and nothing on the builder's bridge sees the guest.
+
+The unit tests drive a recorded fake.  The command surface is the documented
+split-VM-image form (``incus image import metadata.tar.xz disk.qcow2``), which
+is exactly the pair of files the image layout ships; ``connect: console`` and
+``network: isolated`` were first run against a live Incus 7.8 daemon with
+``opnsense-image``.
 """
 
 from __future__ import annotations
@@ -82,6 +94,8 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from cvcpkg import images as _images
 from cvcpkg.errors import CvcpkgError
@@ -126,6 +140,21 @@ _BINARY = {"incus": "incus", "lxd": "lxc"}
 
 #: Guest path the test script is delivered to in ``agent`` mode.
 GUEST_SCRIPT_PATH = "/tmp/cvcpkg-vm-test.sh"
+
+#: How the test reaches the guest.  ``console`` only reads the serial console.
+CONNECT_MODES = ("ssh", "agent", "console")
+
+#: What the test VM is plugged into.  ``profile`` is whatever the profile
+#: gives it; ``isolated`` is one NIC that reaches nothing (see
+#: :func:`_isolate_network`).
+NETWORK_MODES = ("profile", "isolated")
+
+#: The NIC an isolated VM gets when its profile defines none to replace.
+ISOLATED_NIC = "eth0"
+
+#: Terminal control sequences (CSI and two-byte ESC forms) a serial console
+#: interleaves with its text; stripped before ``console.expect`` is matched.
+_ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-9;?=]*[ -/]*[@-~]|[@-Z\\-_])")
 
 #: The two listings.  Instances and images are SEPARATE namespaces in
 #: incus/LXD — ``incus list`` will never mention an image — so anything that
@@ -175,6 +204,8 @@ class VmTestSpec:
     ssh_user: str | None = None
     ssh_key_env: str | None = None
     ssh_key_file: str | None = None
+    console_expect: tuple[str, ...] = ()
+    network: str = "profile"
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
     boot_timeout_seconds: int = DEFAULT_BOOT_TIMEOUT_SECONDS
     step_timeout_seconds: int = DEFAULT_STEP_TIMEOUT_SECONDS
@@ -188,8 +219,52 @@ class VmTestSpec:
             raise VmTestError("test.vm must be a mapping")
 
         connect = str(block.get("connect", "ssh"))
-        if connect not in ("ssh", "agent"):
-            raise VmTestError(f"test.vm.connect must be 'ssh' or 'agent', not {connect!r}")
+        if connect not in CONNECT_MODES:
+            raise VmTestError(
+                f"test.vm.connect must be one of {', '.join(CONNECT_MODES)}, not {connect!r}"
+            )
+
+        network = str(block.get("network", "profile"))
+        if network not in NETWORK_MODES:
+            raise VmTestError(
+                f"test.vm.network must be one of {', '.join(NETWORK_MODES)}, not {network!r}"
+            )
+
+        console = block.get("console") or {}
+        if not isinstance(console, dict):
+            raise VmTestError("test.vm.console must be a mapping")
+        expect = console.get("expect") or []
+        if not isinstance(expect, list):
+            raise VmTestError("test.vm.console.expect must be a list of regular expressions")
+        console_expect = tuple(str(p) for p in expect)
+        for pattern in console_expect:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise VmTestError(
+                    f"test.vm.console.expect: {pattern!r} is not a valid regular expression: {exc}"
+                ) from exc
+        if connect == "console":
+            if not console_expect:
+                raise VmTestError(
+                    "test.vm.connect: console needs test.vm.console.expect — the console "
+                    "lines that prove the guest booted"
+                )
+            if block.get("script"):
+                raise VmTestError(
+                    "test.vm.script cannot run over connect: console — the console is "
+                    "read, never typed into; assert with test.vm.console.expect instead"
+                )
+        elif console_expect:
+            raise VmTestError(
+                "test.vm.console.expect is only read with connect: console "
+                f"(this block says connect: {connect})"
+            )
+        if connect == "ssh" and network == "isolated":
+            raise VmTestError(
+                "test.vm.network: isolated leaves the guest no network for connect: ssh "
+                "to reach it over; use connect: console or agent"
+            )
 
         hypervisors = tuple(str(h) for h in block.get("hypervisors", VM_CAPABLE))
         unknown = [h for h in hypervisors if h not in _BINARY]
@@ -218,6 +293,8 @@ class VmTestSpec:
             ssh_user=str(ssh["user"]) if ssh.get("user") else None,
             ssh_key_env=str(ssh["key_env"]) if ssh.get("key_env") else None,
             ssh_key_file=str(ssh["key_file"]) if ssh.get("key_file") else None,
+            console_expect=console_expect,
+            network=network,
             timeout_seconds=int(block.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)),
             boot_timeout_seconds=int(
                 block.get("boot_timeout_seconds", DEFAULT_BOOT_TIMEOUT_SECONDS)
@@ -415,6 +492,12 @@ class InstanceDriver:
         memory = boot.get("memory_min_mib")
         if memory:
             args += ["-c", f"limits.memory={int(memory)}MiB"]
+        # firmware: bios is a guest with no EFI system partition.  The default
+        # firmware is UEFI (OVMF), which stops at "No bootable option or device
+        # was found" on such a disk; security.csm=true boots SeaBIOS instead.
+        # uefi needs nothing, being the default.
+        if str(boot.get("firmware") or "") == "bios":
+            args += ["-c", "security.csm=true"]
         if "secureboot" in boot:
             args += ["-c", f"security.secureboot={str(bool(boot['secureboot'])).lower()}"]
         disk_gib = boot.get("disk_min_gib")
@@ -466,6 +549,51 @@ class InstanceDriver:
 
     def push(self, instance: str, source: Path, dest: str) -> CommandResult:
         return self._run(["file", "push", str(source), f"{instance}{dest}"], what="file push")
+
+    def console_log(self, instance: str) -> CommandResult:
+        """Everything the guest has written to its serial console so far.
+
+        ``console --show-log`` prints the daemon's console ring buffer and
+        returns; it does not attach, so it cannot wait on input.
+        """
+        return self._run(["console", instance, "--show-log"], what="console log", timeout=30)
+
+    def nic_devices(self, instance: str) -> dict[str, dict[str, Any]] | None:
+        """The NIC devices *instance* has once its profiles are applied.
+
+        Read from ``config show --expanded`` because a profile's devices are
+        not the instance's own: they appear only in the expanded view.
+        ``None`` when the daemon would not say, which the caller must not
+        read as "no NICs".
+        """
+        result = self._run(
+            ["config", "show", instance, "--expanded"], what="config show", timeout=30
+        )
+        if not result.ok:
+            return None
+        try:
+            doc = yaml.safe_load(result.stdout) or {}
+        except yaml.YAMLError:
+            return None
+        devices = doc.get("devices") if isinstance(doc, dict) else None
+        if devices is None:
+            return {}
+        if not isinstance(devices, dict):
+            return None
+        return {
+            str(name): dict(device)
+            for name, device in devices.items()
+            if isinstance(device, dict) and device.get("type") == "nic"
+        }
+
+    def add_device(
+        self, instance: str, name: str, device_type: str, *settings: str
+    ) -> CommandResult:
+        """``config device add``.  A device named like a profile's replaces it."""
+        return self._run(
+            ["config", "device", "add", instance, name, device_type, *settings],
+            what="config device add",
+        )
 
     def _list_names(self, args: Sequence[str], prefix: str) -> list[str] | None:
         """Prefixed names from a CSV listing, or ``None`` if the daemon balked.
@@ -898,6 +1026,122 @@ def _wait_for_boot(
         sleep(POLL_INTERVAL_SECONDS)
 
 
+def _console_text(raw: str) -> str:
+    """A console log as plain lines: control sequences out, CR/CRLF to LF."""
+    text = _ANSI_ESCAPE.sub("", raw)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _match_console(text: str, patterns: Sequence[str]) -> tuple[list[str], str | None]:
+    """Match *patterns* against *text* IN ORDER.
+
+    Returns the line each pattern matched on, and the first pattern not (yet)
+    seen, or ``None`` when all were.  Each search starts where the previous
+    match ended, so "the version banner, then the login prompt" cannot be
+    satisfied by a login prompt from an earlier boot stage.
+    """
+    lines: list[str] = []
+    position = 0
+    for pattern in patterns:
+        match = re.compile(pattern, re.MULTILINE).search(text, position)
+        if match is None:
+            return lines, pattern
+        start = text.rfind("\n", 0, match.start()) + 1
+        end = text.find("\n", match.end())
+        lines.append(text[start : end if end != -1 else len(text)].strip())
+        position = match.end()
+    return lines, None
+
+
+def _wait_for_console(
+    driver: InstanceDriver,
+    instance: str,
+    spec: VmTestSpec,
+    deadline: _Deadline,
+    boot_deadline: _Deadline,
+    log: Callable[[str], None],
+    sleep: Callable[[float], None],
+) -> list[str]:
+    """Block until the serial console has shown every ``console.expect``.
+
+    The ``connect: console`` counterpart of :func:`_wait_for_boot`, for a guest
+    with neither sshd nor the incus agent.  Returns the matched lines, which
+    are the evidence a build log should carry.
+    """
+    seen = 0
+    waiting_for = spec.console_expect[0]
+    last_line = ""
+    while True:
+        if boot_deadline.expired() or deadline.expired():
+            which = (
+                f"within {spec.boot_timeout_seconds}s"
+                if boot_deadline.expired()
+                else "before the VM test deadline"
+            )
+            raise VmTestTimeoutError(
+                f"guest console did not show {waiting_for!r} {which} "
+                f"({seen}/{len(spec.console_expect)} patterns seen; last console line: "
+                f"{last_line!r}) — a guest that never reaches userland looks exactly like "
+                "this, so check boot.firmware and boot.disk_bus in image.yaml"
+            )
+
+        shown = driver.console_log(instance)
+        if shown.ok:
+            text = _console_text(shown.stdout)
+            matched, missing = _match_console(text, spec.console_expect)
+            if missing is None:
+                return matched
+            seen, waiting_for = len(matched), missing
+            last_line = next((ln.strip() for ln in reversed(text.splitlines()) if ln.strip()), "")
+            last = f"console: {seen}/{len(spec.console_expect)} patterns seen"
+        else:
+            last = f"console log: {shown.summary}"
+
+        log(f"cvcpkg: waiting for guest ({last})")
+        sleep(POLL_INTERVAL_SECONDS)
+
+
+def _isolate_network(driver: InstanceDriver, instance: str, log: Callable[[str], None]) -> None:
+    """Give the VM exactly one NIC, and connect it to nothing.
+
+    For a guest that acts on its network as soon as it boots: OPNsense makes
+    its first NIC a LAN port and serves DHCP on it, which on a builder's shared
+    bridge would hand out leases to every container there.  The first NIC the
+    profile defines (or ``eth0`` if it defines none) becomes a ``p2p`` link
+    whose host end is on no bridge; any other profile NIC is masked with a
+    ``none`` device of the same name.  The result is read back, because a
+    guest left on the bridge here is the failure that hurts someone else.
+    """
+    nics = driver.nic_devices(instance)
+    if nics is None:
+        raise VmTestError("could not read the VM's devices, so its network cannot be isolated")
+    names = sorted(nics)
+    keep = names[0] if names else ISOLATED_NIC
+    for name in names[1:]:
+        masked = driver.add_device(instance, name, "none")
+        if not masked.ok:
+            raise VmTestError(f"could not mask the profile's NIC {name}: {masked.summary}")
+    added = driver.add_device(instance, keep, "nic", "nictype=p2p")
+    if not added.ok:
+        raise VmTestError(f"could not give the VM an isolated NIC: {added.summary}")
+
+    after = driver.nic_devices(instance)
+    if after is None:
+        raise VmTestError("could not read the VM's devices back after isolating its network")
+    wired = sorted(
+        name
+        for name, device in after.items()
+        if device.get("nictype") != "p2p" or device.get("network") or device.get("parent")
+    )
+    if wired or list(after) != [keep]:
+        raise VmTestError(
+            f"network isolation did not take: the VM's NICs are {sorted(after)}"
+            + (f", and {', '.join(wired)} still reach a network" if wired else "")
+        )
+    masked_note = f"; masked {', '.join(names[1:])}" if names[1:] else ""
+    log(f"cvcpkg: isolated the VM's network: {keep} is a p2p link on no bridge{masked_note}")
+
+
 def _run_guest_script(
     driver: InstanceDriver,
     instance: str,
@@ -993,6 +1237,22 @@ def run_vm_test(
         raise VmTestError("test.vm.script was declared but no script path was supplied")
     if script_path is not None and not script_path.is_file():
         raise VmTestError(f"test.vm.script not found: {script_path}")
+    if spec.connect == "console":
+        # Checked here as well as in from_dict: `cvcpkg image test` builds a
+        # spec directly.
+        if not spec.console_expect:
+            raise VmTestError("connect: console needs at least one expected console pattern")
+        if spec.script or script_path is not None:
+            raise VmTestError(
+                "a guest script cannot run over connect: console — the console is read, "
+                "never typed into"
+            )
+    if spec.network not in NETWORK_MODES:
+        raise VmTestError(f"unknown network mode {spec.network!r}")
+    if spec.connect == "ssh" and spec.network == "isolated":
+        raise VmTestError(
+            "an isolated network leaves nothing for connect: ssh to reach the guest over"
+        )
 
     # The login account.  This used to fall back to the literal ``"root"``,
     # which is the same class of bug as the descriptor constants it reads: a
@@ -1058,34 +1318,54 @@ def run_vm_test(
                     if not tuned.ok:
                         raise VmTestError(f"could not set io.bus={bus}: {tuned.summary}")
 
+                if spec.network == "isolated":
+                    _isolate_network(driver, instance, log)
+
                 started = driver.start(instance)
                 if not started.ok:
                     raise VmTestError(f"start failed: {started.summary}")
 
                 boot_deadline = _Deadline(spec.boot_timeout_seconds, clock=clock)
-                address = _wait_for_boot(
-                    driver, instance, spec, key, ssh_user, deadline, boot_deadline, log, sleep
-                )
-                log(f"cvcpkg: guest is up ({address or 'via agent'})")
-
-                if script_path is None:
-                    result = replace(result, status=PASSED, reason="guest booted and is reachable")
-                else:
-                    log(f"cvcpkg: running {script_path.name} in the guest")
-                    ran = _run_guest_script(
-                        driver, instance, script_path, spec, key, ssh_user, address, deadline
+                if spec.connect == "console":
+                    # The console is the whole assertion: nothing runs in the
+                    # guest, so the matched lines are the evidence.
+                    lines = _wait_for_console(
+                        driver, instance, spec, deadline, boot_deadline, log, sleep
                     )
-                    output = (ran.stdout + ran.stderr).strip()
+                    log("cvcpkg: guest is up (serial console)")
                     result = replace(
                         result,
-                        status=PASSED if ran.ok else FAILED,
-                        output=output,
-                        reason=(
-                            "guest test script passed"
-                            if ran.ok
-                            else f"guest test script failed (exit {ran.returncode}): {ran.summary}"
-                        ),
+                        status=PASSED,
+                        output="\n".join(f"console: {line}" for line in lines),
+                        reason=f"guest console showed all {len(lines)} expected patterns, in order",
                     )
+                else:
+                    address = _wait_for_boot(
+                        driver, instance, spec, key, ssh_user, deadline, boot_deadline, log, sleep
+                    )
+                    log(f"cvcpkg: guest is up ({address or 'via agent'})")
+
+                    if script_path is None:
+                        result = replace(
+                            result, status=PASSED, reason="guest booted and is reachable"
+                        )
+                    else:
+                        log(f"cvcpkg: running {script_path.name} in the guest")
+                        ran = _run_guest_script(
+                            driver, instance, script_path, spec, key, ssh_user, address, deadline
+                        )
+                        output = (ran.stdout + ran.stderr).strip()
+                        result = replace(
+                            result,
+                            status=PASSED if ran.ok else FAILED,
+                            output=output,
+                            reason=(
+                                "guest test script passed"
+                                if ran.ok
+                                else f"guest test script failed (exit {ran.returncode}): "
+                                f"{ran.summary}"
+                            ),
+                        )
         except (VmTestError, OSError) as exc:
             # VmTestError covers VmTestTimeoutError and _SignalReceivedError; OSError covers
             # a runner that raised despite the contract.  Anything else escapes
