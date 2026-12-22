@@ -629,7 +629,7 @@ Also tested: the cvcpkg lifecycle-hooks path (#698's code, recipe plus `lifecycl
 refused, uninstall without a terminal printed the plan and refused, and `uninstall --yes` deleted
 everything in 4.8 s. An LDAP consumer (a scratch NetBox with django-auth-ldap) bound with a
 `bind-account` over LDAPS with the CA checked, mapped a nested group through `memberOf`, and was
-refused for a user outside its login group. Second round (same day, prettyhatemachine, after adding isolation and LDAP consumers; the defaults
+refused for a user outside its login group. Second round (same day, on the Incus host, after adding isolation and LDAP consumers; the defaults
 are now `--nat install --isolate yes`):
 
 - `up` with `--bind-account netbox --ingress-allow <app VM>/32:tcp/636`: 31 min 26 s; NAT went on for
