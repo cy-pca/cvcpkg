@@ -234,11 +234,23 @@ jobs:
 
           if [ -n "${{ inputs.recipes }}" ]; then
             # Targeted build: the named recipes, in the order given. For each:
-            # install its published dep closure into the shared prefix, build+pack
+            # install its published dep closure into an empty prefix, build+pack
             # against it, then publish immediately — so a later recipe in the same
             # run that depends on an earlier one (a chain, e.g. shiboken6 ->
             # pyside6) can install-deps it from the server.
+            #
+            # Every recipe starts from an empty prefix (the same path, emptied).
+            # One prefix kept across the list failed as soon as two closures
+            # exclude each other: defusedxml-cp311 then defusedxml-cp312 pulls
+            # wheel-cp311 and wheel-cp312, which both provide `wheel` (run
+            # 50955470105), so each interpreter took its own run. Nothing is lost:
+            # pack builds in its own temp dir, not in the prefix, so a later recipe
+            # only ever got an earlier one from the server. Downloads stay in
+            # cvcpkg's sha256 cache, so a dep several recipes share is fetched once.
+            PREFIX="${{ github.workspace }}/prefix"
             for r in ${{ inputs.recipes }}; do
+              rm -rf "$PREFIX"
+              mkdir -p "$PREFIX"
               echo "::group::install-deps $r (windows)"
               # cvcpkg pack does NOT resolve deps — it builds against whatever is
               # already in --prefix (single-prefix model). Install the recipe's
@@ -248,7 +260,7 @@ jobs:
                 --platform windows \
                 --config "${{ inputs.config }}" \
                 --link "${{ inputs.link }}" \
-                --prefix "${{ github.workspace }}/prefix" \
+                --prefix "$PREFIX" \
                 --recipes-dir recipes
               echo "::endgroup::"
               echo "::group::pack $r (windows)"
@@ -256,20 +268,24 @@ jobs:
                 --platform windows \
                 --config "${{ inputs.config }}" \
                 --link "${{ inputs.link }}" \
-                --prefix "${{ github.workspace }}/prefix" \
+                --prefix "$PREFIX" \
                 --output-dir "${{ github.workspace }}/dist" \
                 --recipes-dir recipes \
                 --server "$CVCPKG_SERVER_URL" \
                 --token "$CVCPKG_TOKEN"
               echo "::endgroup::"
               echo "::group::publish $r (windows)"
+              # publish --all skips what the server already has, so the archives
+              # packed earlier in this run are only looked up again. A failure
+              # stops the run here: the recipes after it may need this one from
+              # the server, and the step below retries whatever dist/ holds.
               cvcpkg publish --all \
                 --server "$CVCPKG_SERVER_URL" \
                 --token "$CVCPKG_TOKEN" \
                 --output-dir "${{ github.workspace }}/dist" \
                 --platform windows \
                 --config "${{ inputs.config }}" \
-                --link "${{ inputs.link }}" || true
+                --link "${{ inputs.link }}"
               echo "::endgroup::"
             done
           else
