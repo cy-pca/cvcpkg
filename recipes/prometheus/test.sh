@@ -84,7 +84,7 @@ EOF
 echo "  OK: promtool test rules (InstanceDown fires after 5m)"
 
 ready=""
-for attempt in 1 2 3 4 5; do
+for _ in 1 2 3 4 5; do
     PORT=$((20000 + RANDOM % 20000))
     cat > "${T}/prom.yml" <<EOF
 global:

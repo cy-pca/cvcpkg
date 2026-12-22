@@ -30,7 +30,7 @@ cleanup() {
 trap cleanup EXIT
 
 metrics=""
-for attempt in 1 2 3 4 5; do
+for _ in 1 2 3 4 5; do
     PORT=$((20000 + RANDOM % 20000))
     "${NE}" --web.listen-address="127.0.0.1:${PORT}" >"${T}/ne.log" 2>&1 &
     NE_PID=$!

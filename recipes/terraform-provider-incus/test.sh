@@ -64,7 +64,7 @@ provider "incus" {}
 resource "incus_network" "lab" {
   name = "cvcpkg-test"
   config = {
-    "ipv4.address" = "10.250.0.1/24"
+    "ipv4.address" = "10.99.0.1/24"
     "ipv4.nat"     = "false"
     "ipv6.address" = "none"
   }
