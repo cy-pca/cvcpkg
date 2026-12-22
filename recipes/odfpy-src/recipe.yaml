@@ -1,0 +1,46 @@
+schema_version: 1
+recipe:
+  name: odfpy-src
+  upstream_version: "1.4.1"
+  cvc_revision: 1
+  maintainer: cvcpkg group
+  maintainer_email: info@cvcpkg.org
+  maintainer_url: https://cvcpkg.org
+  homepage: https://pypi.org/project/odfpy/
+  license: "LGPL-2.1-or-later AND GPL-2.0-or-later AND (Apache-2.0 OR GPL-2.0-or-later)"
+  tags: [source]
+  description: >-
+    The unmodified upstream source of odfpy 1.4.1: its release tarball,
+    verified against the sha256 below and staged at src/odfpy-src/.  The
+    odfpy-cp311, odfpy-cp312, odfpy-cp313 and odfpy-cp313t
+    recipes build from it (source.type package), so the tarball is fetched once,
+    from files.pythonhosted.org, and every other build of them -- another
+    platform, a builder that cannot reach files.pythonhosted.org, a user
+    building from source -- installs this package from the catalog instead.
+    Written by hand in the form tools/make_source_package.py writes (the
+    odfpy columns are hand-written too).
+
+source:
+  type: tarball
+  url: https://files.pythonhosted.org/packages/97/73/8ade73f6749177003f7ce3304f524774adda96e6aaab30ea79fd8fda7934/odfpy-1.4.1.tar.gz
+  sha256: "db766a6e59c5103212f3cc92ec8dd50a0f3a02790233ed0b52148b70d3c438ec"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  # Upstream's licence texts have names cvcpkg does not pick up on its own.
+  license_files: [APACHE-LICENSE-2.0.txt, GPL-LICENSE-2.txt]
+  files:
+    - src/odfpy-src/

@@ -1,0 +1,85 @@
+schema_version: 1
+recipe:
+  name: odfpy-cp312
+  upstream_version: "1.4.1"
+  cvc_revision: 1
+
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://pypi.org/project/odfpy/
+  license: "LGPL-2.1-or-later AND GPL-2.0-or-later AND (Apache-2.0 OR GPL-2.0-or-later)"
+  tags: [python, source]
+  description: >-
+    odfpy 1.4.1 for CPython 3.12 — the cp312 column of
+    cvcpkg's per-interpreter matrix (pure-Python, built from the PyPI sdist).
+    Reads and writes OpenDocument files (.ods, .odt, ...); ships upstream's
+    command-line tools (csv2ods, odf2xml, odflint, ...) in bin/.
+    Hand-written from the generated defusedxml column: PyPI publishes no
+    wheel for odfpy, so tools/gen_python_recipes.py cannot classify it.
+    Built FROM SOURCE: build.sh compiles the wheel with the prefix's own CPython 3.12.
+
+# From-source sdist, sha256 as published by PyPI for this exact version.
+source:
+  # Built from the source package odfpy-src, which pins the upstream tarball
+  # (https://files.pythonhosted.org/packages/97/73/8ade73f6749177003f7ce3304f524774adda96e6aaab30ea79fd8fda7934/odfpy-1.4.1.tar.gz).
+  type: package
+  package: odfpy-src
+
+python:
+  interpreter: python312
+  abi: cp312
+
+patches: []
+
+depends:
+  build:
+    - name: odfpy-src
+      version: "==1.4.1"
+    - name: python312
+    - name: defusedxml-cp312
+    # PEP-517 build backend, from this sdist's [build-system] requires.
+    # --no-build-isolation means pip will NOT fetch it, so it has to be
+    # in the build prefix already (build.sh bridges it onto sys.path).
+    - name: setuptools-cp312
+    - name: wheel-cp312
+  runtime:
+    - name: python312
+    - name: defusedxml-cp312
+  host_tools:
+    - python312
+
+# bin/ holds upstream's scripts in every column, so the columns exclude
+# each other (as the generator does for SCRIPT_PACKAGES).
+provides:
+  - odfpy
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+    - platform: windows
+      script: build.ps1
+
+package:
+  # Upstream ships its licence texts under names cvcpkg does not pick up on
+  # its own.  Most of odf/ is LGPL-2.1-or-later (no LGPL text in the sdist),
+  # teletype.py and easyliststyle.py are GPL-2.0-or-later.
+  license_files: [APACHE-LICENSE-2.0.txt, GPL-LICENSE-2.txt]
+  files:
+    - { glob: "lib/python3.12/site-packages/odf/", platforms: [any] }
+    - { glob: "lib/python3.12/site-packages/odfpy-*.dist-info/", platforms: [any] }
+    - { glob: "bin/csv2ods", platforms: [any] }
+    - { glob: "bin/mailodf", platforms: [any] }
+    - { glob: "bin/odf2xhtml", platforms: [any] }
+    - { glob: "bin/odf2mht", platforms: [any] }
+    - { glob: "bin/odf2xml", platforms: [any] }
+    - { glob: "bin/odfimgimport", platforms: [any] }
+    - { glob: "bin/odflint", platforms: [any] }
+    - { glob: "bin/odfmeta", platforms: [any] }
+    - { glob: "bin/odfoutline", platforms: [any] }
+    - { glob: "bin/odfuserfield", platforms: [any] }
+    - { glob: "bin/xml2odf", platforms: [any] }
+    - { glob: "Lib/site-packages/odf/", platforms: [windows] }
+    - { glob: "Lib/site-packages/odfpy-*.dist-info/", platforms: [windows] }
