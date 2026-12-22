@@ -1,0 +1,8 @@
+{
+ "opnsense-update-26.7_GH0.tar.gz": {
+  "prepend_urls": [
+   "git-archive:https://github.com/opnsense/update.git#fca044c867d8eeedbb08edd1e5cf6eae1a080976#update-26.7/"
+  ],
+  "note": "opnsense/update's 26.7 tag was re-pointed on 2026-07-17 from fca044c867d8eeedbb08edd1e5cf6eae1a080976 (tagged 2026-07-13 10:28Z, what the image was built from) to 2df9dd9eee8a30c5ee8b3f5b7f2f9f8525dabe25, so GitHub's archive of the tag is no longer the pinned file; regenerating the old commit's archive reproduces it exactly"
+ }
+}

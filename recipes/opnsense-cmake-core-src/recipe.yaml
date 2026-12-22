@@ -1,0 +1,50 @@
+schema_version: 1
+recipe:
+  name: opnsense-cmake-core-src
+  upstream_version: "3.31.12"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: "https://www.cmake.org/"
+  license: "BSD-3-Clause"
+  tags: [source, opnsense]
+  description: >-
+    The upstream source files of cmake-core 3.31.12 as OPNsense 26.7 builds it (opnsense/ports
+    devel/cmake-core at 77a853b1): 2bb8c6aec74bb658b9ef7b8b3c8db75f2fb6c2b5.diff,
+    cmake-3.31.12.tar.gz; 2 file(s), 11,717,977 bytes, unmodified and checked against the sha256 in
+    the port's distinfo, staged at src/opnsense-cmake-core-src/. Build-only: OPNsense 26.7 needs it
+    to build the image's packages, and it is not in the image. Part of opnsense-sources; generated
+    by tools/opnsense_source_packages.py.
+
+source:
+  # The files and their URLs are in distfiles.tsv; build.sh fetches and checks them
+  # (prebuilt: cvcpkg fetches nothing itself).  url and sha256 name the first file.
+  type: prebuilt
+  url: "https://github.com/Kitware/CMake/commit/2bb8c6aec74bb658b9ef7b8b3c8db75f2fb6c2b5.diff"
+  sha256: "7c9b2bbb3c95aff4649c884ba31114ac0a177d512ef6a0684e30ff275383a676"
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - src/opnsense-cmake-core-src/
+
+notes: |-
+  OPNsense 26.7, opnsense/ports at 77a853b157a3afb62db0d28200894f072d0f7c95.
+  distinfo: devel/cmake-core/distinfo.
+  Ports built from these files: devel/cmake-core.
+  Packages built: cmake-core 3.31.12_1.
+  In the 26.7 nano image: none (build-only).
+  Files, sha256, sizes and URLs: distfiles.tsv and PROVENANCE.md, both also installed.
