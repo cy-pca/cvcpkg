@@ -12,6 +12,7 @@ import click
 from cvcpkg.cli import cli
 from cvcpkg.cli._helpers import _prefix_opt, _resolve_recipes_dirs
 
+
 def _lifecycle_plans(prefix_path: Path, names: list[str]) -> list:
     """(Lifecycle, recorded values) for each package with recorded lifecycle
     state, after printing each one's ``plan`` hook output as its damage report.

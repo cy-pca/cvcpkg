@@ -1077,7 +1077,7 @@ def _run_lifecycle_installs(
                     raise LifecycleError(
                         f"{lc.package} is already installed here with "
                         + ", ".join(f"{k}={recorded.get(k)!r}" for k in sorted(changed))
-                        + f"; uninstall it first to change "
+                        + "; uninstall it first to change "
                         + ", ".join(sorted(changed))
                     )
                 wanted = recorded
