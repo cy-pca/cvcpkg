@@ -783,7 +783,7 @@ cmd_restore_drill() {
     if [ -z "$(owner_of acl "$dacl")" ]; then
         cli network acl create "$dacl" user.cvcpkg.owner="$OWNER" >/dev/null
     fi
-    cli network acl edit "$dacl" <<EOF
+    cli_in network acl edit "$dacl" <<EOF
 name: $dacl
 description: "FreeIPA deployment $DEPLOYMENT: restore drill, no traffic to or from the live servers"
 config:

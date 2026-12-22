@@ -586,6 +586,10 @@ commands (`init` + `up` + `replica` + `verify`; `plan`; `down --yes`), and mark 
   password, and only for `kinit`.
 - **Marking, never adopting**, as the NetBox VM prototype for lifecycle hooks did: an existing
   object without our marker stops the run.
+- **The incus/lxc client never inherits stdin.** `init`, `project create` and `network create` read a
+  YAML config from stdin when it is not a terminal, so under a CI step or a caller's open pipe they
+  wait forever. freeipa-vm gives them `/dev/null`, and passes stdin only to the calls that read it
+  (`edit`, `config set KEY -`).
 
 ## External identity providers
 
@@ -625,6 +629,22 @@ Also tested: the cvcpkg lifecycle-hooks path (#698's code, recipe plus `lifecycl
 refused, uninstall without a terminal printed the plan and refused, and `uninstall --yes` deleted
 everything in 4.8 s. An LDAP consumer (a scratch NetBox with django-auth-ldap) bound with a
 `bind-account` over LDAPS with the CA checked, mapped a nested group through `memberOf`, and was
-refused for a user outside its login group. Not tested: CA-less installs (`--ca no`), `--dns no`,
+refused for a user outside its login group. Second round (same day, prettyhatemachine, after adding isolation and LDAP consumers; the defaults
+are now `--nat install --isolate yes`):
+
+- `up` with `--bind-account netbox --ingress-allow <app VM>/32:tcp/636`: 31 min 26 s; NAT went on for
+  the install and off after it; healthcheck "No issues found"; bind account created; CA saved.
+- Offline afterwards: NAT off, DNS still resolves external names, the internet is unreachable, all
+  nine IPA services run.
+- Isolation, from an application VM on another bridge: tcp/636 open; 443, 389, 22, 88 refused. From
+  the server: other private ranges refused (another bridge, `incusbr0`), its own gateway reachable.
+- `ldap-check --bind netbox` from that application VM and from an enrolled client: LDAPS bind with
+  the certificate checked against the IPA CA and the server name; the test user's `memberOf`
+  lists its direct groups and the parent of a nested one, all `groupOfNames` under
+  `cn=groups,cn=accounts`.
+- `client` during a NAT window (7 min 36 s), NAT off afterwards. No secret found on any VM or on the
+  application machine; teardown 5.6 s.
+
+Not tested: CA-less installs (`--ca no`), `--dns no`,
 RHEL-family clients, `enroll` of a machine that is not a VM of ours, x86-64-v3 images, a real
 (non-drill) restore.

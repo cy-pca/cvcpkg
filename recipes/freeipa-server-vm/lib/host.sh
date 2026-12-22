@@ -23,8 +23,13 @@ host_sh() {
     fi
 }
 
-# cli ARGS...: the incus/lxc client on the host.
-cli() {
+# cli ARGS...: the incus/lxc client on the host, with stdin from /dev/null.
+# `init`, `project create`, `network create` and friends read a YAML config from
+# stdin when it is not a terminal, so an inherited pipe that never closes (a CI
+# step, a hook, a caller's while-read loop) would hang them.  cli_in passes stdin
+# through, for the calls that read it (edit, config set KEY -).
+cli() { cli_in "$@" </dev/null; }
+cli_in() {
     if [ -n "$HOST" ]; then
         timeout "$CLI_TIMEOUT" ssh "${host_ssh_opts[@]}" "$HOST" "$(printf '%q ' "$CLI" "$@")"
     else
@@ -34,6 +39,7 @@ cli() {
 
 # Project-scoped and cluster-aware variants.
 pcli() { cli "$@" --project "$PROJECT"; }
+pcli_in() { cli_in "$@" --project "$PROJECT"; }
 target_args() { [ -n "${TARGET:-}" ] && printf -- '--target\n%s\n' "$TARGET"; true; }
 
 detect_cli() {
@@ -82,7 +88,7 @@ ours() { [ "$(owner_of "$1" "$2")" = "$OWNER" ]; }
 
 # set_description KIND NAME TEXT (show | edit: LXD 5.0 has no `set --property`).
 set_description() {
-    cli "$1" show "$2" | sed "s|^description:.*|description: \"$3\"|" | cli "$1" edit "$2"
+    cli "$1" show "$2" | sed "s|^description:.*|description: \"$3\"|" | cli_in "$1" edit "$2"
 }
 
 ensure_project() {
@@ -203,7 +209,7 @@ ensure_acl() {
                     "$src" "$proto" "$port"
             done
         done
-    } | cli network acl edit "$acl"
+    } | cli_in network acl edit "$acl"
     if [ "$CLI" != incus ]; then
         # LXD 5.0 applies ACLs per bridge, not per NIC: it then covers every VM on it.
         [ "$BRIDGE_CREATE" = yes ] || die "an ACL on LXD needs a bridge freeipa-vm created (ACLs apply per bridge there)"
@@ -389,7 +395,7 @@ create_vm() {
         # agent drive: give every VM a NoCloud ISO instead.
         pcli config device add "$name" seed disk source="$(make_seed_iso "$name" "$fqdn" "$ip" "$kind")" >/dev/null
     else
-        user_data "$name" "$fqdn" "$ip" "$kind" | pcli config set "$name" cloud-init.user-data -
+        user_data "$name" "$fqdn" "$ip" "$kind" | pcli_in config set "$name" cloud-init.user-data -
         if [ "$kind" = alma ]; then pcli config device add "$name" seed disk source=cloud-init:config >/dev/null; fi
     fi
     pcli start "$name"
