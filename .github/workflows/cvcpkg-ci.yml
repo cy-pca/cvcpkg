@@ -22,6 +22,9 @@ on:
       # skipped and executed) or break the poetry install outright.
       - 'pyproject.toml'
       - 'poetry.lock'
+      # Line-ending rules change the bytes a Windows checkout gives the tests
+      # (a pinned key's sha256, a patch's context).
+      - '.gitattributes'
       - '.github/workflows/cvcpkg-ci.yml'
   push:
     branches: [master, main]
@@ -34,6 +37,7 @@ on:
       - 'Dockerfile.test'
       - 'Dockerfile.playwright'
       - 'pep517-backend/**'
+      - '.gitattributes'
       - 'pyproject.toml'
       - 'poetry.lock'
       - '.github/workflows/cvcpkg-ci.yml'

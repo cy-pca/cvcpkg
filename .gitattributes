@@ -4,3 +4,8 @@
 # Recipe patches are applied with `git apply` / `patch -p1` against LF upstream
 # sources; never let a Windows checkout convert them to CRLF.
 *.patch -text
+
+# Public keys a recipe pins by sha256 (recipes/opnsense-*/OPNsense-26.7.pub):
+# a Windows checkout must not convert them to CRLF, or the pinned hash no longer
+# matches (test_committed_key_is_the_pinned_key failed on windows-latest).
+*.pub -text
