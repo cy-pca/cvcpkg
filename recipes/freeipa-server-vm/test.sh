@@ -3,7 +3,8 @@
 #
 #  1. Every script parses (bash -n) and freeipa-vm starts from the prefix.
 #  2. The address arithmetic (subnet overlap, host addresses) is right.
-#  3. `init` records a deployment without touching any host: settings 0600,
+#  3. `init` records a deployment without touching any host (defaults: NAT only
+#     while installing, the isolation ACL on; neither on an existing network): settings 0600,
 #     directories 0700, no secret generated yet; bad input is refused; an
 #     existing deployment is not overwritten.
 # Creating VMs needs an Incus/LXD host; the runbook (docs/freeipa.md) has the
@@ -33,6 +34,12 @@ export FREEIPA_VM_HOME="$T/state"
     overlaps 10.20.30.0/24 10.20.0.0/16 || { echo "FAIL: overlap /16"; exit 1; }
     overlaps 10.20.30.7/32 10.20.30.0/24 || { echo "FAIL: overlap /32"; exit 1; }
     ! overlaps 10.20.31.0/24 10.20.30.0/24 || { echo "FAIL: no overlap"; exit 1; }
+    # shellcheck source=/dev/null
+    . "$S/lib/host.sh"
+    r=$(private_except 10.20.30.0/24)
+    case ",$r," in *",10.20.30.0/24,"*) echo "FAIL: private_except kept the subnet"; exit 1 ;; esac
+    case ",$r," in *",10.20.31.0/24,"*) ;; *) echo "FAIL: private_except lost a neighbour"; exit 1 ;; esac
+    case ",$r," in *",192.168.0.0/16,"*) ;; *) echo "FAIL: private_except lost 192.168/16"; exit 1 ;; esac
 )
 
 # 3. init touches no host (--cli and --pool given, so nothing is detected)
@@ -47,6 +54,11 @@ grep -qx 'REALM=IPA.EXAMPLE.TEST' "$D/deployment.env" || { echo "FAIL: realm"; e
 grep -qx 'IP_ipa1=10.20.30.10' "$D/deployment.env" || { echo "FAIL: primary address"; exit 1; }
 grep -qx 'DRILL_SUBNET=10.20.31.0/24' "$D/deployment.env" || { echo "FAIL: drill subnet"; exit 1; }
 grep -qx 'FORWARDERS=10.20.30.1' "$D/deployment.env" || { echo "FAIL: forwarder"; exit 1; }
+grep -qx 'NAT=install' "$D/deployment.env" || { echo "FAIL: NAT should default to install"; exit 1; }
+grep -qx 'ISOLATE=yes' "$D/deployment.env" || { echo "FAIL: ISOLATE should default to yes"; exit 1; }
+"$F" init t4 --domain ipa.example.test --network br0 --ip 192.0.2.10 --cli incus --pool p1 --bind-account app 2>/dev/null
+grep -qx 'NAT=on' "$FREEIPA_VM_HOME/t4/deployment.env" || { echo "FAIL: NAT on an existing network"; exit 1; }
+grep -qx 'BIND_ACCOUNTS=app' "$FREEIPA_VM_HOME/t4/deployment.env" || { echo "FAIL: bind account setting"; exit 1; }
 if "$F" init t1 --domain ipa.example.test --subnet 10.20.30.0/24 --cli incus --pool p1 2>/dev/null; then
     echo "FAIL: init overwrote a deployment"; exit 1
 fi

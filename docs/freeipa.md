@@ -26,15 +26,16 @@ a FreeIPA domain anywhere with the `freeipa-server-vm` package (the
 8. [Secrets](#secrets)
 9. [DNS](#dns)
 10. [Firewall ports](#firewall-ports)
-11. [Backups and the restore drill](#backups-and-the-restore-drill)
-12. [Certificates and the CA](#certificates-and-the-ca)
-13. [Upgrades](#upgrades)
-14. [Teardown](#teardown)
-15. [Other targets: cloud VMs and bare metal](#other-targets-cloud-vms-and-bare-metal)
-16. [With cvcpkg lifecycle hooks](#with-cvcpkg-lifecycle-hooks)
-17. [Design choices](#design-choices)
-18. [External identity providers](#external-identity-providers)
-19. [Test record](#test-record)
+11. [Isolation and offline operation](#isolation-and-offline-operation)
+12. [Backups and the restore drill](#backups-and-the-restore-drill)
+13. [Certificates and the CA](#certificates-and-the-ca)
+14. [Upgrades](#upgrades)
+15. [Teardown](#teardown)
+16. [Other targets: cloud VMs and bare metal](#other-targets-cloud-vms-and-bare-metal)
+17. [With cvcpkg lifecycle hooks](#with-cvcpkg-lifecycle-hooks)
+18. [Design choices](#design-choices)
+19. [External identity providers](#external-identity-providers)
+20. [Test record](#test-record)
 
 ## How it fits together
 
@@ -44,11 +45,13 @@ a FreeIPA domain anywhere with the `freeipa-server-vm` package (the
    ▼
  hypervisor host (Incus or LXD; may be the controller itself)
    ├── project freeipa-<deployment>          every object marked user.cvcpkg.owner
-   ├── bridge fipa-<deployment>  A.B.C.0/24  NAT; dnsmasq forwards the IPA domain to the servers
+   ├── bridge fipa-<deployment>  A.B.C.0/24  NAT only while installing; dnsmasq forwards the IPA
+   │     │                                    domain to the servers
    │     ├── ipa1  .10   primary: ipa-server-install (CA, DNS)
    │     ├── ipa2  .11   replica: ipa-replica-install (CA, DNS)
    │     └── web1  .20   client:  ipa-client-install (SSSD)
-   └── ACL freeipa-<deployment>-ingress     optional: who may reach the servers
+   └── ACL freeipa-<deployment>-ingress     on every VM: in from the /24 and listed sources only,
+                                            out to no other private range
 ```
 
 - **Controller:** the machine where you run `freeipa-vm`. It keeps the deployment's settings,
@@ -163,7 +166,10 @@ restore drill, which needs its own bridge, is not available.
 | `--forwarder` | the bridge's gateway | repeatable |
 | `--dnssec-validation` | no with the bridge forwarder (dnsmasq strips DNSSEC), else yes | |
 | `--cpu --memory --disk` | 2, 4GiB, 20GiB | per server |
-| `--ingress-allow` | none | `CIDR[:tcp/636,...]`, repeatable: an ACL then admits only the deployment's subnet and these |
+| `--nat install\|on` | install | NAT on the bridge only while packages install, or always |
+| `--isolate yes\|no` | yes (with a created bridge) | the ACL on every VM: in from the deployment's /24 and `--ingress-allow` only; no egress to other private ranges |
+| `--ingress-allow` | none | `CIDR[:tcp/636,...]`, repeatable: sources the ACL also admits |
+| `--bind-account` | none | repeatable: read-only LDAP system accounts `up` creates (for applications) |
 
 The settings live in `<state>/deployment.env`; `up`, `replica` and `client` read them.
 
@@ -265,10 +271,23 @@ EOF
 
 ## Consumers: applications and other services
 
+FreeIPA is also a plain LDAP directory, so an application (NetBox with django-auth-ldap, say) can
+bind to it directly and mirror its groups.
+
 ```bash
-$F bind-account lab netbox             # uid=netbox,cn=sysaccounts,cn=etc,<base>; read-only
+$F init lab ... --bind-account netbox --ingress-allow 192.0.2.10/32:tcp/636   # up creates the account
+$F bind-account lab netbox             # or later: uid=netbox,cn=sysaccounts,cn=etc,<base>; read-only
 $F connection lab --out ~/handoff/lab --bind netbox
+$F ldap-check lab --bind netbox --from ssh:ops@app1.example.com   # as that application would
 ```
+
+- `ldap-check` runs on the application's machine (or a client VM): it binds over LDAPS
+  with the bind account, checking the server certificate against the IPA CA and the server's
+  name, finds a user, and checks its groups through `memberOf`. It adds the servers to that
+  machine's `/etc/hosts` if their names do not resolve there.
+- The application's address must be admitted: `--ingress-allow <its /32>:tcp/636` (or `set` +
+  `up` later). If its own network is locked down too, it needs an egress allow to the server's
+  /32 on tcp/636.
 
 - `bind-account` creates (or re-keys) an LDAP **system account**: a bind DN that can read users
   and groups but is not a user (no login, no Kerberos principal, no password expiry). Its
@@ -371,6 +390,32 @@ deployment's own subnet (the host included) and only the sources you list, for e
 servers' NICs; on LXD 5.0, on the whole bridge.) Change it later with
 `freeipa-vm set lab INGRESS_ALLOW="..."` and `freeipa-vm up lab`.
 
+## Isolation and offline operation
+
+With a bridge freeipa-vm creates (the default), two things keep a deployment to itself on a
+shared host:
+
+- **NAT only while installing (`--nat install`, the default).** The bridge masquerades only while
+  `up`, `replica` or `client` install packages, then freeipa-vm turns NAT off again; the VMs are
+  offline the rest of the time. DNS still works offline (the bridge's dnsmasq on the host forwards
+  the IPA domain to the servers and everything else to the host's resolver). For maintenance
+  (`dnf upgrade`), open and close it by hand: `freeipa-vm nat lab open`, then `freeipa-vm nat lab
+  close`. `--nat on` keeps NAT on. The alternative, a local package mirror reachable on the
+  bridge, is not built in; the install-window approach needs nothing on the host.
+- **The isolation ACL (`--isolate yes`, the default).** Every VM's NIC (on LXD 5.0, the bridge) gets
+  the deployment's ACL: ingress is admitted from the deployment's own /24 (the host's address
+  there included) and from `--ingress-allow` entries only; egress to every other private (RFC 1918),
+  shared (100.64.0.0/10) and link-local range is rejected, so the servers can reach their own
+  /24 and, while NAT is open, the internet, but no other network on the host.
+- **Time:** offline VMs keep the host's time through the paravirtual clock, but chrony has no
+  sources. For production, point chrony at an NTP server the VMs may reach (Kerberos needs clocks
+  within five minutes).
+- **Adding a consumer later:** `freeipa-vm set lab INGRESS_ALLOW="192.0.2.10/32:tcp/636"` and
+  `freeipa-vm up lab` rebuild the ACL; nothing else changes.
+- The integrated DNS serves its own domain. The bridge's dnsmasq keeps its own `dns.domain`
+  (`incus` or `lxd` by default) and only forwards the IPA domain; freeipa-vm never takes over a
+  bridge's domain.
+
 ## Backups and the restore drill
 
 ```bash
@@ -431,6 +476,8 @@ $F restore-drill lab             # rebuild a server from code + the latest backu
 
 ## Upgrades
 
+- **Network:** with `--nat install`, open NAT for the window (`freeipa-vm nat lab open`) and close it
+  afterwards (`freeipa-vm nat lab close`).
 - **Within a release** (AlmaLinux 10.x updates): `dnf update` on one server at a time, replicas first,
   then the primary. The package scripts run `ipa-server-upgrade`. Check `ipactl status` and
   `ipa-healthcheck` before moving to the next. Take a backup first.
@@ -548,7 +595,8 @@ FreeIPA 4.10 and later can let users authenticate through an external OAuth 2.0 
 grant (RFC 8628): at a terminal login the user gets a code to approve in a browser, and FreeIPA
 issues the Kerberos ticket. An organisation that keeps identities in Microsoft Entra ID could thus
 keep FreeIPA as the source of host, HBAC and sudo policy while Entra ID stays the source of
-authentication. It is an option to evaluate, not something freeipa-vm configures: it needs an app
+authentication. This is the only Entra ID path: FreeIPA's trusts (`ipa trust-add`) are for Active
+Directory forests, and Entra ID is not one. It is an option to evaluate, not something freeipa-vm configures: it needs an app
 registration in the tenant with the device-code flow allowed, a decision on how users are created
 in IPA (they still need IPA entries, uids and group membership), and a review against the
 organisation's security policy before production use.

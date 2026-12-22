@@ -121,38 +121,74 @@ ensure_bridge() {
         for r in $(routes_on_host); do
             overlaps "$r" "$SUBNET" && die "$SUBNET overlaps $r, which is already routed or assigned on the host"
         done
-        log "creating bridge $BRIDGE ($SUBNET, NAT on)"
+        local nat=true
+        [ "${NAT:-on}" = on ] || nat=false
+        log "creating bridge $BRIDGE ($SUBNET, NAT ${NAT:-on})"
         if is_cluster; then
             local m
             for m in $(cluster_members); do cli network create "$BRIDGE" --target "$m" >/dev/null; done
         fi
-        cli network create "$BRIDGE" ipv4.address="$gw/24" ipv4.nat=true ipv6.address=none \
+        cli network create "$BRIDGE" ipv4.address="$gw/24" ipv4.nat="$nat" ipv6.address=none \
             ipv4.dhcp.ranges="$(host_ip "$SUBNET" 200)-$(host_ip "$SUBNET" 250)" \
             user.cvcpkg.owner="$OWNER" user.freeipa-vm.deployment="$DEPLOYMENT" >/dev/null
         set_description network "$BRIDGE" "FreeIPA deployment $DEPLOYMENT (freeipa-vm)"
     fi
 }
 
-# ensure_acl: an ingress ACL for the servers' NICs when INGRESS_ALLOW is set.
-# It admits the deployment's own subnet (the host's address there included) and
-# each INGRESS_ALLOW entry (CIDR, or CIDR:tcp/636,tcp/443), and rejects the rest.
+# nat_window open|close: with NAT=install, the bridge masquerades only while
+# freeipa-vm installs packages (up, replica, client); the VMs are offline the rest
+# of the time.  DNS still resolves through the bridge's dnsmasq on the host.
+nat_window() {
+    [ "$BRIDGE_CREATE" = yes ] && [ "${NAT:-on}" = install ] || return 0
+    local want=false
+    [ "$1" = open ] && want=true
+    if [ "$(cli network get "$BRIDGE" ipv4.nat 2>/dev/null)" != "$want" ]; then
+        log "NAT on $BRIDGE: $([ "$want" = true ] && echo on || echo off)"
+        cli network set "$BRIDGE" ipv4.nat="$want"
+    fi
+}
+
+# private_except SUBNET: the private, shared and link-local ranges minus SUBNET,
+# comma-separated (an ACL rule's destination).
+private_except() {
+    python3 -I -c '
+import ipaddress, sys
+net = ipaddress.ip_network(sys.argv[1])
+out = []
+for b in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"):
+    b = ipaddress.ip_network(b)
+    out += list(b.address_exclude(net)) if net.subnet_of(b) else [b]
+print(",".join(str(n) for n in sorted(out)))' "$1"
+}
+
+# ensure_acl: the deployment's ACL, on every VM it creates (Incus: each NIC;
+# LXD 5.0: the whole bridge).  Ingress: the deployment's own subnet (the host's
+# address there included) and each INGRESS_ALLOW entry (CIDR, or
+# CIDR:tcp/636,tcp/443); everything else is rejected.  With ISOLATE=yes, egress
+# to every other private, shared or link-local range is rejected too, so a VM
+# reaches only its own /24 and (while NAT is on) the internet.
 acl_name() { printf '%s-ingress' "$PROJECT"; }
+acl_wanted() { [ "${ISOLATE:-no}" = yes ] || [ -n "${INGRESS_ALLOW:-}" ] || ours acl "$(acl_name)"; }
 ensure_acl() {
     local acl entry src ports p proto port
     acl=$(acl_name)
-    # No sources and no ACL yet: nothing to do.  An ACL of ours with INGRESS_ALLOW
-    # now empty is rebuilt to admit the deployment's subnet only.
-    [ -n "${INGRESS_ALLOW:-}" ] || ours acl "$acl" || return 0
+    acl_wanted || return 0
     check_owner acl "$acl"
     if [ -z "$(owner_of acl "$acl")" ]; then
         log "creating network ACL $acl"
         cli network acl create "$acl" user.cvcpkg.owner="$OWNER" >/dev/null
     fi
-    # Rebuild the rules from the settings, so a changed INGRESS_ALLOW converges.
+    # Rebuild the rules from the settings, so a changed setting converges.
     {
-        printf 'name: %s\ndescription: "FreeIPA deployment %s: ingress to its servers"\n' "$acl" "$DEPLOYMENT"
+        printf 'name: %s\ndescription: "FreeIPA deployment %s: who may reach its VMs, and where they may go"\n' "$acl" "$DEPLOYMENT"
         printf 'config:\n  user.cvcpkg.owner: "%s"\n' "$OWNER"
-        printf 'egress: []\ningress:\n'
+        if [ "${ISOLATE:-no}" = yes ] && valid_subnet24 "${SUBNET:-}"; then
+            printf 'egress:\n- action: reject\n  description: "private, shared and link-local ranges other than %s"\n' "$SUBNET"
+            printf '  destination: %s\n  state: enabled\n' "$(private_except "$SUBNET")"
+        else
+            printf 'egress: []\n'
+        fi
+        printf 'ingress:\n'
         printf -- '- action: allow\n  source: %s\n  state: enabled\n' "${SUBNET:-0.0.0.0/0}"
         for entry in $INGRESS_ALLOW; do
             src=${entry%%:*}
@@ -170,9 +206,19 @@ ensure_acl() {
     } | cli network acl edit "$acl"
     if [ "$CLI" != incus ]; then
         # LXD 5.0 applies ACLs per bridge, not per NIC: it then covers every VM on it.
-        [ "$BRIDGE_CREATE" = yes ] || die "--ingress-allow on LXD needs a bridge freeipa-vm created (ACLs apply per bridge there)"
+        [ "$BRIDGE_CREATE" = yes ] || die "an ACL on LXD needs a bridge freeipa-vm created (ACLs apply per bridge there)"
         cli network set "$BRIDGE" security.acls="$acl" security.acls.default.ingress.action=reject \
             security.acls.default.egress.action=allow
+    else
+        # VMs made before the ACL existed get it too.
+        local name
+        for name in $(pcli list -f csv -c n 2>/dev/null); do
+            case "$name" in drill-*) continue ;; esac
+            ours instance "$name" </dev/null || continue
+            [ "$(pcli config device get "$name" eth0 security.acls 2>/dev/null </dev/null)" = "$acl" ] && continue
+            pcli config device set "$name" eth0 security.acls="$acl" security.acls.default.ingress.action=reject \
+                security.acls.default.egress.action=allow </dev/null
+        done
     fi
 }
 
@@ -331,8 +377,9 @@ create_vm() {
     local -a nic=(nic network="$nic_net" name=eth0)
     [ -n "$ip" ] && nic+=(ipv4.address="$ip")
     # Incus can put an ACL on one NIC; LXD 5.0 only on a whole bridge (ensure_acl).
-    if [ "${9:-}" = server ] && [ "$CLI" = incus ] && ours acl "$(acl_name)"; then
-        nic+=(security.acls="$(acl_name)" security.acls.default.egress.action=allow)
+    if [ "${9:-}" != drill ] && [ "$CLI" = incus ] && ours acl "$(acl_name)"; then
+        nic+=(security.acls="$(acl_name)" security.acls.default.ingress.action=reject
+              security.acls.default.egress.action=allow)
     fi
     pcli config device add "$name" eth0 "${nic[@]}" >/dev/null
     new_host_key "$name" "$ip"

@@ -16,7 +16,7 @@ install -m 0755 "${SCRIPT_DIR}/bin/freeipa-vm" "${CVC_INSTALL_DIR}/bin/freeipa-v
 for f in common host guest commands; do
     install -m 0644 "${SCRIPT_DIR}/lib/${f}.sh" "${SHARE}/lib/${f}.sh"
 done
-for f in server-install replica-install client-install backup backup-schedule restore; do
+for f in server-install replica-install client-install backup backup-schedule restore ldap-check; do
     install -m 0755 "${SCRIPT_DIR}/guest/${f}.sh" "${SHARE}/guest/${f}.sh"
 done
 install -m 0644 "${SCRIPT_DIR}/images.env" "${SHARE}/images.env"

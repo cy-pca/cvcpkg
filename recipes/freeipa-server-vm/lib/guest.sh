@@ -34,7 +34,10 @@ target_ssh() {
     local t=$1
     shift
     if [[ $t == ssh:* ]]; then
-        ssh -o BatchMode=yes -o ConnectTimeout=20 "${t#ssh:}" sudo "$@"
+        # FREEIPA_VM_TARGET_SSH_OPTS: extra ssh options for such machines (-i, -J, -o ...).
+        local -a extra=()
+        read -r -a extra <<<"${FREEIPA_VM_TARGET_SSH_OPTS:-}"
+        ssh "${extra[@]}" -o BatchMode=yes -o ConnectTimeout=20 "${t#ssh:}" sudo "$@"
     else
         guest_ssh "$t" "$@"
     fi

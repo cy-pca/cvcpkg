@@ -89,7 +89,19 @@ lifecycle:
       pattern: "^(|x86_64_v2|x86_64)$"
     - name: ingress_allow
       default: ""
-      description: space-separated CIDR[:tcp/636,...] admitted to the servers by an ACL
+      description: space-separated CIDR[:tcp/636,...] the ACL also admits (e.g. an application's /32)
+    - name: nat
+      default: ""
+      pattern: "^(|install|on)$"
+      description: NAT only while packages install (install, the default with a created bridge) or always (on)
+    - name: isolate
+      default: ""
+      pattern: "^(|yes|no)$"
+      description: ACL on every VM (own /24 + ingress_allow in, no egress to other private ranges)
+    - name: bind_accounts
+      default: ""
+      pattern: "^([a-z][a-z0-9-]{0,31}(,[a-z][a-z0-9-]{0,31})*)?$"
+      description: read-only LDAP system accounts to create, comma-separated (e.g. netbox)
     - name: state_dir
       default: ""
       description: FREEIPA_VM_HOME for this install (empty, ~/.local/share/freeipa-vm)

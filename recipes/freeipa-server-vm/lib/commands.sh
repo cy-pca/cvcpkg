@@ -15,6 +15,9 @@ on an Incus or LXD host, local or reached over SSH.
   freeipa-vm admin DEPLOYMENT [--on NAME] [-- CMD...]     run ipa commands (stdin script) as admin
   freeipa-vm ssh DEPLOYMENT NAME [CMD...]                 root shell on a VM
   freeipa-vm bind-account DEPLOYMENT NAME                 a read-only LDAP system account
+  freeipa-vm ldap-check DEPLOYMENT --bind NAME [--from TARGET] [--user UID]
+                                           LDAPS bind + memberOf search, as an application would
+  freeipa-vm nat DEPLOYMENT open|close     NAT on the bridge by hand (e.g. for dnf upgrade)
   freeipa-vm connection DEPLOYMENT [--out DIR] [--bind NAME] [--with-admin]
                                            CA certificate + URIs for a consumer, 0600
   freeipa-vm verify DEPLOYMENT             services, healthcheck, web UI, JSON-RPC API
@@ -50,12 +53,17 @@ init options (defaults in brackets):
   --image ALIAS            server image already on the host [the pinned AlmaLinux 10 GenericCloud]
   --image-arch x86_64_v2|x86_64       pinned image build [x86_64_v2: runs on any x86-64-v2 CPU]
   --client-image IMG       for `client` [images:ubuntu/24.04/cloud on Incus, ubuntu:24.04 on LXD]
-  --ingress-allow CIDR[:tcp/636,...]  repeatable: put an ingress ACL on the servers that admits the
-                           deployment subnet and these sources only
+  --nat install|on         NAT on the bridge only while packages install [install] or always
+  --isolate yes|no         ACL on every VM: ingress from the deployment's /24 (+ --ingress-allow) only,
+                           no egress to other private ranges [yes with a created bridge]
+  --ingress-allow CIDR[:tcp/636,...]  repeatable: also admit these sources (e.g. an application's
+                           /32 on tcp/636)
+  --bind-account NAME      repeatable: a read-only LDAP system account `up` creates
   --drill-subnet A.B.C.0/24  isolated bridge for restore drills [the next /24 after --subnet]
 
 Environment: FREEIPA_VM_HOME (state, default ~/.local/share/freeipa-vm),
 FREEIPA_VM_SECRET_HOOK (run as `hook store DEPLOYMENT NAME FILE` for each new secret),
+FREEIPA_VM_TARGET_SSH_OPTS (extra ssh options for ssh: targets of enroll and ldap-check),
 FREEIPA_VM_HOST_CACHE (image and seed cache on the host, default ~/.cache/freeipa-vm).
 EOF
 }
@@ -66,7 +74,7 @@ main() {
     case "$cmd" in
         help|-h|--help) usage ;;
         version|--version) printf 'freeipa-vm %s\n' "$FREEIPA_VM_VERSION" ;;
-        init|set|up|replica|client|enroll|admin|ssh|bind-account|connection|verify|backup|schedule-backups|pull-backups|restore-drill|status|plan|down)
+        init|set|up|replica|client|enroll|admin|ssh|bind-account|ldap-check|nat|connection|verify|backup|schedule-backups|pull-backups|restore-drill|status|plan|down)
             [ $# -ge 1 ] || die "usage: freeipa-vm $cmd DEPLOYMENT ..."
             "cmd_${cmd//-/_}" "$@" ;;
         *) usage >&2; die "unknown command: $cmd" ;;
@@ -81,7 +89,7 @@ cmd_init() {
     [ ! -f "$SETTINGS" ] || die "deployment $DEPLOYMENT already exists ($SETTINGS); change it with freeipa-vm down/init, or edit that file"
     local domain="" realm="" server=ipa1 host="" cli="" project="" target="" pool="" subnet="" bridge="" network=""
     local ip="" dns=yes ca=yes certs="" email="" cpu=2 mem=4GiB disk=20GiB image="" arch=x86_64_v2 client_image=""
-    local fwd="" dnssec="" allow="" drill=""
+    local fwd="" dnssec="" allow="" drill="" nat="" isolate="" binds=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --domain) domain=$2 ;; --realm) realm=$2 ;; --server) server=$2 ;; --host) host=$2 ;;
@@ -92,6 +100,7 @@ cmd_init() {
             --image-arch) arch=$2 ;; --client-image) client_image=$2 ;;
             --forwarder) fwd="${fwd:+$fwd }$2" ;; --dnssec-validation) dnssec=$2 ;;
             --ingress-allow) allow="${allow:+$allow }$2" ;; --drill-subnet) drill=$2 ;;
+            --nat) nat=$2 ;; --isolate) isolate=$2 ;; --bind-account) binds="${binds:+$binds }$2" ;;
             *) die "init: unknown option $1" ;;
         esac
         shift 2
@@ -120,6 +129,16 @@ cmd_init() {
         fi
     fi
     [ -n "$dnssec" ] || dnssec=yes
+    if [ -n "$network" ]; then
+        [ -z "$nat" ] || [ "$nat" = on ] || die "--nat install needs a bridge freeipa-vm creates (not --network)"
+        nat=on
+        [ -n "$isolate" ] || isolate=no
+    fi
+    [ -n "$nat" ] || nat=install
+    [ -n "$isolate" ] || isolate=yes
+    [[ $nat =~ ^(install|on)$ && $isolate =~ ^(yes|no)$ ]] || die "--nat takes install or on, --isolate yes or no"
+    local b
+    for b in $binds; do [[ $b =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "--bind-account: bad name $b"; done
     [ -n "$project" ] || project="freeipa-$DEPLOYMENT"
     valid_name "$project" || die "--project: bad name $project"
     HOST=$host
@@ -162,6 +181,9 @@ cmd_init() {
     save_setting IMAGE_ARCH "$arch"
     save_setting CLIENT_IMAGE "$client_image"
     save_setting INGRESS_ALLOW "$allow"
+    save_setting NAT "$nat"
+    save_setting ISOLATE "$isolate"
+    save_setting BIND_ACCOUNTS "$binds"
     save_setting DRILL_SUBNET "$drill"
     save_setting REPLICAS ""
     save_setting CLIENTS ""
@@ -175,7 +197,7 @@ cmd_init() {
 
 # Settings that can change after `up`; the rest (domain, realm, names, subnet,
 # host) are fixed for a deployment's life.
-SETTABLE="INGRESS_ALLOW ADMIN_EMAIL CPU MEMORY DISK CLIENT_IMAGE IMAGE IMAGE_ARCH FORWARDERS DRILL_SUBNET"
+SETTABLE="INGRESS_ALLOW ISOLATE NAT BIND_ACCOUNTS ADMIN_EMAIL CPU MEMORY DISK CLIENT_IMAGE IMAGE IMAGE_ARCH FORWARDERS DRILL_SUBNET"
 
 cmd_set() {
     load_deployment "$1"
@@ -210,13 +232,18 @@ cmd_up() {
     ensure_project
     ensure_bridge
     ensure_acl
-    local img
+    nat_window open
+    trap 'nat_window close || true' EXIT
+    local img b
     img=$(image_ref)
     create_vm "$SERVER" "$(vm_ip "$SERVER")" alma "$img" "$CPU" "$MEMORY" "$DISK" "$BRIDGE" server
     install_server
+    nat_window close
     set_dns_forwarding
     fetch_ca
+    for b in ${BIND_ACCOUNTS:-}; do ensure_bind_account "$b"; done
     log "primary $SERVER.$DOMAIN is up: https://$SERVER.$DOMAIN/ipa/ui/ (admin password: $SECRETS/admin.password)"
+    log "CA certificate for clients: $WORK/ca.crt"
 }
 
 install_server() {
@@ -302,6 +329,8 @@ cmd_replica() {
     local ip
     ip=$(pick_ip "$name" "$want_ip" 11 19)
     save_setting "IP_${name//-/_}" "$ip"
+    nat_window open
+    trap 'nat_window close || true' EXIT
     create_vm "$name" "$ip" alma "$(image_ref)" "$CPU" "$MEMORY" "$DISK" "$BRIDGE" server
     if guest_ssh "$name" 'test -f /etc/ipa/default.conf && ipactl status >/dev/null 2>&1'; then
         log "$name is already a server"
@@ -318,6 +347,7 @@ EOF
             PRIMARY="$SERVER.$DOMAIN" PRIMARY_IP="$(vm_ip "$SERVER")" SETUP_CA="$SETUP_CA" \
             SETUP_DNS="$SETUP_DNS" FORWARDERS="$FORWARDERS" DNSSEC="$DNSSEC"
     fi
+    nat_window close
     add_to_list REPLICAS "$name"
     set_dns_forwarding
     if [ "$SETUP_DNS" = yes ]; then
@@ -377,9 +407,12 @@ cmd_client() {
     local ip
     ip=$(pick_ip "$name" "$want_ip" 20 99)
     save_setting "IP_${name//-/_}" "$ip"
+    nat_window open
+    trap 'nat_window close || true' EXIT
     create_vm "$name" "$ip" cloudimg "$img" 1 1GiB 10GiB "$BRIDGE" client
     add_to_list CLIENTS "$name"
     enroll_target "$name" "$name.$DOMAIN" "$ip"
+    nat_window close
 }
 
 cmd_enroll() {
@@ -422,12 +455,14 @@ cmd_ssh() {
 
 base_dn() { local d=${DOMAIN//./,dc=}; printf 'dc=%s' "$d"; }
 
-cmd_bind_account() {
-    load_deployment "$1"
-    local name=${2:?usage: freeipa-vm bind-account DEPLOYMENT NAME}
+# ensure_bind_account NAME: a read-only LDAP system account
+# (uid=NAME,cn=sysaccounts,cn=etc,<base>), its password generated into
+# secrets/bind-NAME.password.  It can read users and groups but is not a user: no
+# login, no Kerberos principal, no password expiry.
+ensure_bind_account() {
+    local name=$1 dn
     [[ $name =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "bad account name $name"
     gen_secret "bind-$name.password"
-    local dn
     dn="uid=$name,cn=sysaccounts,cn=etc,$(base_dn)"
     # As root over ldapi, which FreeIPA maps to Directory Manager; the password is
     # in the LDIF on stdin, never in a command line.
@@ -456,6 +491,53 @@ LDIF
 fi
 EOF
     log "bind DN $dn; password in $SECRETS/bind-$name.password"
+}
+
+cmd_bind_account() {
+    load_deployment "$1"
+    ensure_bind_account "${2:?usage: freeipa-vm bind-account DEPLOYMENT NAME}"
+    add_to_list BIND_ACCOUNTS "$2"
+}
+
+# ldap-check: bind over LDAPS with a bind account, as an application would, and
+# find a user and the groups it is in through memberOf.  TARGET is a VM of this
+# deployment or ssh:[user@]host (an application's machine, on any network the
+# servers admit); the CA certificate, the servers' /etc/hosts lines and the bind
+# password are sent to it, the password on stdin.
+cmd_ldap_check() {
+    load_deployment "$1"
+    shift
+    local bind="" from="" user="" server=$SERVER
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --bind) bind=$2 ;; --from) from=$2 ;; --user) user=$2 ;; --server) server=$2 ;;
+            *) die "ldap-check: unknown option $1" ;;
+        esac
+        shift 2
+    done
+    [ -n "$bind" ] || die "usage: freeipa-vm ldap-check DEPLOYMENT --bind NAME [--from TARGET] [--user UID]"
+    [ -s "$SECRETS/bind-$bind.password" ] || die "no bind account $bind (freeipa-vm bind-account $DEPLOYMENT $bind)"
+    if [ -z "$from" ]; then
+        from=$(awk '{print $1}' <<<"${CLIENTS:-}")
+        [ -n "$from" ] || die "no client VM to check from; give --from VM or --from ssh:[user@]host"
+    fi
+    fetch_ca
+    local hosts="" s
+    for s in $SERVER $REPLICAS; do hosts+="$(vm_ip "$s") $s.$DOMAIN $s;"; done
+    printf 'BIND_PW=%q\n' "$(secret "bind-$bind.password")" | send_secrets "$from"
+    guest_run "$from" ldap-check.sh SERVER="$server.$DOMAIN" BIND_DN="uid=$bind,cn=sysaccounts,cn=etc,$(base_dn)" \
+        BASE_DN="$(base_dn)" CHECK_USER="$user" HOSTS_LINES="${hosts%;}" CA_PEM="$(cat "$WORK/ca.crt")"
+}
+
+# nat: open or close the bridge's NAT by hand (dnf upgrade, a new package).
+cmd_nat() {
+    load_deployment "$1"
+    case "${2:-}" in
+        open|close) [ "${NAT:-on}" = install ] || die "NAT is '${NAT:-on}' for $DEPLOYMENT, not install"
+                    nat_window "$2" ;;
+        *) die "usage: freeipa-vm nat DEPLOYMENT open|close" ;;
+    esac
+    log "NAT on $BRIDGE: $(cli network get "$BRIDGE" ipv4.nat)"
 }
 
 cmd_connection() {

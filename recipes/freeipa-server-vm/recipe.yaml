@@ -17,8 +17,9 @@ recipe:
     by sha256) and runs an unattended ipa-server-install; adds replicas
     (ipa-replica-install, joined with a one-time password); enrols Ubuntu,
     Debian and RHEL-family clients; takes full backups off the server,
-    encrypted; rehearses a restore in an isolated network; and deletes only
-    what it created. The generated admin and Directory Manager passwords
+    encrypted; rehearses a restore in an isolated network; serves LDAP
+    applications through read-only bind accounts over LDAPS; keeps its VMs
+    offline outside install windows; and deletes only what it created. The generated admin and Directory Manager passwords
     stay on the controller (0600). Runbook: docs/freeipa.md.
 
 # Nothing to fetch at build time: the package is the tool's own scripts.  The
@@ -56,6 +57,7 @@ package:
     - share/freeipa-server-vm/guest/backup.sh
     - share/freeipa-server-vm/guest/backup-schedule.sh
     - share/freeipa-server-vm/guest/restore.sh
+    - share/freeipa-server-vm/guest/ldap-check.sh
     - share/freeipa-server-vm/images.env
     - share/freeipa-server-vm/lifecycle.yaml
     - share/freeipa-server-vm/systemd/freeipa-vm-pull-backups@.service
