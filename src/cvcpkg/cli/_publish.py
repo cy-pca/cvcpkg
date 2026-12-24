@@ -312,7 +312,7 @@ def _publish_to_server(
                 ok += 1
         except click.ClickException as exc:
             click.echo(f"  ERROR: {exc.format_message()}", err=True)
-            failed.append(label)
+            failed.append(f"{label}: {exc.format_message()}")
 
     click.echo(f"cvcpkg: published {ok}/{len(archive_paths)} archive(s).")
     if incomplete:
@@ -327,7 +327,13 @@ def _publish_to_server(
         click.echo(f"cvcpkg: {len(failed)} archive(s) failed:", err=True)
         for f in failed:
             click.echo(f"  - {f}", err=True)
-        raise click.ClickException(f"publish completed with {len(failed)} error(s)")
+        # The reasons go in the exception, not only on stderr: a fleet builder
+        # streams just this message into the job log, so a dev-cluster check
+        # whose publish was refused (a storage cap, a 413, a 5xx) used to show
+        # only "publish completed with 1 error(s)" and nothing to act on.
+        raise click.ClickException(
+            f"publish completed with {len(failed)} error(s): " + "; ".join(failed)
+        )
 
 
 def _resolve_publish_archives(
