@@ -188,6 +188,18 @@ _accept_license_opt = click.option(
     ),
 )
 @click.option(
+    "--param",
+    "params",
+    multiple=True,
+    metavar="[PKG:]KEY=VALUE",
+    help=(
+        "Set a lifecycle parameter of a package whose recipe declares "
+        "`lifecycle.params` (repeatable).  PKG: scopes it to one package.  "
+        "The values are recorded in the prefix; uninstall passes the same "
+        "values to the package's teardown."
+    ),
+)
+@click.option(
     "--constraint",
     "constraints",
     type=(str, str),
@@ -228,6 +240,7 @@ def install(
     build_tools: tuple[str, ...] = (),
     with_deps: bool = True,
     constraints: tuple[tuple[str, str], ...] = (),
+    params: tuple[str, ...] = (),
 ) -> None:
     """Install component bundles into a prefix.
 
@@ -998,6 +1011,10 @@ def install(
     except OSError as exc:
         click.echo(f"cvcpkg: warning — could not strip the build prefix: {exc}", err=True)
 
+    # ── Lifecycle hooks: effects outside the prefix (cvcpkg.lifecycle) ──
+    installed_now = [e.name for e in picked.values()] + list(source_only)
+    _run_lifecycle_installs(prefix_path, installed_now, requested_names, params)
+
     click.echo(
         f"cvcpkg: done -- {len(picked) + len(source_only)} component(s) installed to {prefix_path}"
     )
@@ -1008,6 +1025,86 @@ def install(
     from cvcpkg.cli._telemetry import maybe_send_telemetry
 
     maybe_send_telemetry(os.environ.get("CVCPKG_SERVER_URL", ""))
+
+
+def _run_lifecycle_installs(
+    prefix_path: Path,
+    installed: list[str],
+    requested: list[str],
+    param_args: tuple[str, ...],
+) -> None:
+    """Run the install hook of each package just installed that declares one.
+
+    Parameter values already recorded in the prefix win: a re-run converges the
+    same external state instead of creating a second one, and a --param that
+    disagrees with the record is refused (uninstall first).
+    """
+    from cvcpkg.lifecycle import (
+        LifecycleError,
+        load_lifecycle,
+        parse_param_args,
+        read_state,
+        run_script,
+        write_state,
+    )
+
+    try:
+        given = parse_param_args(param_args, requested)
+        hooked = [
+            lc
+            for lc in (load_lifecycle(prefix_path, n) for n in dict.fromkeys(installed))
+            if lc is not None
+        ]
+        declared = {lc.package: {p.name for p in lc.params} for lc in hooked}
+        # Every --param must land somewhere: a typo must not be dropped silently.
+        for arg in param_args:
+            pkg, colon, key = arg.partition("=")[0].rpartition(":")
+            if colon and key not in declared.get(pkg, set()):
+                raise LifecycleError(f"{pkg} declares no lifecycle parameter {key!r}")
+            if not colon and not any(key in d for d in declared.values()):
+                raise LifecycleError(
+                    f"no package being installed declares a lifecycle parameter {key!r}"
+                )
+        for lc in hooked:
+            wanted = {
+                k: v for k, v in given.get(lc.package, {}).items() if k in declared[lc.package]
+            }
+            state = read_state(prefix_path, lc.package)
+            if state and state.get("params"):
+                recorded = {str(k): str(v) for k, v in state["params"].items()}
+                changed = {k: v for k, v in wanted.items() if recorded.get(k) != v}
+                if changed:
+                    raise LifecycleError(
+                        f"{lc.package} is already installed here with "
+                        + ", ".join(f"{k}={recorded.get(k)!r}" for k in sorted(changed))
+                        + "; uninstall it first to change "
+                        + ", ".join(sorted(changed))
+                    )
+                wanted = recorded
+            values = lc.resolve(wanted)
+            if lc.install is None:
+                write_state(prefix_path, lc.package, values, "installed")
+                continue
+            click.echo(
+                f"cvcpkg: running {lc.package}'s install hook ("
+                + ", ".join(f"{k}={v}" for k, v in values.items())
+                + ") ..."
+            )
+            # Recorded before the run, so a failed or interrupted hook can
+            # still be torn down by uninstall with the same values.
+            write_state(prefix_path, lc.package, values, "installing")
+            proc = run_script(prefix_path, lc, "install", values)
+            if proc.returncode != 0:
+                write_state(prefix_path, lc.package, values, "failed")
+                raise LifecycleError(
+                    f"{lc.package}'s install hook exited {proc.returncode}; its files are "
+                    f"installed and its parameters recorded.  Re-run the install to retry, "
+                    f"or `cvcpkg uninstall {lc.package} --prefix {prefix_path}` to clean up."
+                )
+            write_state(prefix_path, lc.package, values, "installed")
+            click.echo(f"cvcpkg: {lc.package}'s install hook finished")
+    except LifecycleError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def _root_resolution_hint() -> str:

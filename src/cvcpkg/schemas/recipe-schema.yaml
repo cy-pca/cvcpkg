@@ -42,6 +42,9 @@ properties:
   test:
     $ref: "#/$defs/test_block"
 
+  lifecycle:
+    $ref: "#/$defs/lifecycle_block"
+
   abi:
     $ref: "#/$defs/abi_block"
 
@@ -623,6 +626,41 @@ $defs:
           Archive format for this bundle. Omitted → per-target default (zip on
           windows, tar.gz everywhere else incl. any/noarch, wasm, cosmo). All are
           written deterministically; the consumer sniffs magic bytes.
+
+  lifecycle_block:
+    type: object
+    additionalProperties: false
+    description: >
+      Effects outside the prefix (see src/cvcpkg/lifecycle.py).  `install` runs
+      after `cvcpkg install` has put the package's files in place; `plan`
+      prints what `cvcpkg uninstall` would destroy (shown before it asks);
+      `uninstall` runs before the files are removed.  Each is a path relative
+      to the install prefix, so the scripts ship in the bundle.  They run under
+      bash with CVC_PREFIX, CVC_PACKAGE, CVC_LIFECYCLE_PHASE and one
+      CVC_PARAM_<NAME> per parameter.
+    properties:
+      params:
+        type: array
+        maxItems: 32
+        items:
+          type: object
+          additionalProperties: false
+          required: [name]
+          properties:
+            name:
+              type: string
+              pattern: "^[a-z][a-z0-9_]*$"
+            default:
+              type: [string, integer]
+              description: "Absent = required: install refuses without --param."
+            pattern:
+              type: string
+              description: "Regex the whole value must match (re.fullmatch)."
+            description:
+              type: string
+      install: { type: string, pattern: "^[^/]" }
+      plan: { type: string, pattern: "^[^/]" }
+      uninstall: { type: string, pattern: "^[^/]" }
 
   test_block:
     type: object
