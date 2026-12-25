@@ -1505,6 +1505,72 @@ class TestWindowsGap:
         assert gen._windows_gap(tmp_path, "widget", "311", meta) == []
 
 
+class TestNoWindowsAndSiteFiles:
+    """_NO_WINDOWS drops a pure column's Windows build (ansible-core cannot run
+    as a controller there); _SITE_FILES writes files beside the package in
+    site-packages (ansible-core's .pth naming the prefix's collections)."""
+
+    def _emit(self, tmp_path, base="widget", interp="311"):
+        m = _meta_sdist(kind="pure", wheels=PURE, deps=[], seed=True, build_requires=["setuptools"])
+        gen._emit_column(tmp_path, base, m, interp, {base: m}, {base: [interp]})
+        d = tmp_path / f"{base}-cp{interp}"
+        return (d / "recipe.yaml").read_text(encoding="utf-8"), d
+
+    def test_no_windows_drops_the_windows_build(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setitem(gen._NO_WINDOWS, "widget", "widget needs fcntl")
+        y, d = self._emit(tmp_path)
+        assert "- platform: any" in y
+        assert "- platform: windows" not in y
+        assert "Lib/site-packages" not in y
+        assert "# No Windows build: widget needs fcntl\n" in y
+        assert not (d / "build.ps1").exists()
+        # any-only == noarch: the script must not read CVC_PLATFORM.
+        sh = (d / "build.sh").read_text(encoding="utf-8")
+        assert "CVC_PLATFORM" not in "\n".join(
+            ln for ln in sh.splitlines() if not ln.lstrip().startswith("#")
+        )
+        assert "no-windows widget-cp311: widget needs fcntl" in capsys.readouterr().err
+
+    def test_site_files_are_written_and_declared(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(gen._NO_WINDOWS, "widget", "posix only")
+        monkeypatch.setitem(gen._SITE_FILES, "widget", ({"w.pth": "../../../share/w"}, "why"))
+        y, d = self._emit(tmp_path)
+        assert "- lib/python3.11/site-packages/w.pth\n" in y
+        sh = (d / "build.sh").read_text(encoding="utf-8")
+        assert "printf '%s\\n' '../../../share/w' > \"${_SITE}/w.pth\"" in sh
+        # After the install, before the import check.
+        assert sh.index("pip install") < sh.index("w.pth") < sh.index('cvc_python_check "')
+
+    def test_site_files_block_writes_into_the_columns_site_packages(self, tmp_path, monkeypatch):
+        import subprocess
+
+        monkeypatch.setitem(gen._SITE_FILES, "widget", ({"w.pth": "../../../share/w"}, "why"))
+        site = tmp_path / "lib" / "python3.13t" / "site-packages"
+        site.mkdir(parents=True)
+        env = {"CVC_INSTALL_DIR": str(tmp_path), "_PYMM": "3.13t", "PATH": "/usr/bin:/bin"}
+        subprocess.run(["bash", "-c", gen._site_files_block("widget")], env=env, check=True)
+        line = (site / "w.pth").read_text(encoding="utf-8")
+        assert line == "../../../share/w\n"
+        assert (site / line.strip()).resolve() == (tmp_path / "share" / "w").resolve()
+
+    def test_site_files_need_a_column_without_windows(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(gen._SITE_FILES, "widget", ({"w.pth": "x"}, "why"))
+        with pytest.raises(ValueError, match="no Windows build"):
+            self._emit(tmp_path)
+
+    def test_site_file_content_is_one_unquoted_line(self, monkeypatch):
+        monkeypatch.setitem(gen._SITE_FILES, "widget", ({"w.pth": "it's"}, "why"))
+        with pytest.raises(ValueError, match="no single quotes"):
+            gen._site_files_block("widget")
+
+    def test_ansible_core_pth_names_the_prefix_collections(self, tmp_path):
+        assert "ansible-core" in gen._NO_WINDOWS
+        files, _ = gen._SITE_FILES["ansible-core"]
+        line = files["cvcpkg-ansible-collections.pth"]
+        site = tmp_path / "lib" / "python3.12" / "site-packages"
+        assert (site / line).resolve() == (tmp_path / "share" / "ansible" / "collections").resolve()
+
+
 class TestUnbuildableSdist:
     """A published sdist that cannot build as shipped stays on its wheel."""
 
