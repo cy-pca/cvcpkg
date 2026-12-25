@@ -1,0 +1,76 @@
+schema_version: 1
+recipe:
+  name: ansible-freeipa
+  upstream_version: "1.18.0"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/freeipa/ansible-freeipa
+  license: GPL-3.0-or-later
+  tags: [infrastructure, ansible, ansible-collection, freeipa, identity]
+  description: >-
+    ansible-freeipa 1.18.0, the Ansible collection freeipa.ansible_freeipa:
+    modules for FreeIPA users, groups, hosts, host groups, HBAC and sudo rules
+    and the rest of the IPA API (ipauser, ipagroup, ipahostgroup, ipahbacrule,
+    ipasudorule, ...), plus roles that install servers, replicas and clients.
+    Upstream's Galaxy release tarball, unchanged, installed under
+    share/ansible/collections/ansible_collections/freeipa/ansible_freeipa/,
+    where an ansible-core-cpXXX column in the same prefix finds it with no
+    configuration, ansible-galaxy or network access. Install it together with
+    ansible-core (`cvcpkg install ansible-core-cp312 ansible-freeipa`). The
+    modules run on the managed IPA server or client with that machine's own
+    Python and IPA libraries.
+
+# The collection artifact Galaxy serves (`ansible-galaxy collection download
+# freeipa.ansible_freeipa:1.18.0` fetches the same file).  sha256 as Galaxy
+# publishes it in the version's artifact record (checked 2026-12-25); the
+# tarball's MANIFEST.json and FILES.json carry a sha256 for every file, which
+# test.sh checks with `ansible-galaxy collection verify --offline`.  A Galaxy
+# collection tarball has no top-level directory.
+source:
+  type: tarball
+  url: https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/freeipa-ansible_freeipa-1.18.0.tar.gz
+  sha256: "12ac2584d9db835ad727fa4ab67eb004a9066c7631a5d471b0c1f13bfa835169"
+  strip_components: 0
+
+patches: []
+
+# A collection is data for ansible-core, which is not a runtime edge: the
+# package serves every interpreter column (ansible-core-cp312, -cp313) from
+# one directory, and naming one column here would drag that interpreter into
+# a prefix built on another.  The test runs the collection under cp312.
+# meta/runtime.yml: requires_ansible >=2.14.0; MANIFEST.json: no collection
+# dependencies.
+depends:
+  build:
+    - name: ansible-core-cp312
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - share/ansible/collections/ansible_collections/freeipa/ansible_freeipa/
+    - share/licenses/ansible-freeipa/COPYING
+    - share/doc/ansible-freeipa/SOURCE
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Where ansible-core finds it"
+    description: >-
+      ansible-core scans sys.path for ansible_collections directories
+      (COLLECTIONS_SCAN_SYS_PATH, on by default), and each ansible-core-cpXXX
+      column ships a .pth that puts <prefix>/share/ansible/collections on its
+      sys.path, so `ansible-galaxy collection list` and playbooks see
+      freeipa.ansible_freeipa straight after install. To use only the prefix's
+      collections, set ANSIBLE_COLLECTIONS_PATH=<prefix>/share/ansible/collections;
+      configured paths (~/.ansible/collections by default) are searched before
+      sys.path.
