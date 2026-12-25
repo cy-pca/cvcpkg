@@ -1,0 +1,11 @@
+# One hour after the server's own freeipa-backup.timer (03:15 by default).
+[Unit]
+Description=Pull FreeIPA backups for deployment %i daily
+
+[Timer]
+OnCalendar=*-*-* 04:15:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

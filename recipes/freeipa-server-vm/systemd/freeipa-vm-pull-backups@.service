@@ -1,0 +1,9 @@
+# Controller side: copy new full backups off a deployment's server and encrypt
+# them here.  Install as a user unit (~/.config/systemd/user/), edit ExecStart's
+# path to your freeipa-vm, then: systemctl --user enable --now freeipa-vm-pull-backups@DEPLOYMENT.timer
+[Unit]
+Description=Pull FreeIPA backups for deployment %i (freeipa-vm)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/freeipa-vm pull-backups %i

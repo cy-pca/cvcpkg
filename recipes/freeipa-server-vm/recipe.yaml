@@ -1,0 +1,73 @@
+schema_version: 1
+recipe:
+  name: freeipa-server-vm
+  upstream_version: "0.1.0"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/cy-pca/cvcpkg/blob/master/docs/freeipa.md
+  license: MIT
+  tags: [infrastructure, identity, freeipa, incus, lxd, vm]
+  description: >-
+    freeipa-vm, a tool that instantiates a FreeIPA backend (the access
+    control for machines: SSH access, sudo and HBAC rules, host enrolment,
+    SSH keys) on any Incus or LXD host, local or reached over SSH. It
+    creates AlmaLinux 10 VMs from AlmaLinux's own GenericCloud image (pinned
+    by sha256) and runs an unattended ipa-server-install; adds replicas
+    (ipa-replica-install, joined with a one-time password); enrols Ubuntu,
+    Debian and RHEL-family clients; takes full backups off the server,
+    encrypted; rehearses a restore in an isolated network; serves LDAP
+    applications through read-only bind accounts over LDAPS; keeps its VMs
+    offline outside install windows; and deletes only what it created. The generated admin and Directory Manager passwords
+    stay on the controller (0600). Runbook: docs/freeipa.md.
+
+# Nothing to fetch at build time: the package is the tool's own scripts.  The
+# server image is fetched when a deployment is brought up, by the hypervisor
+# host, and checked against the sha256 pinned in images.env.
+source:
+  type: none
+
+patches: []
+
+# Run time, on the controller: bash, ssh, ssh-keygen, gpg (backups), and for an
+# LXD host genisoimage, mkisofs or xorriso; on the hypervisor host: incus or
+# lxc, curl, sha256sum, tar, xz, python3 (verify).  All from the OS.
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - bin/freeipa-vm
+    - share/freeipa-server-vm/lib/common.sh
+    - share/freeipa-server-vm/lib/host.sh
+    - share/freeipa-server-vm/lib/guest.sh
+    - share/freeipa-server-vm/lib/commands.sh
+    - share/freeipa-server-vm/guest/server-install.sh
+    - share/freeipa-server-vm/guest/replica-install.sh
+    - share/freeipa-server-vm/guest/client-install.sh
+    - share/freeipa-server-vm/guest/backup.sh
+    - share/freeipa-server-vm/guest/backup-schedule.sh
+    - share/freeipa-server-vm/guest/restore.sh
+    - share/freeipa-server-vm/guest/ldap-check.sh
+    - share/freeipa-server-vm/images.env
+    - share/freeipa-server-vm/lifecycle.yaml
+    - share/freeipa-server-vm/systemd/freeipa-vm-pull-backups@.service
+    - share/freeipa-server-vm/systemd/freeipa-vm-pull-backups@.timer
+    - libexec/freeipa-server-vm/common.sh
+    - libexec/freeipa-server-vm/install.sh
+    - libexec/freeipa-server-vm/plan.sh
+    - libexec/freeipa-server-vm/uninstall.sh
+    - share/doc/freeipa-server-vm/README.md
+    - share/licenses/freeipa-server-vm/LICENSE
+
+test:
+  script: test.sh

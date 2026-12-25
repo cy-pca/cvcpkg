@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# freeipa-vm: instantiate a FreeIPA backend on an Incus or LXD host.
+# Runs from an installed prefix (bin/ next to share/freeipa-server-vm/) or
+# straight from the recipe directory in a cvcpkg checkout.  See docs/freeipa.md.
+set -euo pipefail
+self=$(readlink -f "${BASH_SOURCE[0]}")
+here=$(dirname "$self")
+if [ -d "$here/../share/freeipa-server-vm/lib" ]; then
+    FREEIPA_VM_SHARE=$(cd "$here/../share/freeipa-server-vm" && pwd)
+else
+    FREEIPA_VM_SHARE=$(cd "$here/.." && pwd)
+fi
+export FREEIPA_VM_SHARE
+for f in common host guest commands; do
+    # shellcheck source=/dev/null
+    . "$FREEIPA_VM_SHARE/lib/$f.sh"
+done
+main "$@"
