@@ -42,7 +42,7 @@ unset DM_PASSWORD
 # rebuild elsewhere) the CA then cannot reach its own LDAP: map it to this one.
 if ! grep -q "^${IP}[[:space:]]\+$FQDN\([[:space:]]\|$\)" /etc/hosts; then
     log "pointing $FQDN at $IP in the restored /etc/hosts and restarting IPA"
-    sed -i "/[[:space:]]${FQDN//./\\.}\([[:space:]]\|\$\)/d" /etc/hosts
+    sed -i.orig "/[[:space:]]${FQDN//./\\.}\([[:space:]]\|\$\)/d" /etc/hosts && rm -f /etc/hosts.orig
     printf '%s %s %s\n' "$IP" "$FQDN" "${FQDN%%.*}" >>/etc/hosts
     ipactl restart >/dev/null 2>&1 || true
 fi

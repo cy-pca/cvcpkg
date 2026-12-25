@@ -51,12 +51,14 @@ fi
 log "user $CHECK_USER under $users, with memberOf:"
 out=$(ldapsearch -LLL -x -o ldif-wrap=no -H "$uri" -D "$BIND_DN" -y "$d/pw" -b "$users" "(uid=$CHECK_USER)" dn memberOf)
 printf '%s\n' "$out"
-mapfile -t member_of < <(sed -n 's/^memberOf: //p' <<<"$out")
-[ "${#member_of[@]}" -gt 0 ] || { log "FAIL: $CHECK_USER has no memberOf"; exit 1; }
+total=$(sed -n 's/^memberOf: //p' <<<"$out" | grep -c . || true)
+[ "$total" -gt 0 ] || { log "FAIL: $CHECK_USER has no memberOf"; exit 1; }
 n=0
-for g in "${member_of[@]}"; do
+while IFS= read -r g; do
     case "$g" in *",$groups") ;; *) continue ;; esac
-    ldapsearch -LLL -x -H "$uri" -D "$BIND_DN" -y "$d/pw" -b "$g" -s base "(objectClass=groupOfNames)" dn | grep -q '^dn:' \
-        && n=$((n + 1))
-done
-log "PASS: bound as $BIND_DN; $CHECK_USER is in ${#member_of[@]} group(s) by memberOf, $n of them groupOfNames entries under $groups"
+    if ldapsearch -LLL -x -H "$uri" -D "$BIND_DN" -y "$d/pw" -b "$g" -s base "(objectClass=groupOfNames)" dn \
+        </dev/null | grep -q '^dn:'; then
+        n=$((n + 1))
+    fi
+done < <(sed -n 's/^memberOf: //p' <<<"$out")
+log "PASS: bound as $BIND_DN; $CHECK_USER is in $total group(s) by memberOf, $n of them groupOfNames entries under $groups"

@@ -66,6 +66,8 @@ log "ipactl status:"
 ipactl status
 # The default 10 s per check is too short for Dogtag's checks on a busy host.
 hc=/etc/ipahealthcheck/ipahealthcheck.conf
-grep -q '^timeout' "$hc" 2>/dev/null || sed -i '/^\[default\]/a timeout = 60' "$hc"
+if ! grep -q '^timeout' "$hc" 2>/dev/null; then
+    sed -i.orig '/^\[default\]/a timeout = 60' "$hc" && rm -f "$hc.orig"
+fi
 log "ipa-healthcheck (failures only):"
 ipa-healthcheck --failures-only --output-type human || true

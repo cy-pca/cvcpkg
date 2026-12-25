@@ -31,16 +31,19 @@ host_sh() {
 cli() { cli_in "$@" </dev/null; }
 cli_in() {
     if [ -n "$HOST" ]; then
-        timeout "$CLI_TIMEOUT" ssh "${host_ssh_opts[@]}" "$HOST" "$(printf '%q ' "$CLI" "$@")"
+        with_timeout ssh "${host_ssh_opts[@]}" "$HOST" "$(printf '%q ' "$CLI" "$@")"
     else
-        timeout "$CLI_TIMEOUT" "$CLI" "$@"
+        with_timeout "$CLI" "$@"
     fi
+}
+# with_timeout CMD...: CLI_TIMEOUT seconds where timeout(1) exists (macOS has none).
+with_timeout() {
+    if command -v timeout >/dev/null 2>&1; then timeout "$CLI_TIMEOUT" "$@"; else "$@"; fi
 }
 
 # Project-scoped and cluster-aware variants.
 pcli() { cli "$@" --project "$PROJECT"; }
 pcli_in() { cli_in "$@" --project "$PROJECT"; }
-target_args() { [ -n "${TARGET:-}" ] && printf -- '--target\n%s\n' "$TARGET"; true; }
 
 detect_cli() {
     local c
@@ -375,11 +378,11 @@ create_vm() {
     fi
     log "creating VM $name ($fqdn, $ip, $cpu vCPU, $mem, $disk) from $image"
     local -a t=()
-    mapfile -t t < <(target_args)
+    if [ -n "${TARGET:-}" ]; then t=(--target "$TARGET"); fi
     local -a c=(-c limits.cpu="$cpu" -c limits.memory="$mem" -c user.cvcpkg.owner="$OWNER"
         -c user.freeipa-vm.deployment="$DEPLOYMENT")
     [ "$kind" = alma ] && c+=(-c security.secureboot=false)
-    pcli init "$image" "$name" --vm "${t[@]}" "${c[@]}" -d root,size="$disk" >/dev/null
+    pcli init "$image" "$name" --vm ${t[@]+"${t[@]}"} "${c[@]}" -d root,size="$disk" >/dev/null
     local -a nic=(nic network="$nic_net" name=eth0)
     [ -n "$ip" ] && nic+=(ipv4.address="$ip")
     # Incus can put an ACL on one NIC; LXD 5.0 only on a whole bridge (ensure_acl).

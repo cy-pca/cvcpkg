@@ -8,4 +8,4 @@ set -euo pipefail
 "$FREEIPA_VM" status "$DEPLOYMENT" >/dev/null 2>&1 || { log "no deployment $DEPLOYMENT; nothing to do"; exit 0; }
 extra=()
 [ "${CVC_PARAM_PURGE:-no}" != yes ] || extra+=(--purge)
-"$FREEIPA_VM" down "$DEPLOYMENT" --yes "${extra[@]}"
+"$FREEIPA_VM" down "$DEPLOYMENT" --yes ${extra[@]+"${extra[@]}"}

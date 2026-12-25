@@ -13,7 +13,11 @@ printf '%s\n' "$out" | tail -n 3 >&2
 dir=$(printf '%s\n' "$out" | sed -n 's|.*Backed up to /var/lib/ipa/backup/\(ipa-full-[^ ]*\).*|\1|p' | tail -n 1)
 [ -n "$dir" ] || { echo "could not find the backup directory in ipa-backup's output" >&2; exit 1; }
 cd /var/lib/ipa/backup
-# shellcheck disable=SC2012  # backup names are ipa-full-<date>
-mapfile -t old < <(ls -1d ipa-full-* 2>/dev/null | sort | head -n -"$KEEP")
-for d in "${old[@]}"; do rm -rf -- "$d"; done
+# Prune to the newest KEEP (names are ipa-full-<date>, so they sort by time).
+n=$(find . -maxdepth 1 -type d -name 'ipa-full-*' | wc -l)
+find . -maxdepth 1 -type d -name 'ipa-full-*' | sort | while IFS= read -r d; do
+    [ "$n" -gt "$KEEP" ] || continue
+    rm -rf -- "$d"
+    n=$((n - 1))
+done
 printf '%s\n' "$dir"

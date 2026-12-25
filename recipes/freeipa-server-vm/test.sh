@@ -45,9 +45,10 @@ export FREEIPA_VM_HOME="$T/state"
 # 3. init touches no host (--cli and --pool given, so nothing is detected)
 "$F" init t1 --domain ipa.example.test --subnet 10.20.30.0/24 --cli incus --pool p1 2>/dev/null
 D="$FREEIPA_VM_HOME/t1"
-[ "$(stat -c %a "$D/deployment.env")" = 600 ] || { echo "FAIL: deployment.env mode"; exit 1; }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+[ "$(mode "$D/deployment.env")" = 600 ] || { echo "FAIL: deployment.env mode"; exit 1; }
 for d in "$D" "$D/secrets"; do
-    [ "$(stat -c %a "$d")" = 700 ] || { echo "FAIL: $d mode"; exit 1; }
+    [ "$(mode "$d")" = 700 ] || { echo "FAIL: $d mode"; exit 1; }
 done
 [ -z "$(ls -A "$D/secrets/ssh")" ] || { echo "FAIL: init generated secrets"; exit 1; }
 grep -qx 'REALM=IPA.EXAMPLE.TEST' "$D/deployment.env" || { echo "FAIL: realm"; exit 1; }

@@ -106,7 +106,7 @@ cmd_init() {
         shift 2
     done
     [[ $domain =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || die "--domain: give a DNS domain with at least two labels"
-    [ -n "$realm" ] || realm=${domain^^}
+    [ -n "$realm" ] || realm=$(printf '%s' "$domain" | tr '[:lower:]' '[:upper:]')
     valid_name "$server" || die "--server: bad host name $server"
     [[ $dns =~ ^(yes|no)$ && $ca =~ ^(yes|no)$ ]] || die "--dns and --ca take yes or no"
     [ "$ca" = yes ] || [ -d "$certs" ] || die "--ca no needs --certs DIR (http.p12, dirsrv.p12, ca.crt, http.pin, dirsrv.pin)"
@@ -446,9 +446,10 @@ cmd_ssh() {
     load_deployment "$1"
     local name=${2:-$SERVER}
     shift 2 || shift
-    local -a o
-    mapfile -t o < <(guest_ssh_opts)
-    exec ssh "${o[@]/BatchMode=yes/BatchMode=no}" -t "root@$(vm_ip "$name")" "$@"
+    local -a o=()
+    local l
+    while IFS= read -r l; do o+=("${l/BatchMode=yes/BatchMode=no}"); done < <(guest_ssh_opts)
+    exec ssh "${o[@]}" -t "root@$(vm_ip "$name")" "$@"
 }
 
 # ── consumers ─────────────────────────────────────────────────────────────

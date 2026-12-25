@@ -23,8 +23,9 @@ guest_ssh() {
     shift
     ip=$(vm_ip "$name")
     [ -n "$ip" ] || die "no VM $name in deployment $DEPLOYMENT"
-    local -a o
-    mapfile -t o < <(guest_ssh_opts)
+    local -a o=()
+    local l
+    while IFS= read -r l; do o+=("$l"); done < <(guest_ssh_opts)
     ssh "${o[@]}" "root@$ip" "$@"
 }
 
@@ -37,7 +38,7 @@ target_ssh() {
         # FREEIPA_VM_TARGET_SSH_OPTS: extra ssh options for such machines (-i, -J, -o ...).
         local -a extra=()
         read -r -a extra <<<"${FREEIPA_VM_TARGET_SSH_OPTS:-}"
-        ssh "${extra[@]}" -o BatchMode=yes -o ConnectTimeout=20 "${t#ssh:}" sudo "$@"
+        ssh ${extra[@]+"${extra[@]}"} -o BatchMode=yes -o ConnectTimeout=20 "${t#ssh:}" sudo "$@"
     else
         guest_ssh "$t" "$@"
     fi
