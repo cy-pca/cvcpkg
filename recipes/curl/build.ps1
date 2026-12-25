@@ -1,10 +1,10 @@
 # recipes/curl/build.ps1 — build libcurl on Windows via CMake + MSVC.
 #
 # Uses OpenSSL as the TLS backend (matches Linux/macOS/BSD path) via
-# CVC_DEPS_PREFIX.  Optional compression backends (zlib, zstd, brotli)
-# and secondary transports (SSH2, HTTP/2, IDN2, PSL) are disabled to
-# match the minimal feature set of build.sh — libcurl-with-HTTPS is
-# enough to satisfy cmake's file(DOWNLOAD) and Qt6/network downstream.
+# CVC_DEPS_PREFIX, and zlib for gzip/deflate Content-Encoding, as build.sh's
+# libcurl has (its configure finds the system's libz).  The other compression
+# backends (zstd, brotli) and secondary transports (SSH2, HTTP/2, IDN2, PSL)
+# are disabled to match the minimal feature set of build.sh.
 $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . "$scriptDir\..\_common\env-windows.ps1"
@@ -15,7 +15,7 @@ $extra = @(
     '-DCURL_USE_LIBSSH2=OFF',
     '-DCURL_BROTLI=OFF',
     '-DCURL_ZSTD=OFF',
-    '-DCURL_ZLIB=OFF',
+    '-DCURL_ZLIB=ON',
     '-DUSE_NGHTTP2=OFF',
     '-DUSE_LIBIDN2=OFF',
     '-DCURL_DISABLE_LDAP=ON',
@@ -35,9 +35,12 @@ $extra = @(
     '-DBUILD_CURL_EXE=ON'
 )
 
-# Steer curl's CMake at the OpenSSL we built as a runtime dep.
+# Steer curl's CMake at the OpenSSL and zlib we built as runtime deps.
 if ($env:CVC_DEPS_PREFIX -and (Test-Path (Join-Path $env:CVC_DEPS_PREFIX 'include\openssl'))) {
     $extra += "-DOPENSSL_ROOT_DIR=$env:CVC_DEPS_PREFIX"
+}
+if ($env:CVC_DEPS_PREFIX -and (Test-Path (Join-Path $env:CVC_DEPS_PREFIX 'include\zlib.h'))) {
+    $extra += "-DZLIB_ROOT=$env:CVC_DEPS_PREFIX"
 }
 
 Invoke-CvcCMakeBuild $extra
