@@ -69,8 +69,9 @@ a FreeIPA domain anywhere with the `freeipa-server-vm` package (the
 
 ## Requirements
 
-**Controller:** bash, OpenSSH (`ssh`, `ssh-keygen`), `gpg` (backups); for an LXD host also
-`genisoimage`, `mkisofs` or `xorriso` (the cloud-init seed ISO).
+**Controller:** bash 3.2 or later (macOS's `/bin/bash` will do), OpenSSH (`ssh`, `ssh-keygen`),
+`python3`, `gpg` (backups), and `timeout(1)` if present (it bounds each incus/lxc call); for an LXD
+host also `genisoimage`, `mkisofs` or `xorriso` (the cloud-init seed ISO).
 
 **Host:** Incus (tested 7.8) or LXD (tested 5.0.13), a storage pool, `curl`, `sha256sum`, `tar`,
 `xz`, `python3`. A remote host's login shell must be bash. For a remote host, the controller's
