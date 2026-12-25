@@ -5,6 +5,12 @@
 # which libcurl reports), so the build log shows what the bundle can do. On
 # Windows it fails unless libz is among them: that build links cvcpkg's zlib
 # (build.ps1), and a libcurl without it decodes no gzip or deflate body.
+#
+# A host-delegated Windows cross build (CVC_WINHOST=1: a WSL builder whose host
+# ran build.ps1, docs/cvcpkg-builder-wsl-windows-cross.md) brings back Windows
+# binaries this side cannot run. There the check reads what libcurl was built
+# with instead: curl's CMake writes its features to libcurl.pc's
+# supported_features, and libcurl's DLL names zlib's DLL among its imports.
 set -euo pipefail
 
 : "${CVC_INSTALL_DIR:?CVC_INSTALL_DIR must be set}"
@@ -12,9 +18,20 @@ set -euo pipefail
 echo "-- curl smoke test (${CVC_PLATFORM:-native}) --"
 
 if [[ "${CVC_WINHOST:-}" == "1" ]]; then
-    # A host-delegated Windows cross build: the install tree holds Windows
-    # binaries this side cannot run.
-    echo "SKIP: Windows binaries built on a delegated host"
+    pc="${CVC_INSTALL_DIR}/lib/pkgconfig/libcurl.pc"
+    [[ -f "${pc}" ]] || { echo "FAIL: lib/pkgconfig/libcurl.pc not found"; exit 1; }
+    features="$(sed -n 's/^supported_features="\(.*\)"$/\1/p' "${pc}")"
+    echo "libcurl.pc supported_features: ${features}"
+    case " ${features} " in
+        *" libz "*) echo "OK: libz is among libcurl's features (libcurl.pc)" ;;
+        *) echo "FAIL: libcurl was built without libz (features: ${features})"; exit 1 ;;
+    esac
+    dll="$(compgen -G "${CVC_INSTALL_DIR}/bin/libcurl*.dll" | head -n 1 || true)"
+    [[ -n "${dll}" ]] || { echo "FAIL: bin/libcurl*.dll not found"; exit 1; }
+    grep -aqiE 'zlib[0-9d]*\.dll' "${dll}" \
+        || { echo "FAIL: ${dll##*/} imports no zlib DLL"; exit 1; }
+    echo "OK: ${dll##*/} imports zlib's DLL"
+    echo "-- curl smoke test passed (delegated Windows build, not run) --"
     exit 0
 fi
 
