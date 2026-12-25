@@ -5,9 +5,14 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
+
+if TYPE_CHECKING:
+    from cvcpkg.manifest import CatalogEntry, ComponentReq
 
 # ── Shared option decorators ────────────────────────────────────
 #
@@ -259,3 +264,81 @@ def resolve_token(explicit: str, server_url: str) -> str:
         return credentials.token_for(credentials.host_of(server_url))
     except Exception:
         return ""
+
+
+# `<name>-cp311` / `-cp312` / `-cp313` / `-cp313t`: one column per CPython
+# recipe (tools/gen_python_recipes.py).  Script-less library columns declare no
+# `provides: [<name>]`, so the bare name is no package at all.
+_PYTHON_COLUMN = re.compile(r"-cp(\d+)(t?)$")
+
+
+def _python_columns(
+    name: str, entries: list[CatalogEntry], org: str | None
+) -> dict[str, tuple[int, str]]:
+    """``{column: (cpython version, "t" when free-threaded)}`` for *name* in *entries*.
+
+    Only *org*'s columns count when *org* is set.
+    """
+    columns: dict[str, tuple[int, str]] = {}
+    for e in entries:
+        m = _PYTHON_COLUMN.search(e.name)
+        if m and e.name[: m.start()] == name and not (org and e.org != org):
+            columns[e.name] = (int(m.group(1)), m.group(2))
+    return columns
+
+
+def _python_column_hints(
+    unresolved: list[ComponentReq],
+    entries: list[CatalogEntry],
+    requested_org: dict[str, str],
+    installed: dict[str, str],
+    *,
+    command: str = "install",
+) -> dict[str, str]:
+    """``{name: hint}`` for each unresolved name with ``<name>-cpNN[t]`` columns.
+
+    The hint lists the columns *entries* (this platform tuple) has and gives
+    example ``cvcpkg <command>`` lines: the column of an interpreter already in
+    the prefix, else of the newest one with the GIL, and the column of the
+    interpreter the ``python3`` meta runs.  A name with no column is left out,
+    so its error stays as it was.  ``install`` and ``download`` share it.
+    """
+    from cvcpkg.semver import version_sort_key
+
+    python3 = [e for e in entries if e.name == "python3"]
+    python3_runs = ""
+    if python3:
+        newest = max(python3, key=lambda e: version_sort_key(e.version))
+        python3_runs = next(
+            (d.name for d in newest.required_deps if re.fullmatch(r"python\d+t?", d.name)), ""
+        )
+
+    hints: dict[str, str] = {}
+    for req in unresolved:
+        columns = _python_columns(req.name, entries, requested_org.get(req.name))
+        if not columns:
+            continue
+        order = sorted(columns, key=columns.__getitem__)
+        interp = {col: f"python{v}{t}" for col, (v, t) in columns.items()}
+        qual = f"{req.org}/" if req.org else ""
+        in_prefix = [col for col in order if interp[col] in installed]
+        if in_prefix:
+            example = in_prefix[-1]
+            why = f"{interp[example]} is already in this prefix"
+        else:
+            example = ([col for col in order if not columns[col][1]] or order)[-1]
+            why = f"{command}s {interp[example]} with it"
+        lines = [
+            f"  {req.name} is a Python library, published once per interpreter as "
+            f"{', '.join(order)}; no package is named {req.name} itself. "
+            f"{command.capitalize()} the column for your interpreter, e.g.:",
+            f"    cvcpkg {command} {qual}{example}{req.version}    ({why})",
+        ]
+        python3_col = next((col for col in order if interp[col] == python3_runs), "")
+        if python3_col:
+            lines.append(
+                f"    cvcpkg {command} python3 {qual}{python3_col}{req.version}    "
+                f"(for a bare python3, which runs {python3_runs})"
+            )
+        hints[req.name] = "\n".join(lines)
+    return hints
