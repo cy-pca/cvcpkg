@@ -1,0 +1,70 @@
+schema_version: 1
+recipe:
+  name: twemoji-colr
+  upstream_version: "0.7.0"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/mozilla/twemoji-colr
+  # The emoji art is Twemoji's, by Twitter, Inc. and other contributors,
+  # under CC-BY 4.0; Mozilla's build of it into a COLR font is Apache 2.0.
+  # Upstream's LICENSE.md, installed with the font, gives both.
+  license: "CC-BY-4.0 AND Apache-2.0"
+  tags: [fonts, data]
+  description: >-
+    Twemoji Mozilla 0.7.0: Mozilla's colour emoji font (COLR/CPAL layers)
+    built from the Twemoji 14 art. One TrueType file,
+    Twemoji.Mozilla.ttf, installed into
+    share/fonts/truetype/twemoji where the cvcpkg fontconfig (cvc.4+) finds
+    it; FreeType 2.10+ draws its colour layers.
+
+# One file, the release asset of v0.7.0
+# (https://github.com/mozilla/twemoji-colr/releases/tag/v0.7.0); upstream
+# publishes no archive. build.sh downloads it and checks it against the
+# url and sha256 below (prebuilt, as the whisper-cpp-model recipes do, so
+# cvcpkg itself does not try to extract it as a tarball). Building the font
+# from the SVGs needs Node, FontForge and grunt-webfonts, which cvcpkg does
+# not package; the release asset is upstream's build output, and a font is
+# platform-independent data.
+source:
+  type: prebuilt
+  url: https://github.com/mozilla/twemoji-colr/releases/download/v0.7.0/Twemoji.Mozilla.ttf
+  sha256: "6d90152ee0d29e82fe2a87793af5aa4b7ad13e6538360889e141e81ed299ee8e"
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    # noarch: one .ttf file and its licence, identical on every platform.
+    # Built once, installed everywhere (the same shape as liberation-fonts
+    # and ca-bundle).
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - share/fonts/truetype/twemoji/Twemoji.Mozilla.ttf
+    - share/doc/twemoji-colr/
+
+notes:
+  - title: "Discovery"
+    description: >-
+      fontconfig cvc.4 and later lists <prefix>/share/fonts in its
+      fonts.conf, so pango and cairo in the same prefix find the font with
+      no configuration; its family name is "Twemoji Mozilla". A program
+      that loads a font file directly (FreeType, Dear ImGui) finds it at
+      <prefix>/share/fonts/truetype/twemoji/Twemoji.Mozilla.ttf.
+  - title: "Attribution"
+    description: >-
+      The CC-BY 4.0 licence of the art asks for credit wherever the emoji
+      are shown or redistributed: "Twemoji graphics by Twitter, Inc. and
+      other contributors, licensed under CC-BY 4.0
+      (https://creativecommons.org/licenses/by/4.0/)". share/doc/twemoji-colr
+      holds upstream's LICENSE.md and a NOTICE with that line.
