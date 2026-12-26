@@ -1,0 +1,95 @@
+Create the server's TSI handshaker from a factory ref taken under mu_.
+
+With a certificate config fetcher, grpc_ssl_server_security_connector's
+add_handshakers() calls try_fetch_ssl_server_credentials(), which takes mu_ and,
+when the fetcher returns GRPC_SSL_CERTIFICATE_CONFIG_RELOAD_NEW, unrefs
+server_handshaker_factory_ and replaces it.  add_handshakers() then read
+server_handshaker_factory_ without mu_ to create the handshaker.  A port has one
+security connector for all its listening sockets (a host name with A and AAAA
+records, or grpc.expand_wildcard_addrs), and two sockets' accepts run on two
+threads, so one connection's reload could free the factory another had just
+read: a use-after-free (gpr_unref's "prior > 0" CHECK, a SEGV or a corrupted
+heap in a release build).  One socket's accepts are serial and never race.
+
+add_handshakers() now takes a ref to the factory under mu_, creates the
+handshaker from it (the handshaker takes a ref of its own), and drops it.  That
+needs tsi_ssl_server_handshaker_factory_ref(), the server twin of
+tsi_ssl_client_handshaker_factory_ref().  TlsServerSecurityConnector already
+creates its handshaker under its mu_.  Upstream master (2026-12) still reads the
+factory outside mu_.
+
+<grpc/credentials.h> defines CVCPKG_GRPC_SSL_SERVER_FETCHER_RELOAD_SAFE, so a
+program (libcvc's arisrv) can tell at compile time whether the gRPC it builds
+against has this.  reload-race/ is the test.
+
+--- a/include/grpc/credentials.h
++++ b/include/grpc/credentials.h
+@@ -430,6 +430,14 @@
+     grpc_ssl_client_certificate_request_type client_certificate_request,
+     grpc_ssl_server_certificate_config_callback cb, void* user_data);
+ 
++/** cvcpkg: defined where a fetcher's reload is safe on a port with several
++   listening sockets: the server creates each handshaker from a ref to the
++   handshaker factory taken under the security connector's lock
++   (server-reload-handshaker-factory.patch). Unpatched gRPC reads the factory
++   outside the lock, and two sockets' accepts during a reload can
++   use-after-free it. */
++#define CVCPKG_GRPC_SSL_SERVER_FETCHER_RELOAD_SAFE 1
++
+ /** Destroys a grpc_ssl_server_credentials_options object. */
+ GRPCAPI void grpc_ssl_server_credentials_options_destroy(
+     grpc_ssl_server_credentials_options* options);
+--- a/src/core/lib/security/security_connector/ssl/ssl_security_connector.cc
++++ b/src/core/lib/security/security_connector/ssl/ssl_security_connector.cc
+@@ -246,10 +246,21 @@
+                        grpc_core::HandshakeManager* handshake_mgr) override {
+     // Instantiate TSI handshaker.
+     try_fetch_ssl_server_credentials();
++    // cvcpkg: a fetch for a handshake on another thread (a connection on
++    // another listening socket of this port) can replace and unref
++    // server_handshaker_factory_ under mu_. Read it under mu_ and hold a ref
++    // until the handshaker, which takes its own, is created.
++    tsi_ssl_server_handshaker_factory* factory;
++    {
++      grpc_core::MutexLock lock(&mu_);
++      factory =
++          tsi_ssl_server_handshaker_factory_ref(server_handshaker_factory_);
++    }
+     tsi_handshaker* tsi_hs = nullptr;
+     tsi_result result = tsi_ssl_server_handshaker_factory_create_handshaker(
+-        server_handshaker_factory_, /*network_bio_buf_size=*/0,
++        factory, /*network_bio_buf_size=*/0,
+         /*ssl_bio_buf_size=*/0, &tsi_hs);
++    tsi_ssl_server_handshaker_factory_unref(factory);
+     if (result != TSI_OK) {
+       LOG(ERROR) << "Handshaker creation failed with error "
+                  << tsi_result_to_string(result);
+--- a/src/core/tsi/ssl_transport_security.cc
++++ b/src/core/tsi/ssl_transport_security.cc
+@@ -2045,6 +2045,13 @@
+                                    &factory->base, handshaker);
+ }
+ 
++tsi_ssl_server_handshaker_factory* tsi_ssl_server_handshaker_factory_ref(
++    tsi_ssl_server_handshaker_factory* server_factory) {
++  if (server_factory == nullptr) return nullptr;
++  return reinterpret_cast<tsi_ssl_server_handshaker_factory*>(
++      tsi_ssl_handshaker_factory_ref(&server_factory->base));
++}
++
+ void tsi_ssl_server_handshaker_factory_unref(
+     tsi_ssl_server_handshaker_factory* factory) {
+   if (factory == nullptr) return;
+--- a/src/core/tsi/ssl_transport_security.h
++++ b/src/core/tsi/ssl_transport_security.h
+@@ -394,6 +394,10 @@
+     tsi_ssl_server_handshaker_factory* factory, size_t network_bio_buf_size,
+     size_t ssl_bio_buf_size, tsi_handshaker** handshaker);
+ 
++// Increments reference count of the server handshaker factory.
++tsi_ssl_server_handshaker_factory* tsi_ssl_server_handshaker_factory_ref(
++    tsi_ssl_server_handshaker_factory* server_factory);
++
+ // Decrements reference count of the handshaker factory. Handshaker factory will
+ // be destroyed once no references exist.
+ void tsi_ssl_server_handshaker_factory_unref(
