@@ -120,6 +120,7 @@ All documentation lives under [`docs/`](docs/).
 - [Mutual exclusion](docs/mutual-exclusion.md) — `provides:` slots, `conflicts:`, file-overlap detection
 - [HaikuPorts integration](docs/haikuports-integration.md) — running cvcpkg on Haiku, `cvcpkg haiku draft-recipe`
 - [Firefox and geckodriver](docs/firefox.md) — `firefox-esr` (never published) and `geckodriver` for browser tests
+- [Ansible on the controller](docs/ansible.md) — `ansible-core-cpXXX`, collection packages (`ansible-freeipa`), offline use
 - [Contributing](docs/CONTRIBUTING.md)
 
 **Running a server / fleet**

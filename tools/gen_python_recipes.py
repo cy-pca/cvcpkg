@@ -261,6 +261,18 @@ _LEGACY_BUILD_REQ = ["setuptools", "wheel"]
 SCRIPT_PACKAGES = {
     "aioimaplib": ["imap-testing-server"],
     "alembic": ["alembic"],
+    "ansible-core": [
+        "ansible",
+        "ansible-config",
+        "ansible-console",
+        "ansible-doc",
+        "ansible-galaxy",
+        "ansible-inventory",
+        "ansible-playbook",
+        "ansible-pull",
+        "ansible-test",
+        "ansible-vault",
+    ],
     "autopep8": ["autopep8"],
     "black": ["black", "blackd"],
     "charset-normalizer": ["normalizer"],
@@ -2233,6 +2245,54 @@ SEED_PACKAGES = {
             "assert ET.fromstring('<a>b</a>').text == 'b'"
         ),
     },
+    # ── Ansible controller (FreeIPA policy as code) ─────────────────────────
+    # ansible-core only, not the `ansible` community bundle.  Collections are
+    # noarch recipes of their own under share/ansible/collections
+    # (recipes/ansible-freeipa), found through the column's .pth (_SITE_FILES).
+    # cryptography, jinja2, packaging and pyyaml are existing columns; no
+    # Windows build (_NO_WINDOWS).
+    "ansible-core": {
+        "version": "2.21.7",
+        "license": "GPL-3.0-or-later",
+        "deps": ["cryptography", "jinja2", "packaging", "pyyaml", "resolvelib"],
+        # 2.21 is the newest line that supports a Python 3.12 controller
+        # (requires-python >=3.12; 2.22 needs 3.13), and the generator does not
+        # read requires-python, so the cap keeps it off cp311.  cp313t would be
+        # pruned anyway: pyyaml and cryptography have no cp313t column.
+        "interpreters": ["312", "313"],
+        "files": ["ansible/", "ansible_test/", "ansible_core-*.dist-info/"],
+        # Offline and without ansible.cli, which exits at import unless the
+        # locale is UTF-8.  Vault exercises cryptography, from_yaml PyYAML, the
+        # resolver import resolvelib; the .pth must name this prefix's
+        # share/ansible/collections.
+        "check": (
+            "import os, ansible, ansible.release as r; "
+            "assert r.__version__ == '2.21.7', r.__version__; "
+            "import ansible.galaxy.dependency_resolution, ansible.template; "
+            "from ansible.parsing.vault import VaultLib, VaultSecret; "
+            "v = VaultLib([('default', VaultSecret(b'pw'))]); "
+            "assert v.decrypt(v.encrypt('s')) == b's'; "
+            "from ansible.parsing.utils.yaml import from_yaml; "
+            "assert from_yaml('a: [1]') == {'a': [1]}; "
+            "sp = os.path.dirname(os.path.dirname(ansible.__file__)); "
+            "ln = open(os.path.join(sp, 'cvcpkg-ansible-collections.pth')).read().strip(); "
+            "want = os.path.join(os.environ['CVC_INSTALL_DIR'], 'share/ansible/collections'); "
+            "assert os.path.realpath(os.path.join(sp, ln)) == os.path.realpath(want), ln"
+        ),
+    },
+    # ansible-galaxy's dependency resolver (ansible-core: >=0.8.0,<2.0.0).
+    "resolvelib": {
+        "version": "1.2.1",
+        "license": "ISC",
+        "deps": [],
+        "files": ["resolvelib/", "resolvelib-*.dist-info/"],
+        "check": (
+            "import resolvelib; "
+            "assert resolvelib.__version__ == '1.2.1', resolvelib.__version__; "
+            "from resolvelib import BaseReporter, Resolver; "
+            "from resolvelib.providers import AbstractProvider"
+        ),
+    },
 }
 
 # ── Hand-written column families the generated matrix may depend on ──────────
@@ -2733,6 +2793,52 @@ _SDIST_PRUNE: dict[str, tuple[list[str], str]] = {
     # does on Linux and macOS, in the system's search path (MuJoCo uses neither).
     "pyopengl": (["OpenGL/DLLS/*"], "prebuilt freeglut and GLE DLLs for Windows"),
 }
+
+# Pure packages that do not run on Windows, so their columns claim no Windows
+# build: base -> why.  A pure column otherwise gets one (see sdist_platforms),
+# and the import check would pass there while the tool cannot run.
+_NO_WINDOWS: dict[str, str] = {
+    # ansible.utils.display imports fcntl, termios and tty at module scope, so
+    # every ansible-* command fails on Windows; upstream supports POSIX
+    # controllers only.
+    "ansible-core": "ansible-core runs as a controller on POSIX systems only",
+}
+
+# Files written into a column's site-packages after the wheel is installed:
+# base -> ({file name: one line of content}, why).  POSIX only (no build.ps1
+# half), so a package listed here must also be in _NO_WINDOWS.  The names are
+# added to package.files.
+_SITE_FILES: dict[str, tuple[dict[str, str], str]] = {
+    # site.py adds a .pth line relative to the site-packages directory, so this
+    # puts <prefix>/share/ansible/collections on sys.path wherever the prefix
+    # is, and ansible-core finds the collections there (COLLECTIONS_SCAN_SYS_PATH
+    # is on by default).  Collection recipes (ansible-freeipa) are noarch and
+    # install into that directory once for every interpreter column.
+    "ansible-core": (
+        {"cvcpkg-ansible-collections.pth": "../../../share/ansible/collections"},
+        "ansible-core finds the prefix's collection packages through this .pth",
+    ),
+}
+
+
+def _site_files_block(base: str) -> str:
+    """The build-script lines writing _SITE_FILES' files for *base* ('' if none).
+
+    The contents are this file's own literals, never input, so they are spliced
+    in single-quoted."""
+    if base not in _SITE_FILES:
+        return ""
+    files, why = _SITE_FILES[base]
+    head = "# ── 4b. Files written beside the package in site-packages "
+    head += "─" * (78 - len(head)) + "\n"
+    text = f"{why} (_SITE_FILES in tools/gen_python_recipes.py)."
+    comment = textwrap.fill(text, width=78, initial_indent="# ", subsequent_indent="# ")
+    cmds = '_SITE="${CVC_INSTALL_DIR}/lib/python${_PYMM}/site-packages"\n'
+    for fname, line in sorted(files.items()):
+        if "'" in line or "\n" in line:
+            raise ValueError(f"_SITE_FILES[{base!r}][{fname!r}]: one line, no single quotes")
+        cmds += f"printf '%s\\n' '{line}' > \"${{_SITE}}/{fname}\"\n"
+    return f"{head}{comment}\n{cmds}\n"
 
 
 def _prune_block(base: str, shell: str) -> str:
@@ -3637,6 +3743,16 @@ def _emit_column(out, base, m, interp, meta, cols, extra_universe=frozenset()):
         if gap:
             plats = [(p, s) for p, s in plats if p != "windows"]
             print(f"  no-windows {name}: no Windows build for {', '.join(gap)}", file=sys.stderr)
+    if base in _NO_WINDOWS and any(p == "windows" for p, _ in plats):
+        plats = [(p, s) for p, s in plats if p != "windows"]
+        print(f"  no-windows {name}: {_NO_WINDOWS[base]}", file=sys.stderr)
+    if base in _SITE_FILES and (mode != "sdist" or any(p == "windows" for p, _ in plats)):
+        raise ValueError(f"_SITE_FILES[{base!r}] needs a from-source column with no Windows build")
+    if base in _NO_WINDOWS:
+        body += (
+            f"\n# No Windows build: {_NO_WINDOWS[base]}\n"
+            "# (_NO_WINDOWS in tools/gen_python_recipes.py)."
+        )
     env = ""
     if kind == "pure" and base in _PURE_BUILD_ENV:
         env = "      env:\n" + "".join(
@@ -3689,6 +3805,7 @@ def _emit_column(out, base, m, interp, meta, cols, extra_universe=frozenset()):
             meson_note=_MESON_NOTE if meson else "",
             meson_args="    -C setup-args=--wrap-mode=nofallback \\\n" if meson else "",
             prune_block=_prune_block(base, "sh"),
+            site_files_block=_site_files_block(base),
             # An any-only column (Windows dropped by _windows_gap) is a noarch
             # recipe in the strict sense: it builds once on whichever host claims
             # it, so it must not read CVC_PLATFORM (tests/unit/test_noarch_recipes).
@@ -3744,6 +3861,7 @@ def _files_globs(m, base, interp, windows: bool) -> list[str]:
         globs = [prefix + f for f in files]
     else:
         globs = [prefix + f"{_toppath(base)}/", prefix + "*.dist-info/"]
+    globs += [prefix + f for f in sorted(_SITE_FILES.get(base, ({}, ""))[0])]
     for script in SCRIPT_PACKAGES.get(base, ()):
         globs.append(f"bin/{script}")
     if windows:
@@ -3943,7 +4061,7 @@ echo "{name}: built $(basename "${{WHEEL}}")"
     --prefix "${{CVC_INSTALL_DIR}}" \\
     "${{WHEEL}}"
 
-# ── 5. Verify the staged package actually imports ──────────────────────────
+{site_files_block}# ── 5. Verify the staged package actually imports ──────────────────────────
 # Drop the build-prefix bridge first: the check must exercise the RUNTIME
 # closure, not accidentally import a build-only backend.
 unset PYTHONPATH
