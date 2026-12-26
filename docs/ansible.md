@@ -66,6 +66,16 @@ Nothing in this setup calls Galaxy. Each collection package's test runs
 `ansible-galaxy collection verify --offline`, which checks every installed file
 against the collection's own `FILES.json`.
 
+**`verify` and bytecode.** Python writes `__pycache__/` into a collection the
+first time Ansible imports something from it. ansible-doc does this with doc
+fragments, for example. `verify` then reports that directory as modified
+content. So a collection test sets `PYTHONDONTWRITEBYTECODE=1`, because the
+builder packs the tree after the test, and verifies last. `ansible-freeipa`
++cvc.1 shipped `plugins/doc_fragments/__pycache__/`, and +cvc.2 does not.
+`freeipa-vm policy` also runs Ansible without bytecode. To verify a
+collection that has been used, delete its `__pycache__` directories first,
+or run Ansible with `PYTHONDONTWRITEBYTECODE=1`.
+
 ## Tested
 
 On Ubuntu 24.04 (x86_64), 2026-12-25:
@@ -91,9 +101,10 @@ Write a noarch recipe like `recipes/ansible-freeipa`:
 2. `build.sh` copies the tree to
    `share/ansible/collections/ansible_collections/<ns>/<name>/`, all of it, so
    `collection verify` passes.
-3. `test.sh` runs with an `ansible-core-cpXXX` build dependency and
-   `ANSIBLE_COLLECTIONS_PATH` set to the install dir: `collection list`,
-   `collection verify --offline`, and `ansible-doc` of the modules you need.
+3. `test.sh` runs with an `ansible-core-cpXXX` build dependency,
+   `ANSIBLE_COLLECTIONS_PATH` set to the install dir and
+   `PYTHONDONTWRITEBYTECODE=1`. It runs `collection list` and `ansible-doc` of
+   the modules you need, then `collection verify --offline` last.
 4. A collection that depends on another (MANIFEST.json `dependencies`) gets a
    runtime edge on that collection's recipe.
 

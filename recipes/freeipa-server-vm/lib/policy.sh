@@ -104,10 +104,13 @@ policy_kdestroy() {
 }
 
 # policy_playbook RUN [ARGS...]: ansible-playbook policy/site.yml with RUN's config.
+# No bytecode: Python would write __pycache__ into the prefix's collection
+# (which `ansible-galaxy collection verify` then reports as modified) and next
+# to the lookup plugin.
 policy_playbook() {
     local run=$1
     shift
-    PATH="$ANSIBLE_BIN:$PATH" ANSIBLE_CONFIG="$run/ansible.cfg" \
+    PATH="$ANSIBLE_BIN:$PATH" ANSIBLE_CONFIG="$run/ansible.cfg" PYTHONDONTWRITEBYTECODE=1 \
         "$ANSIBLE_BIN/ansible-playbook" -e "@$run/vars.json" "$@" "$FREEIPA_VM_SHARE/policy/site.yml" </dev/null
 }
 

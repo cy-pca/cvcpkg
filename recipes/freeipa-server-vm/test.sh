@@ -83,7 +83,9 @@ fi
 command -v ansible-playbook >/dev/null 2>&1 \
     || { echo "FAIL: no ansible-playbook (ansible-core-cp312 is a build dependency)"; exit 1; }
 FREEIPA_VM_ANSIBLE_BIN=$(dirname "$(command -v ansible-playbook)")
-export FREEIPA_VM_ANSIBLE_BIN HOME="$T/home" TMPDIR="$T"
+# PYTHONDONTWRITEBYTECODE: the builder packs this tree after the test, so the
+# lookup plugin's __pycache__ must not be written into it.
+export FREEIPA_VM_ANSIBLE_BIN HOME="$T/home" TMPDIR="$T" PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$HOME"
 for loc in "${LC_ALL:-}" C.UTF-8 C.utf8 en_US.UTF-8; do   # ansible needs a UTF-8 locale
     [ -n "$loc" ] || continue
@@ -137,4 +139,7 @@ ANSIBLE_LOOKUP_PLUGINS="$S/policy/lookup_plugins" ansible-playbook -i localhost,
     -e policy_dir="$T/pol" "$T/render.yml" >"$T/out" 2>&1 || { cat "$T/out"; echo "FAIL: render"; exit 1; }
 grep -q "description={{ lookup('pipe'" "$T/out" || { cat "$T/out"; echo "FAIL: value not kept as text"; exit 1; }
 [ ! -e "$T/templated" ] || { echo "FAIL: a policy value was run as a template"; exit 1; }
+if [ -n "$(find "${CVC_INSTALL_DIR}" -name __pycache__ -print)" ]; then
+    echo "FAIL: the test left __pycache__ in the payload"; exit 1
+fi
 echo "PASS: freeipa-server-vm"
