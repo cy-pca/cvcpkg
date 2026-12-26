@@ -167,20 +167,49 @@ foreach ($e in $edits) {
 }
 [IO.File]::WriteAllText($rehash, $text)
 
-# The installed openssl.exe must report the fixed directories, and no file in
+# The installed openssl.exe must report the fixed OPENSSLDIR, and no file in
 # the package may name the build tree (PDBs record source and object paths
-# for the debugger, which is what they are for).
-$dirs = & (Join-Path $env:CVC_INSTALL_DIR 'bin\openssl.exe') version -d -e -m
+# for the debugger, which is what they are for).  The compiled-in ENGINESDIR
+# and MODULESDIR are the admin-only directories above, which a static
+# libcrypto uses.  A shared one uses the lib\engines-3 and lib\ossl-modules
+# beside the bin\ it is in, wherever the bundle is installed
+# (modules-dir-beside-libcrypto.patch): here the install tree's, and the
+# legacy provider must load from there.
+$openssl = Join-Path $env:CVC_INSTALL_DIR 'bin\openssl.exe'
+$savedModules = $env:OPENSSL_MODULES
+$savedEngines = $env:OPENSSL_ENGINES
+Remove-Item Env:OPENSSL_MODULES, Env:OPENSSL_ENGINES -ErrorAction SilentlyContinue
+$dirs = & $openssl version -d -e -m
 if ($LASTEXITCODE -ne 0) { throw "openssl: the installed openssl.exe does not run" }
 $dirs | ForEach-Object { Write-Host "openssl: $_" }
+$enginesDir = "$prefix\lib\engines-3"
+$modulesDir = "$prefix\lib\ossl-modules"
+if ($env:CVC_LINK -ne 'static') {
+    $inst = (Get-Item -LiteralPath $env:CVC_INSTALL_DIR).FullName.TrimEnd('\')
+    $modulesDir = "$inst\lib\ossl-modules"
+    if (-not (Test-Path -LiteralPath $modulesDir -PathType Container)) { throw "openssl: a shared build installed no $modulesDir" }
+    if (Test-Path -LiteralPath "$inst\lib\engines-3" -PathType Container) { $enginesDir = "$inst\lib\engines-3" }
+}
 $want = @(
     "OPENSSLDIR: `"$openssldir`"",
-    "ENGINESDIR: `"$prefix\lib\engines-3`"",
-    "MODULESDIR: `"$prefix\lib\ossl-modules`""
+    "ENGINESDIR: `"$enginesDir`"",
+    "MODULESDIR: `"$modulesDir`""
 )
 foreach ($w in $want) {
     if ($dirs -notcontains $w) { throw "openssl: expected '$w' from openssl version -d -e -m" }
 }
+if ($env:CVC_LINK -ne 'static') {
+    # MD4 is only in the legacy provider; MD4("abc") is from RFC 1320.
+    $abc = Join-Path $env:CVC_BUILD_DIR 'md4-abc.txt'
+    [IO.File]::WriteAllBytes($abc, [byte[]](97, 98, 99))
+    $md4 = & $openssl dgst -provider legacy -md4 $abc
+    if ($LASTEXITCODE -ne 0) { throw "openssl: the legacy provider does not load from $modulesDir" }
+    Write-Host "openssl: $md4"
+    if ("$md4" -notmatch 'a448017aaf21d8525fc10ae87aa6729d') { throw "openssl: MD4 from the legacy provider gave '$md4'" }
+    Remove-Item -LiteralPath $abc
+}
+if ($null -ne $savedModules) { $env:OPENSSL_MODULES = $savedModules }
+if ($null -ne $savedEngines) { $env:OPENSSL_ENGINES = $savedEngines }
 $buildRoots = @($env:CVC_INSTALL_DIR, $env:CVC_BUILD_DIR, $stage) | Where-Object { $_ } |
     ForEach-Object { $_.TrimEnd('\', '/') } | ForEach-Object { $_; $_ -replace '\\', '/'; $_ -replace '\\', '\\' }
 $leaks = Get-ChildItem -Recurse -File $env:CVC_INSTALL_DIR | Where-Object { $_.Extension -ne '.pdb' } | Where-Object {

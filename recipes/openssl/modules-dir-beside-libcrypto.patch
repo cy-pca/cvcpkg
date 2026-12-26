@@ -1,0 +1,212 @@
+--- a/crypto/defaults.c
++++ b/crypto/defaults.c
+@@ -137,6 +137,143 @@
+ }
+ #endif /* defined(_WIN32) && defined(OSSL_WINCTX) */
+ 
++#if !(defined(_WIN32) && defined(OSSL_WINCTX)) && !defined(OPENSSL_NO_DSO) \
++    && !defined(OPENSSL_NO_POSIX_IO)
++# define CVC_DIRS_BESIDE_LIBCRYPTO
++/*
++ * cvcpkg: find engines-3/ and ossl-modules/ beside the libcrypto that is
++ * running, not at the --prefix compiled in as ENGINESDIR and MODULESDIR.
++ *
++ * cvcpkg builds in a temporary install directory and unpacks the bundle into
++ * whatever prefix it is installed in, so the compiled-in directories name the
++ * builder's job directory (/tmp/cvcpkg-builder/cvcpkg-job-.../install/lib/
++ * ossl-modules), which does not exist where the library runs: the legacy
++ * provider never loaded, although <prefix>/lib/ossl-modules/legacy.so was
++ * there.  The shared library is <prefix>/lib/libcrypto.so.3 (libcrypto.3.dylib
++ * on macOS), beside lib/ossl-modules and lib/engines-3; on Windows it is
++ * <prefix>\bin\libcrypto-3-x64.dll, or the copy CPython's layout keeps in
++ * <prefix>\DLLs\, and they are under <prefix>\lib.
++ *
++ * Only a shared libcrypto is placed this way: the object holding this code
++ * must be named libcrypto*.  When libcrypto is linked statically that object
++ * is the program, which may be anywhere (/tmp too), so the compiled-in
++ * directories are kept.  A directory is used only if it exists, and it is in
++ * the library's own directory or, on Windows, in the lib\ beside its bin\ or
++ * DLLs\, so whoever can plant a module there can already replace the library.
++ * OPENSSL_MODULES, OPENSSL_ENGINES and OSSL_PROVIDER_set_default_search_path()
++ * still win: they are read before these functions are called.  Without DSO
++ * support (cvcpkg's wasm, wasi and cosmo builds) nothing is loaded from these
++ * directories and this is left out.
++ */
++# include <stdlib.h>
++# include <string.h>
++# include <sys/types.h>
++# include <sys/stat.h>
++# include <openssl/err.h>
++# include "internal/dso.h"
++
++# define CVC_DIR_MAX 4096
++# ifdef _WIN32
++#  define stat _stat                /* as crypto/conf/conf_def.c */
++#  define CVC_SEP "\\"
++# else
++#  define CVC_SEP "/"
++# endif
++
++static char cvc_enginesdir[CVC_DIR_MAX];
++static char cvc_modulesdir[CVC_DIR_MAX];
++static CRYPTO_ONCE cvc_dirs_init = CRYPTO_ONCE_STATIC_INIT;
++
++static int cvc_is_sep(char c)
++{
++# ifdef _WIN32
++    return c == '\\' || c == '/';
++# else
++    return c == '/';
++# endif
++}
++
++/* Set dst to the first headlen bytes of head followed by tail, if a directory. */
++static int cvc_try_dir(char *dst, const char *head, size_t headlen,
++                       const char *tail)
++{
++    size_t taillen = strlen(tail);
++    struct stat st;
++
++    if (headlen + taillen >= CVC_DIR_MAX)
++        return 0;
++    memcpy(dst, head, headlen);
++    memcpy(dst + headlen, tail, taillen + 1);
++    if (stat(dst, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR)
++        return 1;
++    dst[0] = '\0';
++    return 0;
++}
++
++DEFINE_RUN_ONCE_STATIC(cvc_dirs_setup)
++{
++    char *path = NULL;
++    const char *p, *base;
++    size_t dirlen, parentlen = 0;
++    int n;
++# ifndef _WIN32
++    char *real = NULL;
++# endif
++
++    /* The file this function is in (NULL: DSO_pathbyaddr's own address). */
++    ERR_set_mark();
++    n = DSO_pathbyaddr(NULL, NULL, 0);
++    if (n > 0 && (path = OPENSSL_malloc(n)) != NULL
++            && DSO_pathbyaddr(NULL, path, n) != n) {
++        OPENSSL_free(path);
++        path = NULL;
++    }
++    ERR_pop_to_mark();
++    if (path == NULL)
++        return 1;
++# ifdef _WIN32
++    p = path;
++# else
++    /* An absolute path with no symbolic links: the file's own directory. */
++    if ((real = realpath(path, NULL)) == NULL)
++        goto end;
++    p = real;
++# endif
++
++    base = p + strlen(p);
++    while (base > p && !cvc_is_sep(base[-1]))
++        base--;
++    if (base == p || strncmp(base, "libcrypto", 9) != 0)
++        goto end;
++    dirlen = (size_t)(base - p);              /* with its trailing separator */
++# ifdef _WIN32
++    {
++        const char *q = base - 1;
++
++        while (q > p && !cvc_is_sep(q[-1]))
++            q--;
++        if ((base - 1 - q == 3 && OPENSSL_strncasecmp(q, "bin", 3) == 0)
++                || (base - 1 - q == 4 && OPENSSL_strncasecmp(q, "DLLs", 4) == 0))
++            parentlen = (size_t)(q - p);      /* <prefix>\ */
++    }
++# endif
++
++    if (!cvc_try_dir(cvc_modulesdir, p, dirlen, "ossl-modules")
++            && parentlen > 0)
++        cvc_try_dir(cvc_modulesdir, p, parentlen, "lib" CVC_SEP "ossl-modules");
++    if (!cvc_try_dir(cvc_enginesdir, p, dirlen, "engines-3")
++            && parentlen > 0)
++        cvc_try_dir(cvc_enginesdir, p, parentlen, "lib" CVC_SEP "engines-3");
++
++ end:
++# ifndef _WIN32
++    free(real);
++# endif
++    OPENSSL_free(path);
++    return 1;
++}
++#endif /* CVC_DIRS_BESIDE_LIBCRYPTO */
++
+ /**
+  * @brief Get the directory where OpenSSL is installed.
+  *
+@@ -165,6 +302,10 @@
+         return NULL;
+     return (const char *)enginesdirptr;
+ #else
++# ifdef CVC_DIRS_BESIDE_LIBCRYPTO
++    if (RUN_ONCE(&cvc_dirs_init, cvc_dirs_setup) && cvc_enginesdir[0] != '\0')
++        return cvc_enginesdir;
++# endif
+     return ENGINESDIR;
+ #endif
+ }
+@@ -181,6 +322,10 @@
+         return NULL;
+     return (const char *)modulesdirptr;
+ #else
++# ifdef CVC_DIRS_BESIDE_LIBCRYPTO
++    if (RUN_ONCE(&cvc_dirs_init, cvc_dirs_setup) && cvc_modulesdir[0] != '\0')
++        return cvc_modulesdir;
++# endif
+     return MODULESDIR;
+ #endif
+ }
+--- a/crypto/cversion.c
++++ b/crypto/cversion.c
+@@ -74,6 +74,24 @@
+ # define TOSTR(x) #x
+ # define OSSL_WINCTX_STRING "OSSL_WINCTX: \"" ## TOSTR(OSSL_WINCTX) ## "\""
+ 
++#else
++/*
++ * cvcpkg: the engines and modules directories are found at run time beside
++ * libcrypto (crypto/defaults.c), so report those, not the build's.
++ */
++static char enginesdir[4096 + 15];
++static char modulesdir[4096 + 15];
++
++static CRYPTO_ONCE version_strings_once = CRYPTO_ONCE_STATIC_INIT;
++
++DEFINE_RUN_ONCE_STATIC(version_strings_setup)
++{
++    BIO_snprintf(enginesdir, sizeof(enginesdir), "ENGINESDIR: \"%s\"",
++                 ossl_get_enginesdir());
++    BIO_snprintf(modulesdir, sizeof(modulesdir), "MODULESDIR: \"%s\"",
++                 ossl_get_modulesdir());
++    return 1;
++}
+ #endif
+ 
+ const char *OpenSSL_version(int t)
+@@ -112,12 +130,16 @@
+ # endif
+     case OPENSSL_ENGINES_DIR:
+ # ifdef ENGINESDIR
++        if (RUN_ONCE(&version_strings_once, version_strings_setup))
++            return enginesdir;
+         return "ENGINESDIR: \"" ENGINESDIR "\"";
+ # else
+         return "ENGINESDIR: N/A";
+ # endif
+     case OPENSSL_MODULES_DIR:
+ # ifdef MODULESDIR
++        if (RUN_ONCE(&version_strings_once, version_strings_setup))
++            return modulesdir;
+         return "MODULESDIR: \"" MODULESDIR "\"";
+ # else
+         return "MODULESDIR: N/A";

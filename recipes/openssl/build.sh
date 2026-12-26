@@ -146,5 +146,58 @@ case "${CVC_PLATFORM}" in
         ;;
 esac
 
+# Providers and engines load from beside the running libcrypto
+# (modules-dir-beside-libcrypto.patch), not from the compiled-in
+# ${CVC_INSTALL_DIR}/lib/..., which is this job's temporary install dir.  Here
+# the two are the same path, so check from a copy of the tree elsewhere, the
+# way an installed prefix runs: `openssl version -m -e` must name the copy's
+# directories, the legacy provider must load from the copy with no
+# OPENSSL_MODULES set, and OPENSSL_MODULES must still win.  macOS's install
+# names are absolute until cvcpkg's packager rewrites them, so there
+# DYLD_LIBRARY_PATH makes the copy load its own libcrypto.  Not on Haiku
+# (bin/openssl has no run path there; the patch is applied but unchecked) or
+# OpenBSD (no loadable modules, above).
+case "${CVC_PLATFORM}" in
+    linux|freebsd|netbsd|macos)
+        if [[ "${CVC_LINK}" != "static" ]]; then
+            _copy="$(mktemp -d "${TMPDIR:-/tmp}/openssl-moved.XXXXXX")"
+            _copy="$(cd "${_copy}" && pwd -P)"
+            _m="${_copy}/prefix"
+            mkdir -p "${_m}"
+            cp -pR "${CVC_INSTALL_DIR}/bin" "${CVC_INSTALL_DIR}/lib" "${_m}/"
+            # The copy's openssl with the build's library paths and OpenSSL's
+            # own variables cleared (OPENSSL_MODULES=$_override if set), and
+            # no host openssl.cnf.
+            _moved_openssl() (
+                unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH \
+                    OPENSSL_MODULES OPENSSL_ENGINES
+                [[ "${CVC_PLATFORM}" == "macos" ]] && export DYLD_LIBRARY_PATH="${_m}/lib"
+                [[ -n "${_override:-}" ]] && export OPENSSL_MODULES="${_override}"
+                export OPENSSL_CONF=/dev/null
+                exec "${_m}/bin/openssl" "$@"
+            )
+            _fail() { echo "openssl build.sh: $*" >&2; exit 1; }
+            _dirs="$(_moved_openssl version -m -e)"
+            echo "${_dirs}"
+            grep -qxF "MODULESDIR: \"${_m}/lib/ossl-modules\"" <<<"${_dirs}" \
+                || _fail "a copy of the install tree reports '$(grep MODULESDIR <<<"${_dirs}")', not ${_m}/lib/ossl-modules"
+            if [[ -d "${_m}/lib/engines-3" ]]; then
+                grep -qxF "ENGINESDIR: \"${_m}/lib/engines-3\"" <<<"${_dirs}" \
+                    || _fail "a copy of the install tree reports '$(grep ENGINESDIR <<<"${_dirs}")', not ${_m}/lib/engines-3"
+            fi
+            # MD4 is only in the legacy provider; MD4("abc") is from RFC 1320.
+            _md4="$(printf abc | _moved_openssl dgst -provider legacy -md4)" \
+                || _fail "the legacy provider does not load from a copy of the install tree"
+            echo "${_md4}"
+            [[ "${_md4}" == *a448017aaf21d8525fc10ae87aa6729d* ]] || _fail "MD4 from the legacy provider gave '${_md4}'"
+            if _override="${_copy}/none" _moved_openssl list -providers -provider legacy >/dev/null 2>&1; then
+                _fail "OPENSSL_MODULES no longer overrides the directory beside libcrypto"
+            fi
+            rm -rf "${_copy}"
+            unset -f _moved_openssl _fail
+        fi
+        ;;
+esac
+
 # Ensure installed .pc/.cmake files are relocatable.
 cvc_rewrite_install_paths

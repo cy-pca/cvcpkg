@@ -58,7 +58,24 @@ recipe:
   # /etc/ssl nothing linking this libssl could verify a TLS peer there: cvcpkg's
   # curl, which cmake pulls into a build prefix, failed grpc's source downloads
   # with "(60) SSL certificate problem".  Other platforms rebuild unchanged.
-  cvc_revision: 13
+  #
+  # Bumped 13 -> 14: providers and engines load from the prefix the bundle is
+  # installed in.  MODULESDIR and ENGINESDIR were the builder's temporary
+  # install dir (/tmp/cvcpkg-builder/cvcpkg-job-.../install/lib/ossl-modules,
+  # also what `openssl version -m` printed), so the legacy provider never
+  # loaded outside the builder although <prefix>/lib/ossl-modules/legacy.so
+  # was there: cryptography warned "OpenSSL 3's legacy provider failed to
+  # load" on every import, so every ansible-* command did (cvcpkg#708).
+  # modules-dir-beside-libcrypto.patch finds both directories beside the
+  # shared libcrypto at run time (<libdir>/ossl-modules; on Windows the
+  # lib\ossl-modules beside the DLL's bin\, or DLLs\ for the copy a CPython
+  # bundle ships).  build.sh checks it from a copy of the install tree
+  # (linux, macOS, FreeBSD, NetBSD), build.ps1 in place, where the
+  # compiled-in dirs are the admin-only ones.  OPENSSLDIR stays the host's
+  # /etc/ssl (NetBSD /etc/openssl; Windows the admin-only default), on
+  # purpose: it holds the CA certificates.  Static builds keep the
+  # compiled-in dirs.
+  cvc_revision: 14
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -73,7 +90,13 @@ source:
   sha256: "002a2d6b30b58bf4bea46c43bdd96365aaf8daa6c428782aa4feee06da197df3"
   strip_components: 1
 
-patches: []
+patches:
+  # crypto/defaults.c: ossl_get_modulesdir()/ossl_get_enginesdir() return the
+  # ossl-modules/ and engines-3/ beside the running shared libcrypto when they
+  # exist, else the compiled-in MODULESDIR/ENGINESDIR; crypto/cversion.c makes
+  # `openssl version -m -e` report what is used.  Needs DSO support, so the
+  # wasm, wasi and cosmo builds (no-dso) compile as before.
+  - modules-dir-beside-libcrypto.patch
 
 depends:
   build:
