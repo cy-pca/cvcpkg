@@ -287,6 +287,7 @@ SCRIPT_PACKAGES = {
     "invoke": ["invoke", "inv"],
     "ipython": ["ipython", "ipython3"],
     "jmespath": ["jp.py"],
+    "markdown-it-py": ["markdown-it"],
     "mako": ["mako-render"],
     "pycodestyle": ["pycodestyle"],
     "pydicom": ["pydicom"],
@@ -2200,6 +2201,38 @@ SEED_PACKAGES = {
             "assert nb.dcim.devices.url == 'http://127.0.0.1:9/api/dcim/devices', "
             "nb.dcim.devices.url"
         ),
+    },
+    # ── kti-ops (KTI's operator tool) ────────────────────────────────────────
+    # rich draws its screens; markdown-it-py and mdurl are rich's dependencies.
+    # pygments is already a column.
+    "rich": {
+        "version": "15.0.0",
+        "license": "MIT",
+        "deps": ["markdown-it-py", "pygments"],
+        "files": ["rich/", "rich-*.dist-info/"],
+        # Render to memory: no terminal needed.
+        "check": (
+            "import io, rich.console; "
+            "c = rich.console.Console(file=io.StringIO(), width=40, color_system=None); "
+            "c.print('[bold]ok[/bold]'); assert c.file.getvalue().strip() == 'ok', c.file.getvalue()"
+        ),
+    },
+    "markdown-it-py": {
+        "version": "4.4.0",
+        "license": "MIT",
+        "deps": ["mdurl"],
+        "files": ["markdown_it/", "markdown_it_py-*.dist-info/"],
+        "check": (
+            "import markdown_it; "
+            "assert markdown_it.MarkdownIt().render('# x').startswith('<h1>x</h1>')"
+        ),
+    },
+    "mdurl": {
+        "version": "0.1.2",
+        "license": "MIT",
+        "deps": [],
+        "files": ["mdurl/", "mdurl-*.dist-info/"],
+        "check": "import mdurl; assert mdurl.parse('https://a.example/c').hostname == 'a.example'",
     },
     "openpyxl": {
         "version": "3.1.5",
