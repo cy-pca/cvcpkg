@@ -1,0 +1,135 @@
+{
+ "release": "26.7",
+ "repos": {
+  "core": {
+   "commit": "821598263289e177b40971600f06f5a91d9faef3",
+   "sha256": "5824bcaee9bbe30ecfefc16117f0393aebf3ccc3621d50a7c92deb9677926344",
+   "size": 12850337,
+   "license": "BSD-2-Clause"
+  },
+  "ports": {
+   "commit": "77a853b157a3afb62db0d28200894f072d0f7c95",
+   "sha256": "16310da848cc4dc56f9d26647658a10da16a3a2a72ee51f53d6ba417e9c6c73b",
+   "size": 103972515,
+   "license": "BSD-2-Clause"
+  }
+ },
+ "ports": [
+  {
+   "origin": "archivers/php85-zlib",
+   "distinfo_origin": "lang/php85",
+   "pkgname": "php85-zlib",
+   "pkgversion": "8.5.8",
+   "portversion": "8.5.8",
+   "license": [
+    "PHP301"
+   ],
+   "in_image": true,
+   "distfiles": [
+    {
+     "path": "php-8.5.8.tar.xz",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "size": 13000000,
+     "urls": [
+      "https://www.php.net/distributions/php-8.5.8.tar.xz"
+     ]
+    }
+   ]
+  },
+  {
+   "origin": "lang/php85",
+   "pkgname": "php85",
+   "pkgversion": "8.5.8",
+   "portversion": "8.5.8",
+   "license": [
+    "PHP301"
+   ],
+   "license_comb": "single",
+   "in_image": true,
+   "www": "https://www.php.net/",
+   "distfiles": [
+    {
+     "path": "php-8.5.8.tar.xz",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "size": 13000000,
+     "urls": [
+      "https://www.php.net/distributions/php-8.5.8.tar.xz",
+      "https://distcache.freebsd.org/ports-distfiles/php-8.5.8.tar.xz"
+     ]
+    }
+   ]
+  },
+  {
+   "origin": "textproc/php85-xml",
+   "distinfo_origin": "lang/php85",
+   "pkgname": "php85-xml",
+   "pkgversion": "8.5.8",
+   "portversion": "8.5.8",
+   "license": [
+    "PHP301"
+   ],
+   "in_image": true,
+   "distfiles": [
+    {
+     "path": "php-8.5.8.tar.xz",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "size": 13000000,
+     "urls": [
+      "https://www.php.net/distributions/php-8.5.8.tar.xz"
+     ]
+    }
+   ]
+  },
+  {
+   "origin": "devel/py-setuptools",
+   "pkgname": "py313-setuptools",
+   "pkgversion": "80.9.0",
+   "portversion": "80.9.0",
+   "license": [
+    "MIT"
+   ],
+   "in_image": false,
+   "distfiles": [
+    {
+     "path": "setuptools-80.9.0.tar.gz",
+     "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+     "size": 1300000,
+     "urls": [
+      "https://files.pythonhosted.org/packages/source/s/setuptools/setuptools-80.9.0.tar.gz"
+     ]
+    }
+   ]
+  },
+  {
+   "origin": "security/p5-Net-SSLeay",
+   "pkgname": "p5-Net-SSLeay",
+   "pkgversion": "1.94_1",
+   "portversion": "1.94",
+   "license": [
+    "ART10",
+    "GPLv1+"
+   ],
+   "license_comb": "dual",
+   "in_image": true,
+   "distfiles": [
+    {
+     "path": "Net-SSLeay-1.94.tar.gz",
+     "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+     "size": 500000,
+     "urls": [
+      "https://cpan.metacpan.org/authors/id/C/CH/CHRISN/Net-SSLeay-1.94.tar.gz"
+     ]
+    }
+   ]
+  },
+  {
+   "origin": "opnsense/cpustats",
+   "pkgname": "cpustats",
+   "pkgversion": "0.1",
+   "portversion": "0.1",
+   "license": [],
+   "in_image": true,
+   "distfiles": []
+  }
+ ]
+}

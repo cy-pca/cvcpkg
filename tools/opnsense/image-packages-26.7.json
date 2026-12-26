@@ -1,0 +1,1951 @@
+{
+ "packages": [
+  {
+   "origin": "audio/beep",
+   "name": "beep",
+   "version": "1.0_2",
+   "license": "BSD4CLAUSE",
+   "flatsize": 8898,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/boost-libs",
+   "name": "boost-libs",
+   "version": "1.89.0_2",
+   "license": "BSL",
+   "flatsize": 200056047,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "archivers/brotli",
+   "name": "brotli",
+   "version": "1.2.0,1",
+   "license": "MIT",
+   "flatsize": 972302,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/ca_root_nss",
+   "name": "ca_root_nss",
+   "version": "3.124",
+   "license": "MPL20",
+   "flatsize": 645875,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net-mgmt/choparp",
+   "name": "choparp",
+   "version": "20150613_1",
+   "license": "BSD3CLAUSE",
+   "flatsize": 13727,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/colordiff",
+   "name": "colordiff",
+   "version": "1.0.22",
+   "license": "GPLv2+",
+   "flatsize": 43698,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "sysutils/cpdup",
+   "name": "cpdup",
+   "version": "1.22_1",
+   "license": "BSD2CLAUSE",
+   "flatsize": 63281,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/cpustats",
+   "name": "cpustats",
+   "version": "0.1",
+   "license": "",
+   "flatsize": 6848,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "ftp/curl",
+   "name": "curl",
+   "version": "8.21.0",
+   "license": "MIT",
+   "flatsize": 4237470,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/cyrus-sasl2",
+   "name": "cyrus-sasl",
+   "version": "2.1.28_5",
+   "license": "BSD4CLAUSE",
+   "flatsize": 1605432,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/cyrus-sasl2-gssapi",
+   "name": "cyrus-sasl-gssapi",
+   "version": "2.1.28",
+   "license": "BSD4CLAUSE",
+   "flatsize": 149399,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/dhcp6c",
+   "name": "dhcp6c",
+   "version": "20260122",
+   "license": "BSD3CLAUSE",
+   "flatsize": 157006,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/dhcrelay",
+   "name": "dhcrelay",
+   "version": "1.0",
+   "license": "BSD3CLAUSE",
+   "flatsize": 66853,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/dnsmasq",
+   "name": "dnsmasq",
+   "version": "2.93,1",
+   "license": "GPLv2",
+   "flatsize": 573428,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/dpinger",
+   "name": "dpinger",
+   "version": "3.4",
+   "license": "BSD2CLAUSE",
+   "flatsize": 25103,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/easy-rsa",
+   "name": "easy-rsa",
+   "version": "3.2.6,1",
+   "license": "GPLv2",
+   "flatsize": 233245,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/expat2",
+   "name": "expat",
+   "version": "2.8.2",
+   "license": "MIT",
+   "flatsize": 293714,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/filterlog",
+   "name": "filterlog",
+   "version": "0.8",
+   "license": "BSD3CLAUSE",
+   "flatsize": 19250,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "sysutils/flock",
+   "name": "flock",
+   "version": "2.37.2_1",
+   "license": "GPLv2",
+   "flatsize": 55036,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net-mgmt/flowd",
+   "name": "flowd",
+   "version": "0.9.1_5",
+   "license": "BSD2CLAUSE, BSD3CLAUSE, MIT",
+   "flatsize": 322312,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/gettext-runtime",
+   "name": "gettext-runtime",
+   "version": "1.0_1",
+   "license": "GPLv3+, LGPL21+",
+   "flatsize": 1856893,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/glib20",
+   "name": "glib",
+   "version": "2.86.4,2",
+   "license": "LGPL20",
+   "flatsize": 30762566,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "math/gmp",
+   "name": "gmp",
+   "version": "6.3.0",
+   "license": "LGPL3",
+   "flatsize": 2566384,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/hostapd",
+   "name": "hostapd",
+   "version": "2.11_3",
+   "license": "BSD3CLAUSE",
+   "flatsize": 699901,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/hostwatch",
+   "name": "hostwatch",
+   "version": "1.0.13",
+   "license": "BSD2CLAUSE",
+   "flatsize": 3161008,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/hyperscan",
+   "name": "hyperscan",
+   "version": "5.4.2",
+   "license": "BSD3CLAUSE",
+   "flatsize": 19462042,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/icu",
+   "name": "icu",
+   "version": "76.1,1",
+   "license": "ICU",
+   "flatsize": 57025291,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/ifinfo",
+   "name": "ifinfo",
+   "version": "13.0_1",
+   "license": "MIT",
+   "flatsize": 13123,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net-mgmt/iftop",
+   "name": "iftop",
+   "version": "1.0.p4_1",
+   "license": "GPLv2",
+   "flatsize": 91299,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "print/indexinfo",
+   "name": "indexinfo",
+   "version": "0.3.1_1",
+   "license": "BSD2CLAUSE",
+   "flatsize": 11766,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/ivykis",
+   "name": "ivykis",
+   "version": "0.43.2_1",
+   "license": "LGPL21",
+   "flatsize": 242565,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/jansson",
+   "name": "jansson",
+   "version": "2.15.1",
+   "license": "MIT",
+   "flatsize": 142015,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/jq",
+   "name": "jq",
+   "version": "1.8.2",
+   "license": "MIT",
+   "flatsize": 1249457,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/json-c",
+   "name": "json-c",
+   "version": "0.18",
+   "license": "MIT",
+   "flatsize": 337233,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/kea",
+   "name": "kea",
+   "version": "3.0.3",
+   "license": "MPL20",
+   "flatsize": 30006439,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/krb5",
+   "name": "krb5",
+   "version": "1.22.2_2",
+   "license": "MIT",
+   "flatsize": 4050788,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "dns/ldns",
+   "name": "ldns",
+   "version": "1.9.2",
+   "license": "BSD3CLAUSE",
+   "flatsize": 2671564,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/libcbor",
+   "name": "libcbor",
+   "version": "0.14.0",
+   "license": "MIT",
+   "flatsize": 316519,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/libedit",
+   "name": "libedit",
+   "version": "3.1.20260512,1",
+   "license": "BSD2CLAUSE",
+   "flatsize": 638247,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/libevent",
+   "name": "libevent",
+   "version": "2.1.13",
+   "license": "BSD3CLAUSE",
+   "flatsize": 2319206,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/libffi",
+   "name": "libffi",
+   "version": "3.6.0",
+   "license": "MIT",
+   "flatsize": 180639,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/libfido2",
+   "name": "libfido2",
+   "version": "1.17.0",
+   "license": "BSD2CLAUSE",
+   "flatsize": 918200,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "converters/libiconv",
+   "name": "libiconv",
+   "version": "1.18_1",
+   "license": "GPLv3",
+   "flatsize": 3613296,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "dns/libidn2",
+   "name": "libidn2",
+   "version": "2.3.8",
+   "license": "GPLv3",
+   "flatsize": 646660,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/libltdl",
+   "name": "libltdl",
+   "version": "2.5.4",
+   "license": "LGPL21",
+   "flatsize": 148930,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "archivers/liblz4",
+   "name": "liblz4",
+   "version": "1.10.0_2,1",
+   "license": "BSD2CLAUSE, GPLv2",
+   "flatsize": 781282,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/libmcrypt",
+   "name": "libmcrypt",
+   "version": "2.5.8_4",
+   "license": "LGPL21+",
+   "flatsize": 698825,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/libnet",
+   "name": "libnet",
+   "version": "1.3,1",
+   "license": "BSD2CLAUSE",
+   "flatsize": 539580,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/libnghttp2",
+   "name": "libnghttp2",
+   "version": "1.69.0",
+   "license": "MIT",
+   "flatsize": 791215,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/libpfctl",
+   "name": "libpfctl",
+   "version": "0.17",
+   "license": "BSD2CLAUSE",
+   "flatsize": 113138,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "dns/libpsl",
+   "name": "libpsl",
+   "version": "0.21.5_2",
+   "license": "MIT",
+   "flatsize": 169767,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/libsodium",
+   "name": "libsodium",
+   "version": "1.0.22",
+   "license": "ISCL",
+   "flatsize": 1695971,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/libucl",
+   "name": "libucl",
+   "version": "0.9.4",
+   "license": "BSD2CLAUSE",
+   "flatsize": 553681,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/libunistring",
+   "name": "libunistring",
+   "version": "1.4.2",
+   "license": "GFDL, GPLv2, LGPL3+",
+   "flatsize": 2800939,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "misc/libuuid",
+   "name": "libuuid",
+   "version": "2.42.2",
+   "license": "BSD3CLAUSE",
+   "flatsize": 127291,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/libxml2",
+   "name": "libxml2",
+   "version": "2.15.3",
+   "license": "MIT",
+   "flatsize": 3888351,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/libyaml",
+   "name": "libyaml",
+   "version": "0.2.5",
+   "license": "MIT",
+   "flatsize": 380834,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/lighttpd",
+   "name": "lighttpd",
+   "version": "1.4.85",
+   "license": "BSD3CLAUSE",
+   "flatsize": 945501,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/log4cplus",
+   "name": "log4cplus",
+   "version": "2.1.2",
+   "license": "APACHE20",
+   "flatsize": 1087600,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "lang/lua54",
+   "name": "lua54",
+   "version": "5.4.8",
+   "license": "MIT",
+   "flatsize": 1382155,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "archivers/lzo2",
+   "name": "lzo2",
+   "version": "2.10_2",
+   "license": "GPLv2",
+   "flatsize": 833856,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "sysutils/monit",
+   "name": "monit",
+   "version": "5.35.2",
+   "license": "AGPLv3",
+   "flatsize": 878433,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/mpd5",
+   "name": "mpd5",
+   "version": "5.9_19",
+   "license": "BSD3CLAUSE",
+   "flatsize": 831063,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "math/mpdecimal",
+   "name": "mpdecimal",
+   "version": "4.0.1",
+   "license": "BSD2CLAUSE",
+   "flatsize": 747472,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/nettle",
+   "name": "nettle",
+   "version": "3.10.2",
+   "license": "LGPL3, GPLv2+",
+   "flatsize": 6986288,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/nspr",
+   "name": "nspr",
+   "version": "4.39",
+   "license": "MPL20",
+   "flatsize": 1378124,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/nss",
+   "name": "nss",
+   "version": "3.124",
+   "license": "MPL20",
+   "flatsize": 9775931,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/ntp",
+   "name": "ntp",
+   "version": "4.2.8p18_5",
+   "license": "",
+   "flatsize": 1792775,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/oniguruma",
+   "name": "oniguruma",
+   "version": "6.9.10",
+   "license": "BSD2CLAUSE",
+   "flatsize": 720521,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/openldap26-client",
+   "name": "openldap26-client",
+   "version": "2.6.13",
+   "license": "OPENLDAP",
+   "flatsize": 2723617,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/openssh-portable",
+   "name": "openssh-portable",
+   "version": "10.3.p1,1",
+   "license": "OPENSSH",
+   "flatsize": 6677994,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/openssl35",
+   "name": "openssl35",
+   "version": "3.5.7",
+   "license": "APACHE20",
+   "flatsize": 29669521,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/openvpn",
+   "name": "openvpn",
+   "version": "2.7.5",
+   "license": "GPLv2",
+   "flatsize": 1054884,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/opnsense",
+   "name": "opnsense",
+   "version": "26.7",
+   "license": "BSD2CLAUSE",
+   "flatsize": 37094671,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/installer",
+   "name": "opnsense-installer",
+   "version": "26.7",
+   "license": "BSD2CLAUSE",
+   "flatsize": 91251,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/lang",
+   "name": "opnsense-lang",
+   "version": "26.1.7",
+   "license": "BSD2CLAUSE",
+   "flatsize": 20487864,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/update",
+   "name": "opnsense-update",
+   "version": "26.7",
+   "license": "BSD2CLAUSE",
+   "flatsize": 92019,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/pam",
+   "name": "pam_opnsense",
+   "version": "24.1",
+   "license": "BSD2CLAUSE",
+   "flatsize": 20889,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/pcre2",
+   "name": "pcre2",
+   "version": "10.47_1",
+   "license": "BSD3CLAUSE",
+   "flatsize": 6307303,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "lang/perl5.42",
+   "name": "perl5",
+   "version": "5.42.2",
+   "license": "ART10, GPLv1+",
+   "flatsize": 65392280,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "sysutils/pftop",
+   "name": "pftop",
+   "version": "0.13",
+   "license": "BSD2CLAUSE",
+   "flatsize": 157978,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "lang/php85",
+   "name": "php85",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 62412042,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/php85-ctype",
+   "name": "php85-ctype",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 19596,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "ftp/php85-curl",
+   "name": "php85-curl",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 225120,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/php85-dom",
+   "name": "php85-dom",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 748033,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/php85-filter",
+   "name": "php85-filter",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 76133,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/php85-gettext",
+   "name": "php85-gettext",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 24944,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/php85-ldap",
+   "name": "php85-ldap",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 143872,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "converters/php85-mbstring",
+   "name": "php85-mbstring",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 3925038,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/php85-pcntl",
+   "name": "php85-pcntl",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 84610,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "databases/php85-pdo",
+   "name": "php85-pdo",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 213977,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/pear",
+   "name": "php85-pear",
+   "version": "1.10.18",
+   "license": "PHP301",
+   "flatsize": 1929500,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/pear-Crypt_CHAP",
+   "name": "php85-pear-Crypt_CHAP",
+   "version": "1.5.0_1",
+   "license": "BSD3CLAUSE",
+   "flatsize": 20014,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/pecl-mcrypt",
+   "name": "php85-pecl-mcrypt",
+   "version": "1.0.7",
+   "license": "PHP301",
+   "flatsize": 50927,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/pecl-radius",
+   "name": "php85-pecl-radius",
+   "version": "1.4.0b1_4",
+   "license": "BSD3CLAUSE",
+   "flatsize": 95123,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/phalcon",
+   "name": "php85-phalcon",
+   "version": "5.16.0",
+   "license": "BSD3CLAUSE",
+   "flatsize": 13750412,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/phpseclib",
+   "name": "php85-phpseclib",
+   "version": "3.0.55",
+   "license": "MIT",
+   "flatsize": 2130294,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/php85-session",
+   "name": "php85-session",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 138499,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/php85-simplexml",
+   "name": "php85-simplexml",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 73345,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/php85-sockets",
+   "name": "php85-sockets",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 181017,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "databases/php85-sqlite3",
+   "name": "php85-sqlite3",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 112327,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/php85-xml",
+   "name": "php85-xml",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 87931,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "archivers/php85-zlib",
+   "name": "php85-zlib",
+   "version": "8.5.8",
+   "license": "PHP301",
+   "flatsize": 69884,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/pkcs11-helper",
+   "name": "pkcs11-helper",
+   "version": "1.31.0",
+   "license": "BSD3CLAUSE, GPLv2",
+   "flatsize": 518200,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "ports-mgmt/pkg",
+   "name": "pkg",
+   "version": "2.3.1_1",
+   "license": "BSD2CLAUSE",
+   "flatsize": 28440917,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-babel",
+   "name": "py313-Babel",
+   "version": "2.18.0",
+   "license": "BSD3CLAUSE",
+   "flatsize": 31906523,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-Jinja2",
+   "name": "py313-Jinja2",
+   "version": "3.1.6",
+   "license": "BSD3CLAUSE",
+   "flatsize": 1851486,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/py-aioquic",
+   "name": "py313-aioquic",
+   "version": "1.3.0_1",
+   "license": "BSD3CLAUSE",
+   "flatsize": 1391193,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-anyio",
+   "name": "py313-anyio",
+   "version": "4.13.0",
+   "license": "MIT",
+   "flatsize": 1754727,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-async_generator",
+   "name": "py313-async_generator",
+   "version": "1.10_1",
+   "license": "MIT, APACHE20",
+   "flatsize": 244284,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-attrs",
+   "name": "py313-attrs",
+   "version": "26.1.0",
+   "license": "MIT",
+   "flatsize": 645424,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "math/py-bottleneck",
+   "name": "py313-bottleneck",
+   "version": "1.6.0_2",
+   "license": "BSD2CLAUSE",
+   "flatsize": 618577,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/py-certifi",
+   "name": "py313-certifi",
+   "version": "2026.5.20",
+   "license": "MPL20",
+   "flatsize": 266809,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-cffi",
+   "name": "py313-cffi",
+   "version": "2.0.0",
+   "license": "MIT",
+   "flatsize": 1407487,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/py-charset-normalizer",
+   "name": "py313-charset-normalizer",
+   "version": "3.4.7",
+   "license": "MIT",
+   "flatsize": 544905,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/py-cryptography",
+   "name": "py313-cryptography",
+   "version": "48.0.0_1,1",
+   "license": "APACHE20, BSD3CLAUSE",
+   "flatsize": 7819658,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "dns/py-dnspython",
+   "name": "py313-dnspython",
+   "version": "2.8.0_1,1",
+   "license": "ISCL",
+   "flatsize": 3870617,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "databases/py-duckdb",
+   "name": "py313-duckdb",
+   "version": "1.5.4",
+   "license": "MIT",
+   "flatsize": 62653670,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/py-h11",
+   "name": "py313-h11",
+   "version": "0.16.0",
+   "license": "MIT",
+   "flatsize": 265702,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/py-h2",
+   "name": "py313-h2",
+   "version": "4.3.0",
+   "license": "MIT",
+   "flatsize": 709616,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/py-hpack",
+   "name": "py313-hpack",
+   "version": "4.1.0",
+   "license": "MIT",
+   "flatsize": 619794,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/py-httpcore",
+   "name": "py313-httpcore",
+   "version": "1.0.9",
+   "license": "BSD3CLAUSE",
+   "flatsize": 969319,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/py-httpx",
+   "name": "py313-httpx",
+   "version": "0.28.1_2",
+   "license": "BSD3CLAUSE",
+   "flatsize": 975140,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/py-hyperframe",
+   "name": "py313-hyperframe",
+   "version": "6.1.0",
+   "license": "MIT",
+   "flatsize": 133448,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "dns/py-idna",
+   "name": "py313-idna",
+   "version": "3.18",
+   "license": "BSD3CLAUSE",
+   "flatsize": 657628,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/py-jq",
+   "name": "py313-jq",
+   "version": "1.11.0",
+   "license": "BSD2CLAUSE",
+   "flatsize": 147324,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/py-ldap3",
+   "name": "py313-ldap3",
+   "version": "2.9.1_1",
+   "license": "LGPL3",
+   "flatsize": 6660703,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "textproc/py-markupsafe",
+   "name": "py313-markupsafe",
+   "version": "3.0.3",
+   "license": "BSD3CLAUSE",
+   "flatsize": 76919,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "math/py-numexpr",
+   "name": "py313-numexpr",
+   "version": "2.14.1_2",
+   "license": "MIT",
+   "flatsize": 972155,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "math/py-numpy",
+   "name": "py313-numpy",
+   "version": "2.4.6_1,1",
+   "license": "BSD3CLAUSE",
+   "flatsize": 48666703,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-outcome",
+   "name": "py313-outcome",
+   "version": "1.3.0_2",
+   "license": "MIT, APACHE20",
+   "flatsize": 48240,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-packaging",
+   "name": "py313-packaging",
+   "version": "26.2",
+   "license": "BSD2CLAUSE, APACHE20",
+   "flatsize": 1171532,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "math/py-pandas",
+   "name": "py313-pandas",
+   "version": "2.3.3_3,1",
+   "license": "BSD3CLAUSE",
+   "flatsize": 90889678,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-pyasn1",
+   "name": "py313-pyasn1",
+   "version": "0.6.0",
+   "license": "BSD2CLAUSE",
+   "flatsize": 1290929,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-pyasn1-modules",
+   "name": "py313-pyasn1-modules",
+   "version": "0.4.1",
+   "license": "BSD2CLAUSE",
+   "flatsize": 2920563,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-pycparser",
+   "name": "py313-pycparser",
+   "version": "2.23",
+   "license": "BSD3CLAUSE",
+   "flatsize": 1806107,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/py-pylsqpack",
+   "name": "py313-pylsqpack",
+   "version": "0.3.24",
+   "license": "BSD3CLAUSE",
+   "flatsize": 909734,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/py-pyopenssl",
+   "name": "py313-pyopenssl",
+   "version": "26.2.0,1",
+   "license": "APACHE20",
+   "flatsize": 708622,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/py-pysocks",
+   "name": "py313-pysocks",
+   "version": "1.7.1_1",
+   "license": "BSD3CLAUSE",
+   "flatsize": 134776,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-python-dateutil",
+   "name": "py313-python-dateutil",
+   "version": "2.9.0",
+   "license": "BSD3CLAUSE",
+   "flatsize": 1046955,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-pytz",
+   "name": "py313-pytz",
+   "version": "2026.2,1",
+   "license": "MIT",
+   "flatsize": 1117116,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-pyyaml",
+   "name": "py313-pyyaml",
+   "version": "6.0.3",
+   "license": "MIT",
+   "flatsize": 963951,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "www/py-requests",
+   "name": "py313-requests",
+   "version": "2.34.2",
+   "license": "APACHE20",
+   "flatsize": 728843,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/py-service-identity",
+   "name": "py313-service-identity",
+   "version": "24.2.0",
+   "license": "MIT",
+   "flatsize": 98660,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-six",
+   "name": "py313-six",
+   "version": "1.17.0",
+   "license": "MIT",
+   "flatsize": 123408,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-sniffio",
+   "name": "py313-sniffio",
+   "version": "1.3.1",
+   "license": "MIT, APACHE20",
+   "flatsize": 51215,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/py-socksio",
+   "name": "py313-socksio",
+   "version": "1.0.0_1",
+   "license": "MIT",
+   "flatsize": 113972,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-sortedcontainers",
+   "name": "py313-sortedcontainers",
+   "version": "2.4.0_1",
+   "license": "APACHE20",
+   "flatsize": 397804,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "databases/py-sqlite3",
+   "name": "py313-sqlite3",
+   "version": "3.13.14_10",
+   "license": "PSFL",
+   "flatsize": 134161,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/py-trio",
+   "name": "py313-trio",
+   "version": "0.33.0",
+   "license": "MIT, APACHE20",
+   "flatsize": 6335276,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/py-truststore",
+   "name": "py313-truststore",
+   "version": "0.10.4",
+   "license": "MIT",
+   "flatsize": 177976,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-tzdata",
+   "name": "py313-tzdata",
+   "version": "2026.2",
+   "license": "APACHE20",
+   "flatsize": 594627,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/py-ujson",
+   "name": "py313-ujson",
+   "version": "5.12.1",
+   "license": "BSD3CLAUSE, TclTk",
+   "flatsize": 136360,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/py-urllib3",
+   "name": "py313-urllib3",
+   "version": "2.7.0,1",
+   "license": "MIT",
+   "flatsize": 1360488,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/py-vici",
+   "name": "py313-vici",
+   "version": "6.0.3",
+   "license": "MIT",
+   "flatsize": 120298,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "lang/python313",
+   "name": "python313",
+   "version": "3.13.14",
+   "license": "PSFL",
+   "flatsize": 242578852,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/radvd",
+   "name": "radvd",
+   "version": "2.20",
+   "license": "RADVD",
+   "flatsize": 138730,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "devel/readline",
+   "name": "readline",
+   "version": "8.3.3",
+   "license": "GPLv3",
+   "flatsize": 2372611,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "databases/rrdtool",
+   "name": "rrdtool",
+   "version": "1.9.0_1",
+   "license": "GPLv2",
+   "flatsize": 1016999,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "net/samplicator",
+   "name": "samplicator",
+   "version": "1.3.8.r1_1",
+   "license": "GPLv2",
+   "flatsize": 41329,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "databases/sqlite3",
+   "name": "sqlite3",
+   "version": "3.53.3,1",
+   "license": "PD",
+   "flatsize": 6784886,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/strongswan",
+   "name": "strongswan",
+   "version": "6.0.7",
+   "license": "GPLv2",
+   "flatsize": 2873983,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/sudo",
+   "name": "sudo",
+   "version": "1.9.17p2_2",
+   "license": "sudo",
+   "flatsize": 2558520,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "opnsense/suricata",
+   "name": "suricata",
+   "version": "8.0.6",
+   "license": "GPLv2",
+   "flatsize": 62255611,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "sysutils/syslog-ng",
+   "name": "syslog-ng",
+   "version": "4.12.0",
+   "license": "GPLv2+, LGPL21+",
+   "flatsize": 5038314,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "dns/unbound",
+   "name": "unbound",
+   "version": "1.25.1_1",
+   "license": "BSD3CLAUSE",
+   "flatsize": 10109219,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "security/wpa_supplicant",
+   "name": "wpa_supplicant",
+   "version": "2.11_7",
+   "license": "BSD3CLAUSE",
+   "flatsize": 1704429,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "archivers/zip",
+   "name": "zip",
+   "version": "3.0_5",
+   "license": "BSD3CLAUSE",
+   "flatsize": 471822,
+   "repo": "OPNsense"
+  },
+  {
+   "origin": "archivers/zstd",
+   "name": "zstd",
+   "version": "1.5.7_2",
+   "license": "BSD3CLAUSE, GPLv2",
+   "flatsize": 3043783,
+   "repo": "OPNsense"
+  }
+ ],
+ "deps": {
+  "boost-libs": [
+   "icu",
+   "zstd"
+  ],
+  "colordiff": [
+   "perl5"
+  ],
+  "cpdup": [
+   "openssl35"
+  ],
+  "curl": [
+   "libnghttp2",
+   "openssl35",
+   "libpsl",
+   "libidn2",
+   "zstd",
+   "brotli"
+  ],
+  "cyrus-sasl": [
+   "openssl35"
+  ],
+  "cyrus-sasl-gssapi": [
+   "openssl35",
+   "krb5",
+   "cyrus-sasl"
+  ],
+  "dnsmasq": [
+   "nettle",
+   "gmp"
+  ],
+  "filterlog": [
+   "libpfctl"
+  ],
+  "gettext-runtime": [
+   "indexinfo"
+  ],
+  "glib": [
+   "python313",
+   "py313-packaging",
+   "pcre2",
+   "libffi",
+   "gettext-runtime",
+   "libiconv"
+  ],
+  "gmp": [
+   "indexinfo"
+  ],
+  "hostapd": [
+   "openssl35"
+  ],
+  "jq": [
+   "oniguruma"
+  ],
+  "kea": [
+   "openssl35",
+   "python313",
+   "log4cplus",
+   "boost-libs"
+  ],
+  "krb5": [
+   "openssl35",
+   "readline",
+   "gettext-runtime"
+  ],
+  "ldns": [
+   "openssl35"
+  ],
+  "libevent": [
+   "openssl35"
+  ],
+  "libffi": [
+   "indexinfo"
+  ],
+  "libfido2": [
+   "openssl35",
+   "libcbor"
+  ],
+  "libidn2": [
+   "indexinfo",
+   "libunistring"
+  ],
+  "libpsl": [
+   "libidn2",
+   "libunistring"
+  ],
+  "libucl": [
+   "lua54"
+  ],
+  "libunistring": [
+   "indexinfo"
+  ],
+  "libxml2": [
+   "readline"
+  ],
+  "lighttpd": [
+   "openssl35",
+   "nettle",
+   "pcre2"
+  ],
+  "lua54": [
+   "libedit"
+  ],
+  "monit": [
+   "openssl35"
+  ],
+  "nettle": [
+   "indexinfo",
+   "gmp"
+  ],
+  "nss": [
+   "nspr",
+   "sqlite3"
+  ],
+  "ntp": [
+   "openssl35",
+   "perl5",
+   "libevent",
+   "libedit"
+  ],
+  "openldap26-client": [
+   "openssl35",
+   "cyrus-sasl-gssapi",
+   "cyrus-sasl"
+  ],
+  "openssh-portable": [
+   "openssl35",
+   "libfido2",
+   "ldns",
+   "libedit"
+  ],
+  "openvpn": [
+   "pkcs11-helper",
+   "openssl35",
+   "easy-rsa",
+   "lzo2",
+   "liblz4"
+  ],
+  "opnsense": [
+   "py313-requests",
+   "php85-session",
+   "php85-phalcon",
+   "lighttpd",
+   "py313-jq",
+   "php85-xml",
+   "php85-simplexml",
+   "php85-dom",
+   "php85-ctype",
+   "colordiff",
+   "syslog-ng",
+   "pftop",
+   "monit",
+   "flock",
+   "wpa_supplicant",
+   "sudo",
+   "strongswan",
+   "py313-vici",
+   "php85-filter",
+   "php85-pear-Crypt_CHAP",
+   "openvpn",
+   "openssh-portable",
+   "ca_root_nss",
+   "pkg",
+   "opnsense-update",
+   "suricata",
+   "php85-phpseclib",
+   "pam_opnsense",
+   "opnsense-lang",
+   "opnsense-installer",
+   "ifinfo",
+   "hostwatch",
+   "filterlog",
+   "dnsmasq",
+   "dhcrelay",
+   "dhcp6c",
+   "cpustats",
+   "samplicator",
+   "radvd",
+   "py313-ldap3",
+   "php85-sockets",
+   "php85-ldap",
+   "php85-pecl-radius",
+   "ntp",
+   "mpd5",
+   "kea",
+   "hostapd",
+   "dpinger",
+   "iftop",
+   "flowd",
+   "choparp",
+   "py313-pandas",
+   "py313-numpy",
+   "php85-curl",
+   "unbound",
+   "py313-dnspython",
+   "py313-ujson",
+   "py313-Jinja2",
+   "php85-pcntl",
+   "php85-gettext",
+   "rrdtool",
+   "py313-sqlite3",
+   "py313-duckdb",
+   "php85-sqlite3",
+   "php85-pdo",
+   "beep",
+   "zip",
+   "php85-zlib"
+  ],
+  "opnsense-installer": [
+   "cpdup"
+  ],
+  "opnsense-update": [
+   "libucl",
+   "openssl35"
+  ],
+  "pftop": [
+   "libpfctl"
+  ],
+  "php85": [
+   "libxml2",
+   "openssl35",
+   "pcre2"
+  ],
+  "php85-ctype": [
+   "php85"
+  ],
+  "php85-curl": [
+   "php85",
+   "curl"
+  ],
+  "php85-dom": [
+   "libxml2",
+   "php85"
+  ],
+  "php85-filter": [
+   "php85"
+  ],
+  "php85-gettext": [
+   "php85",
+   "gettext-runtime"
+  ],
+  "php85-ldap": [
+   "cyrus-sasl",
+   "openldap26-client",
+   "php85"
+  ],
+  "php85-mbstring": [
+   "php85",
+   "oniguruma"
+  ],
+  "php85-pcntl": [
+   "php85"
+  ],
+  "php85-pdo": [
+   "php85"
+  ],
+  "php85-pear": [
+   "php85-xml",
+   "php85",
+   "php85-zlib"
+  ],
+  "php85-pear-Crypt_CHAP": [
+   "php85-pecl-mcrypt",
+   "php85",
+   "php85-pear"
+  ],
+  "php85-pecl-mcrypt": [
+   "libmcrypt",
+   "php85",
+   "libltdl"
+  ],
+  "php85-pecl-radius": [
+   "openssl35",
+   "php85"
+  ],
+  "php85-phalcon": [
+   "php85-session",
+   "php85",
+   "php85-pdo",
+   "php85-mbstring"
+  ],
+  "php85-phpseclib": [
+   "php85"
+  ],
+  "php85-session": [
+   "php85"
+  ],
+  "php85-simplexml": [
+   "libxml2",
+   "php85"
+  ],
+  "php85-sockets": [
+   "php85"
+  ],
+  "php85-sqlite3": [
+   "php85",
+   "sqlite3"
+  ],
+  "php85-xml": [
+   "libxml2",
+   "php85"
+  ],
+  "php85-zlib": [
+   "php85"
+  ],
+  "pkcs11-helper": [
+   "openssl35"
+  ],
+  "py313-Babel": [
+   "python313"
+  ],
+  "py313-Jinja2": [
+   "py313-markupsafe",
+   "python313",
+   "py313-Babel"
+  ],
+  "py313-aioquic": [
+   "py313-pylsqpack",
+   "py313-service-identity",
+   "py313-pyopenssl",
+   "py313-cryptography",
+   "py313-certifi",
+   "openssl35",
+   "python313"
+  ],
+  "py313-anyio": [
+   "py313-truststore",
+   "python313",
+   "py313-idna"
+  ],
+  "py313-async_generator": [
+   "python313"
+  ],
+  "py313-attrs": [
+   "python313"
+  ],
+  "py313-bottleneck": [
+   "py313-numpy",
+   "python313"
+  ],
+  "py313-certifi": [
+   "python313"
+  ],
+  "py313-cffi": [
+   "python313",
+   "py313-pycparser",
+   "libffi"
+  ],
+  "py313-charset-normalizer": [
+   "python313"
+  ],
+  "py313-cryptography": [
+   "openssl35",
+   "python313",
+   "py313-cffi"
+  ],
+  "py313-dnspython": [
+   "py313-httpx",
+   "py313-httpcore",
+   "py313-h2",
+   "py313-aioquic",
+   "py313-cryptography",
+   "py313-trio",
+   "python313",
+   "py313-idna"
+  ],
+  "py313-duckdb": [
+   "py313-pandas",
+   "py313-numpy",
+   "python313"
+  ],
+  "py313-h11": [
+   "python313"
+  ],
+  "py313-h2": [
+   "py313-hyperframe",
+   "py313-hpack",
+   "python313"
+  ],
+  "py313-hpack": [
+   "python313"
+  ],
+  "py313-httpcore": [
+   "py313-h2",
+   "py313-certifi",
+   "py313-h11",
+   "python313",
+   "py313-anyio"
+  ],
+  "py313-httpx": [
+   "py313-httpcore",
+   "py313-h2",
+   "py313-certifi",
+   "py313-socksio",
+   "python313",
+   "py313-idna",
+   "py313-anyio"
+  ],
+  "py313-hyperframe": [
+   "python313"
+  ],
+  "py313-idna": [
+   "python313"
+  ],
+  "py313-jq": [
+   "py313-requests",
+   "jq",
+   "python313",
+   "oniguruma"
+  ],
+  "py313-ldap3": [
+   "python313",
+   "py313-pyasn1"
+  ],
+  "py313-markupsafe": [
+   "python313"
+  ],
+  "py313-numexpr": [
+   "py313-numpy",
+   "python313"
+  ],
+  "py313-numpy": [
+   "python313"
+  ],
+  "py313-outcome": [
+   "python313",
+   "py313-attrs"
+  ],
+  "py313-packaging": [
+   "python313"
+  ],
+  "py313-pandas": [
+   "py313-numpy",
+   "py313-numexpr",
+   "py313-bottleneck",
+   "python313",
+   "py313-tzdata",
+   "py313-pytz",
+   "py313-python-dateutil",
+   "py313-sqlite3"
+  ],
+  "py313-pyasn1": [
+   "python313"
+  ],
+  "py313-pyasn1-modules": [
+   "python313",
+   "py313-pyasn1"
+  ],
+  "py313-pycparser": [
+   "python313"
+  ],
+  "py313-pylsqpack": [
+   "python313"
+  ],
+  "py313-pyopenssl": [
+   "py313-cryptography",
+   "python313"
+  ],
+  "py313-pysocks": [
+   "python313"
+  ],
+  "py313-python-dateutil": [
+   "python313",
+   "py313-six"
+  ],
+  "py313-pytz": [
+   "python313"
+  ],
+  "py313-pyyaml": [
+   "libyaml",
+   "python313"
+  ],
+  "py313-requests": [
+   "py313-charset-normalizer",
+   "py313-certifi",
+   "py313-urllib3",
+   "py313-pysocks",
+   "python313",
+   "py313-idna"
+  ],
+  "py313-service-identity": [
+   "py313-cryptography",
+   "python313",
+   "py313-pyasn1-modules",
+   "py313-pyasn1",
+   "py313-attrs"
+  ],
+  "py313-six": [
+   "python313"
+  ],
+  "py313-sniffio": [
+   "python313"
+  ],
+  "py313-socksio": [
+   "python313"
+  ],
+  "py313-sortedcontainers": [
+   "python313"
+  ],
+  "py313-sqlite3": [
+   "python313",
+   "sqlite3"
+  ],
+  "py313-trio": [
+   "python313",
+   "py313-idna",
+   "py313-sortedcontainers",
+   "py313-sniffio",
+   "py313-outcome",
+   "py313-cffi",
+   "py313-attrs",
+   "py313-async_generator"
+  ],
+  "py313-truststore": [
+   "openssl35",
+   "python313"
+  ],
+  "py313-tzdata": [
+   "python313"
+  ],
+  "py313-ujson": [
+   "python313"
+  ],
+  "py313-urllib3": [
+   "py313-pysocks",
+   "python313"
+  ],
+  "py313-vici": [
+   "python313"
+  ],
+  "python313": [
+   "expat",
+   "openssl35",
+   "mpdecimal",
+   "readline",
+   "libffi"
+  ],
+  "readline": [
+   "indexinfo"
+  ],
+  "rrdtool": [
+   "libxml2",
+   "perl5",
+   "glib",
+   "gettext-runtime"
+  ],
+  "sqlite3": [
+   "libedit"
+  ],
+  "strongswan": [
+   "openssl35",
+   "curl"
+  ],
+  "sudo": [
+   "openssl35"
+  ],
+  "suricata": [
+   "libyaml",
+   "nss",
+   "libnet",
+   "python313",
+   "py313-pyyaml",
+   "pcre2",
+   "nspr",
+   "jansson",
+   "hyperscan",
+   "libiconv",
+   "liblz4"
+  ],
+  "syslog-ng": [
+   "openssl35",
+   "libuuid",
+   "curl",
+   "pcre2",
+   "json-c",
+   "ivykis",
+   "glib",
+   "gettext-runtime"
+  ],
+  "unbound": [
+   "libnghttp2",
+   "expat",
+   "openssl35",
+   "libsodium",
+   "python313",
+   "libevent"
+  ],
+  "wpa_supplicant": [
+   "openssl35",
+   "readline"
+  ],
+  "zstd": [
+   "liblz4"
+  ]
+ }
+}

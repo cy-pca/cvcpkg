@@ -1,0 +1,106 @@
+# opnsense-py-nh3-src: provenance
+
+The upstream source files of `www/py-nh3` as OPNsense 26.7 builds it: [opnsense/ports](https://github.com/opnsense/ports/tree/77a853b157a3afb62db0d28200894f072d0f7c95/www/py-nh3) at `77a853b157a3afb62db0d28200894f072d0f7c95`, whose `distinfo` pins each file below by sha256 and size. The files are unmodified; the build fetched each from the first URL in distfiles.tsv that gave those exact bytes.
+
+| File | sha256 | Bytes |
+|---|---|---|
+| `nh3-0.3.5.tar.gz` | `45855e14ff056064fec77133bfcf7cd691838168e5e17bbef075394954dc9dc8` | 20,743 |
+| `rust/crates/aliasable-0.1.3.crate` | `250f629c0161ad8107cf89319e990051fae62832fd343083bea452d93e2205fd` | 6,169 |
+| `rust/crates/ammonia-4.1.2.crate` | `17e913097e1a2124b46746c980134e8c954bc17a6a59bb3fde96f088d126dde6` | 57,453 |
+| `rust/crates/bitflags-2.11.1.crate` | `c4512299f36f043ab09a583e57bceb5a5aab7a73db1805848e8fef3c9e8c78b3` | 49,082 |
+| `rust/crates/cc-1.2.61.crate` | `d16d90359e986641506914ba71350897565610e87ce0ad9e6f28569db3dd5c6d` | 97,163 |
+| `rust/crates/cfg-if-1.0.4.crate` | `9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801` | 9,360 |
+| `rust/crates/cssparser-0.35.0.crate` | `4e901edd733a1472f944a45116df3f846f54d37e67e68640ac8bb69689aca2aa` | 54,145 |
+| `rust/crates/cssparser-macros-0.6.1.crate` | `13b588ba4ac1a99f7f2964d24b3d896ddc6bf847ee3855dbd4366f058cfcd331` | 7,914 |
+| `rust/crates/displaydoc-0.2.5.crate` | `97369cbbc041bc366949bc74d34658d6cda5621039731c6310521892a3a20ae0` | 24,219 |
+| `rust/crates/dtoa-1.0.11.crate` | `4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590` | 21,122 |
+| `rust/crates/dtoa-short-0.3.5.crate` | `cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87` | 8,287 |
+| `rust/crates/find-msvc-tools-0.1.9.crate` | `5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582` | 31,493 |
+| `rust/crates/form_urlencoded-1.2.2.crate` | `cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf` | 9,347 |
+| `rust/crates/futf-0.1.5.crate` | `df420e2e84819663797d1ec6544b13c5be84629e7bb00dc960d6917db2987843` | 11,344 |
+| `rust/crates/heck-0.4.1.crate` | `95505c38b4572b2d910cecb0281560f54b440a19336cbbcb27bf6ce6adc6f5a8` | 11,567 |
+| `rust/crates/heck-0.5.0.crate` | `2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea` | 11,517 |
+| `rust/crates/html5ever-0.35.0.crate` | `55d958c2f74b664487a2035fe1dadb032c48718a03b63f3ab0b8537db8549ed4` | 76,142 |
+| `rust/crates/icu_collections-2.2.0.crate` | `2984d1cd16c883d7935b9e07e44071dca8d917fd52ecc02c04d5fa0b5a3f191c` | 88,011 |
+| `rust/crates/icu_locale_core-2.2.0.crate` | `92219b62b3e2b4d88ac5119f8904c10f8f61bf7e95b640d25ba3075e6cac2c29` | 78,639 |
+| `rust/crates/icu_normalizer-2.2.0.crate` | `c56e5ee99d6e3d33bd91c5d85458b6005a22140021cc324cea84dd0e72cff3b4` | 78,154 |
+| `rust/crates/icu_normalizer_data-2.2.0.crate` | `da3be0ae77ea334f4da67c12f149704f19f81d1adf7c51cf482943e84a2bad38` | 67,134 |
+| `rust/crates/icu_properties-2.2.0.crate` | `bee3b67d0ea5c2cca5003417989af8996f8604e34fb9ddf96208a033901e70de` | 63,950 |
+| `rust/crates/icu_properties_data-2.2.0.crate` | `8e2bbb201e0c04f7b4b3e14382af113e17ba4f63e2c9d2ee626b720cbce54a14` | 168,901 |
+| `rust/crates/icu_provider-2.2.0.crate` | `139c4cf31c8b5f33d7e199446eff9c1e02decfc2f0eec2c8d71f65befa45b421` | 51,620 |
+| `rust/crates/idna-1.1.0.crate` | `3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de` | 148,747 |
+| `rust/crates/idna_adapter-1.2.1.crate` | `3acae9609540aa318d1bc588455225fb2085b9ed0c4f6bd0d9d5bcd86f1a0344` | 10,389 |
+| `rust/crates/itoa-1.0.18.crate` | `8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682` | 15,935 |
+| `rust/crates/libc-0.2.186.crate` | `68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66` | 821,883 |
+| `rust/crates/litemap-0.8.2.crate` | `92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0` | 34,572 |
+| `rust/crates/lock_api-0.4.14.crate` | `224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965` | 29,249 |
+| `rust/crates/log-0.4.29.crate` | `5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897` | 51,515 |
+| `rust/crates/mac-0.1.1.crate` | `c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4` | 4,838 |
+| `rust/crates/maplit-1.0.2.crate` | `3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d` | 8,871 |
+| `rust/crates/markup5ever-0.35.0.crate` | `311fe69c934650f8f19652b3946075f0fc41ad8757dbb68f1ca14e7900ecc1c3` | 15,883 |
+| `rust/crates/match_token-0.35.0.crate` | `ac84fd3f360fcc43dc5f5d186f02a94192761a080e8bc58621ad4d12296a58cf` | 4,570 |
+| `rust/crates/new_debug_unreachable-1.0.6.crate` | `650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086` | 2,582 |
+| `rust/crates/once_cell-1.21.4.crate` | `9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50` | 35,010 |
+| `rust/crates/ouroboros-0.18.5.crate` | `1e0f050db9c44b97a94723127e6be766ac5c340c48f2c4bb3ffa11713744be59` | 11,678 |
+| `rust/crates/ouroboros_macro-0.18.5.crate` | `3c7028bdd3d43083f6d8d4d5187680d0d3560d54df4cc9d752005268b41e64d0` | 22,021 |
+| `rust/crates/parking_lot-0.12.5.crate` | `93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a` | 46,735 |
+| `rust/crates/parking_lot_core-0.9.12.crate` | `2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1` | 34,110 |
+| `rust/crates/percent-encoding-2.3.2.crate` | `9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220` | 11,583 |
+| `rust/crates/phf-0.11.3.crate` | `1fd6780a80ae0c52cc120a26a1a42c1ae51b247a253e4e06113d23d2c2edd078` | 23,231 |
+| `rust/crates/phf_codegen-0.11.3.crate` | `aef8048c789fa5e851558d709946d6d79a8ff88c0440c587967f8e94bfb1216a` | 13,741 |
+| `rust/crates/phf_generator-0.11.3.crate` | `3c80231409c20246a13fddb31776fb942c38553c51e871f8cbd687a4cfb5843d` | 15,431 |
+| `rust/crates/phf_macros-0.11.3.crate` | `f84ac04429c13a7ff43785d75ad27569f2951ce0ffd30a3321230db2fc727216` | 18,436 |
+| `rust/crates/phf_shared-0.11.3.crate` | `67eabc2ef2a60eb7faa00097bd1ffdb5bd28e62bf39990626a582201b7a754e5` | 15,199 |
+| `rust/crates/portable-atomic-1.13.1.crate` | `c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49` | 197,001 |
+| `rust/crates/potential_utf-0.1.5.crate` | `0103b1cef7ec0cf76490e969665504990193874ea05c85ff9bab8b911d0a0564` | 10,189 |
+| `rust/crates/precomputed-hash-0.1.1.crate` | `925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c` | 1,640 |
+| `rust/crates/proc-macro2-1.0.106.crate` | `8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934` | 59,765 |
+| `rust/crates/proc-macro2-diagnostics-0.10.1.crate` | `af066a9c399a26e020ada66a034357a868728e72cd426f3adcd35f80d88d88c8` | 12,219 |
+| `rust/crates/pyo3-0.28.3.crate` | `91fd8e38a3b50ed1167fb981cd6fd60147e091784c427b8f7183a7ee32c31c12` | 1,204,476 |
+| `rust/crates/pyo3-build-config-0.28.3.crate` | `e368e7ddfdeb98c9bca7f8383be1648fd84ab466bf2bc015e94008db6d35611e` | 35,961 |
+| `rust/crates/pyo3-ffi-0.28.3.crate` | `7f29e10af80b1f7ccaf7f69eace800a03ecd13e883acfacc1e5d0988605f651e` | 80,881 |
+| `rust/crates/pyo3-macros-0.28.3.crate` | `df6e520eff47c45997d2fc7dd8214b25dd1310918bbb2642156ef66a67f29813` | 8,963 |
+| `rust/crates/pyo3-macros-backend-0.28.3.crate` | `c4cdc218d835738f81c2338f822078af45b4afdf8b2e33cbb5916f108b813acb` | 88,063 |
+| `rust/crates/python3-dll-a-0.2.15.crate` | `d80ba7540edb18890d444c5aa8e1f1f99b1bdf26fb26ae383135325f4a36042b` | 104,255 |
+| `rust/crates/quote-1.0.45.crate` | `41f2619966050689382d2b44f664f4bc593e129785a36d6ee376ddf37259b924` | 31,564 |
+| `rust/crates/rand-0.8.6.crate` | `5ca0ecfa931c29007047d1bc58e623ab12e5590e8c7cc53200d5202b69266d8a` | 83,339 |
+| `rust/crates/rand_core-0.6.4.crate` | `ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c` | 22,666 |
+| `rust/crates/redox_syscall-0.5.18.crate` | `ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d` | 30,747 |
+| `rust/crates/scopeguard-1.2.0.crate` | `94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49` | 11,619 |
+| `rust/crates/serde-1.0.228.crate` | `9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e` | 83,652 |
+| `rust/crates/serde_core-1.0.228.crate` | `41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad` | 63,111 |
+| `rust/crates/serde_derive-1.0.228.crate` | `d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79` | 59,605 |
+| `rust/crates/shlex-1.3.0.crate` | `0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64` | 18,713 |
+| `rust/crates/siphasher-1.0.2.crate` | `b2aa850e253778c88a04c3d7323b043aeda9d3e30d5971937c1855769763678e` | 11,416 |
+| `rust/crates/smallvec-1.15.1.crate` | `67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03` | 38,116 |
+| `rust/crates/stable_deref_trait-1.2.1.crate` | `6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596` | 8,186 |
+| `rust/crates/static_assertions-1.1.0.crate` | `a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f` | 18,480 |
+| `rust/crates/string_cache-0.8.9.crate` | `bf776ba3fa74f83bf4b63c3dcbbf82173db2632ed8452cb2d891d33f459de70f` | 17,408 |
+| `rust/crates/string_cache_codegen-0.5.4.crate` | `c711928715f1fe0fe509c53b43e993a9a557babc2d0a3567d0a3006f1ac931a0` | 9,406 |
+| `rust/crates/syn-2.0.117.crate` | `e665b8803e7b1d2a727f4023456bbbbe74da67099c585258af0ad9c5013b9b99` | 306,011 |
+| `rust/crates/synstructure-0.13.2.crate` | `728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2` | 18,950 |
+| `rust/crates/target-lexicon-0.13.5.crate` | `adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca` | 26,928 |
+| `rust/crates/tendril-0.4.3.crate` | `d24a120c5fc464a3458240ee02c299ebcb9d67b5249c8848b09d639dca8d7bb0` | 37,210 |
+| `rust/crates/tinystr-0.8.3.crate` | `c8323304221c2a851516f22236c5722a72eaa19749016521d6dff0824447d96d` | 24,710 |
+| `rust/crates/unicode-ident-1.0.24.crate` | `e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75` | 49,298 |
+| `rust/crates/url-2.5.8.crate` | `ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed` | 86,512 |
+| `rust/crates/utf-8-0.7.6.crate` | `09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9` | 10,422 |
+| `rust/crates/utf8_iter-1.0.4.crate` | `b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be` | 10,437 |
+| `rust/crates/version_check-0.9.5.crate` | `0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a` | 15,554 |
+| `rust/crates/web_atoms-0.1.3.crate` | `57ffde1dc01240bdf9992e3205668b235e59421fd085e8a317ed98da0178d414` | 27,392 |
+| `rust/crates/windows-link-0.2.1.crate` | `f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5` | 6,133 |
+| `rust/crates/writeable-0.6.3.crate` | `1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4` | 26,685 |
+| `rust/crates/yansi-1.0.1.crate` | `cfe53a6657fd280eaa890a3bc59152892ffa3e30101319d168b781ed6529b049` | 75,497 |
+| `rust/crates/yoke-0.8.2.crate` | `abe8c5fda708d9ca3df187cae8bfb9ceda00dd96231bed36e445a1a48e66f9ca` | 32,790 |
+| `rust/crates/yoke-derive-0.8.2.crate` | `de844c262c8848816172cef550288e7dc6c7b7814b4ee56b3e1553f275f1858e` | 15,077 |
+| `rust/crates/zerofrom-0.1.7.crate` | `69faa1f2a1ea75661980b013019ed6687ed0e83d069bc1114e2cc74c6c04c4df` | 6,140 |
+| `rust/crates/zerofrom-derive-0.1.7.crate` | `11532158c46691caf0f2593ea8358fed6bbf68a0315e80aae9bd41fbade684a1` | 8,853 |
+| `rust/crates/zerotrie-0.2.4.crate` | `0f9152d31db0792fa83f70fb2f83148effb5c1f5b8c7686c3459e361d9bc20bf` | 83,690 |
+| `rust/crates/zerovec-0.11.6.crate` | `90f911cbc359ab6af17377d242225f4d75119aec87ea711a880987b18cd7b239` | 128,583 |
+| `rust/crates/zerovec-derive-0.11.3.crate` | `625dc425cab0dca6dc3c3319506e6593dcb08a9f387ea3b284dbd52a92c40555` | 22,115 |
+
+Ports built from these files: `www/py-nh3`.
+
+Packages: py313-nh3 0.3.5_1. In the OPNsense 26.7 nano image: none; build-only.
+
+Check them: `sha256sum` each file against the table, or against the port's distinfo at that commit. The port's Makefile and the patches it applies are in opnsense-ports-src.
