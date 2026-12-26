@@ -14,7 +14,7 @@
 #     connection/         what a consumer needs (CA certificate, URIs; optional bind password)
 #     logs/               the output of every guest step (secrets are never written there)
 
-FREEIPA_VM_VERSION=0.1.0
+FREEIPA_VM_VERSION=0.2.0
 
 log() { printf '[freeipa-vm] %s\n' "$*" >&2; }
 warn() { log "WARNING: $*"; }

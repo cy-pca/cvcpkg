@@ -1,0 +1,29 @@
+# Who may log in where, and with which PAM service.  sudo is a PAM service too:
+# a sudo rule works only where an HBAC rule allows sudo and sudo-i.
+hbacrules:
+  # FreeIPA's default rule lets everyone in everywhere.  Policy turns it off
+  # after the rules below exist.
+  - name: allow_all
+    enabled: false
+  - name: admins-everywhere
+    description: IPA admins, every host and service
+    group: [admins]
+    hostcategory: all
+    servicecategory: all
+  - name: ops-web
+    description: ops log in to and sudo on the web servers
+    group: [ops]
+    hostgroup: [web]
+    hbacsvc: [sshd, sudo, sudo-i]
+  - name: devs-web
+    description: devs log in to the web servers
+    group: [devs]
+    hostgroup: [web]
+    hbacsvc: [sshd]
+  # txwtf-ops is a group txwtf pushes.  Policy may grant it access; it may not
+  # create, edit or delete anything named txwtf-*.
+  - name: pushed-ops-web
+    description: txwtf's ops group logs in to the web servers
+    group: [txwtf-ops]
+    hostgroup: [web]
+    hbacsvc: [sshd]

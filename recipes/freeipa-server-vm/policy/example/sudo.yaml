@@ -1,0 +1,11 @@
+# What people may run.  !authenticate: txwtf's users have SSH keys and no IPA
+# password; drop it to make sudo ask for the IPA password.
+sudorules:
+  - name: ops-all-web
+    description: ops run anything as anyone on the web servers
+    group: [ops]
+    hostgroup: [web]
+    cmdcategory: all
+    runasusercategory: all
+    runasgroupcategory: all
+    sudooption: ["!authenticate"]

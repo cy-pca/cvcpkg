@@ -11,7 +11,7 @@ else
     FREEIPA_VM_SHARE=$(cd "$here/.." && pwd)
 fi
 export FREEIPA_VM_SHARE
-for f in common host guest commands; do
+for f in common host guest commands policy; do
     # shellcheck source=/dev/null
     . "$FREEIPA_VM_SHARE/lib/$f.sh"
 done

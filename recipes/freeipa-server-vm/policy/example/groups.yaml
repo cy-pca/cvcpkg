@@ -1,0 +1,10 @@
+# User groups.  People come from txwtf (or an IPA operator); policy only groups
+# them.  A member list given here is made exact on apply; leave it out to leave
+# the members alone.
+groups:
+  - name: ops
+    description: Operators, with sudo on the web servers
+    user: [alice]
+  - name: devs
+    description: Developers, with SSH to the web servers
+    user: [bob]

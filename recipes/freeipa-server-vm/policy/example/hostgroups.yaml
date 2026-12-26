@@ -1,0 +1,5 @@
+# Host groups.  Hosts exist once they are enrolled (freeipa-vm client/enroll).
+hostgroups:
+  - name: web
+    description: Web servers
+    host: [web1.ipa.example.internal]
