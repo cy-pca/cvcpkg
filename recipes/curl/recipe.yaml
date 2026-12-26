@@ -95,7 +95,13 @@ recipe:
   # or path there (NetBSD has no /etc/ssl), so the NetBSD bundle verified no TLS
   # peer: "curl: (60) unable to get local issuer certificate".  Other platforms
   # rebuild unchanged.
-  cvc_revision: 11
+  # cvc.12: Windows links zlib, as every other platform's libcurl does (their
+  # configure finds the system's).  The Windows build had it off, so its libcurl
+  # decoded no Content-Encoding: a client that asked for gzip (libcvc's native
+  # requests) failed on a gzip body with "Unrecognized or bad HTTP Content or
+  # Transfer-Encoding".  zlib is now a Windows runtime dep, and test.sh checks
+  # `curl -V` lists libz there.  Other platforms rebuild unchanged.
+  cvc_revision: 12
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -140,6 +146,11 @@ depends:
   runtime:
     - name: openssl
       version: "^3.0"
+    # Windows only: the CMake build links cvcpkg's zlib (zlib.lib, so zlib1.dll
+    # at run time).  The autotools builds elsewhere link the system's libz.
+    - name: zlib
+      version: "^1.3"
+      platforms: [windows]
   host_tools: []
 
 build:
@@ -188,6 +199,9 @@ package:
     - bin/libcurl*.dll
   cmake_packages:
     - { name: CURL, targets: ["CURL::libcurl"] }
+
+test:
+  script: test.sh
 
 abi:
   cxx_std: 17
