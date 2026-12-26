@@ -22,20 +22,21 @@ a FreeIPA domain anywhere with the `freeipa-server-vm` package (the
 4. [Replicas](#replicas)
 5. [Enrolling machines](#enrolling-machines)
 6. [Access policy: HBAC, sudo, SSH keys](#access-policy-hbac-sudo-ssh-keys)
-7. [Consumers: applications and other services](#consumers-applications-and-other-services)
-8. [Secrets](#secrets)
-9. [DNS](#dns)
-10. [Firewall ports](#firewall-ports)
-11. [Isolation and offline operation](#isolation-and-offline-operation)
-12. [Backups and the restore drill](#backups-and-the-restore-drill)
-13. [Certificates and the CA](#certificates-and-the-ca)
-14. [Upgrades](#upgrades)
-15. [Teardown](#teardown)
-16. [Other targets: cloud VMs and bare metal](#other-targets-cloud-vms-and-bare-metal)
-17. [With cvcpkg lifecycle hooks](#with-cvcpkg-lifecycle-hooks)
-18. [Design choices](#design-choices)
-19. [External identity providers](#external-identity-providers)
-20. [Test record](#test-record)
+7. [Policy as code: `freeipa-vm policy`](#policy-as-code-freeipa-vm-policy)
+8. [Consumers: applications and other services](#consumers-applications-and-other-services)
+9. [Secrets](#secrets)
+10. [DNS](#dns)
+11. [Firewall ports](#firewall-ports)
+12. [Isolation and offline operation](#isolation-and-offline-operation)
+13. [Backups and the restore drill](#backups-and-the-restore-drill)
+14. [Certificates and the CA](#certificates-and-the-ca)
+15. [Upgrades](#upgrades)
+16. [Teardown](#teardown)
+17. [Other targets: cloud VMs and bare metal](#other-targets-cloud-vms-and-bare-metal)
+18. [With cvcpkg lifecycle hooks](#with-cvcpkg-lifecycle-hooks)
+19. [Design choices](#design-choices)
+20. [External identity providers](#external-identity-providers)
+21. [Test record](#test-record)
 
 ## How it fits together
 
@@ -72,6 +73,8 @@ a FreeIPA domain anywhere with the `freeipa-server-vm` package (the
 **Controller:** bash 3.2 or later (macOS's `/bin/bash` will do), OpenSSH (`ssh`, `ssh-keygen`),
 `python3`, `gpg` (backups), and `timeout(1)` if present (it bounds each incus/lxc call); for an LXD
 host also `genisoimage`, `mkisofs` or `xorriso` (the cloud-init seed ISO).
+For `freeipa-vm policy`, also ansible-core and ansible-freeipa
+(`cvcpkg install ansible-core-cp312 ansible-freeipa`; see [Policy as code](#policy-as-code-freeipa-vm-policy)).
 
 **Host:** Incus (tested 7.8) or LXD (tested 5.0.13), a storage pool, `curl`, `sha256sum`, `tar`,
 `xz`, `python3`. A remote host's login shell must be bash. For a remote host, the controller's
@@ -222,7 +225,9 @@ $F enroll lab ops@db1.example.com --fqdn db1.ipa.lab.example.com --ip 192.0.2.7
 
 Run ipa commands as admin on the primary with `freeipa-vm admin` (a script on stdin, or one
 command after `--`). The admin password goes over SSH stdin to `kinit`; it is never in a
-command line.
+command line. To keep groups, host groups and rules in Git instead, see
+[Policy as code](#policy-as-code-freeipa-vm-policy); people and their keys stay with `admin`
+(or txwtf).
 
 ```bash
 $F admin lab <<'EOF'
@@ -269,6 +274,130 @@ EOF
   Rules that exist before a machine enrols apply from its first login.
 - Users' SSH keys come from IPA at each login (`sss_ssh_authorizedkeys`); host keys enrolled
   machines publish in IPA can be trusted by clients through `/var/lib/sss/pubconf/known_hosts`.
+
+## Policy as code: `freeipa-vm policy`
+
+`freeipa-vm admin` with an `ipa ...` script changes the domain once. `freeipa-vm policy` keeps
+user groups, host groups, HBAC and sudo rules in a directory of YAML files, in Git, and brings the
+domain in line with it using ansible-freeipa's modules (`ipagroup`, `ipahostgroup`, `ipahbacrule`,
+`ipasudorule`, ...), run from the controller:
+
+```bash
+cvcpkg install freeipa-server-vm ansible-core-cp312 ansible-freeipa --prefix ~/opt/freeipa
+F=~/opt/freeipa/bin/freeipa-vm
+
+$F policy check ./policy                 # read and check the files; no deployment, no server
+$F policy plan lab ./policy              # what apply would change (ansible --check --diff)
+$F policy apply lab ./policy             # make the changes; a second apply changes nothing
+```
+
+- **Where Ansible comes from.** freeipa-vm uses the `ansible-playbook` in its own prefix, then
+  the one on `PATH`, or `FREEIPA_VM_ANSIBLE_BIN` (a `bin/` directory). With a cvcpkg prefix it
+  uses only that prefix's collections (`share/ansible/collections`), so another copy in
+  `~/.ansible` cannot stand in for the pinned one. See [ansible.md](ansible.md).
+- **Who changes what.** policy owns what its files name. txwtf pushes people and its own
+  `txwtf-`-prefixed groups, host group and rules (txwtf's FreeIPA design, D1 and D5, in
+  `docs/roadmap/FREEIPA_INTEGRATION.md`); people are never created by policy.
+- **The admin password never reaches Ansible.** freeipa-vm runs `kinit admin` on the server with
+  the password on SSH stdin (as `admin` does), into a ticket cache in `/run/freeipa-vm` (tmpfs,
+  root only, at most one hour). The modules use that ticket. The cache is destroyed when the run
+  ends, whether it succeeds or fails. Nothing is written to the playbook, its variables, the
+  inventory or the logs.
+- **The server is reached as `ssh` and `freeipa-vm ssh` reach it:** root, the deployment's key,
+  its pinned host keys, the hypervisor host as jump host when it is remote.
+  `--on NAME` picks another server (default: the primary). Replication takes the change to the rest.
+
+### The policy directory
+
+Every `*.yaml` / `*.yml` file directly in the directory is read. Each file maps kinds to lists of
+objects, and a kind may be split across files. The shipped example is
+`share/freeipa-server-vm/policy/example/` (`recipes/freeipa-server-vm/policy/example/` in a checkout):
+
+```yaml
+# groups.yaml
+groups:
+  - name: ops
+    description: Operators, with sudo on the web servers
+    user: [alice]
+# hostgroups.yaml
+hostgroups:
+  - name: web
+    host: [web1.ipa.example.internal]
+# hbac.yaml
+hbacrules:
+  - name: allow_all            # FreeIPA's allow-everything rule: off once the rules below exist
+    enabled: false
+  - name: admins-everywhere
+    group: [admins]
+    hostcategory: all
+    servicecategory: all
+  - name: ops-web
+    group: [ops]
+    hostgroup: [web]
+    hbacsvc: [sshd, sudo, sudo-i]
+  - name: pushed-ops-web       # txwtf's group, granted by policy
+    group: [txwtf-ops]
+    hostgroup: [web]
+    hbacsvc: [sshd]
+# sudo.yaml
+sudorules:
+  - name: ops-all-web
+    group: [ops]
+    hostgroup: [web]
+    cmdcategory: all
+    runasusercategory: all
+    runasgroupcategory: all
+    sudooption: ["!authenticate"]
+```
+
+| Kind | Module | Keys besides `name` and `state` |
+|---|---|---|
+| `groups` | `ipagroup` | `description`, `nonposix`; members `user`, `group` |
+| `hostgroups` | `ipahostgroup` | `description`; members `host`, `hostgroup` |
+| `hbacsvcs` | `ipahbacsvc` | `description` |
+| `hbacsvcgroups` | `ipahbacsvcgroup` | `description`; members `hbacsvc` |
+| `sudocmds` | `ipasudocmd` | `description` (the name is the command's path) |
+| `sudocmdgroups` | `ipasudocmdgroup` | `description`; members `sudocmd` |
+| `hbacrules` | `ipahbacrule` | `description`, `usercategory`, `hostcategory`, `servicecategory`, `enabled`; members `user`, `group`, `host`, `hostgroup`, `hbacsvc`, `hbacsvcgroup` |
+| `sudorules` | `ipasudorule` | `description`, `usercategory`, `hostcategory`, `cmdcategory`, `runasusercategory`, `runasgroupcategory`, `order`, `enabled`; members `user`, `group`, `host`, `hostgroup`, `allow_sudocmd`, `deny_sudocmd`, `allow_sudocmdgroup`, `deny_sudocmdgroup`, `runasuser`, `runasgroup`, `sudooption` |
+
+- **A member list given is made exact:** members not in it are removed, including ones added by
+  hand in FreeIPA. A list left out is not touched.
+- **`state: absent` deletes** an object (it takes no other keys).
+- **Objects dropped from the files are left alone:** there is no pruning. Delete something by
+  marking it `absent`, apply, then drop it.
+- **`enabled: false|true`** disables or enables a rule. It runs after every rule exists, so
+  `allow_all` goes off only once its replacements are in place.
+- **Order of a run:** objects, then their members (a group may contain a group defined later),
+  then rules, then enabling and disabling, then deletions, rules first.
+- **Values are data:** a `{{ ... }}` in a policy file is kept as text, never run as a template.
+
+**Refused by `check`, `plan` and `apply`, before anything reaches a server:**
+- any name under `txwtf-`, in any case;
+- names under each `--protect PREFIX`, or a file's `protected_prefixes: [...]`, for another
+  instance's `freeipa.name_prefix`;
+- FreeIPA's built-in groups (`admins`, `ipausers`, `editors`, `trust admins`) and host group
+  (`ipaservers`);
+- anything but `enabled` on the built-in HBAC rules `allow_all` and `allow_systemd-user`;
+- deleting FreeIPA's default HBAC services;
+- unknown kinds and keys, values of the wrong shape, and a name defined twice.
+
+Members may name protected objects: `group: [txwtf-ops]` in a policy rule grants txwtf's group
+access, and changes the rule, not the group. `policy check` needs no deployment, so a policy
+repository can run it in CI.
+
+### Plan, apply and what to expect
+
+- `plan` is `ansible-playbook --check --diff`. It prints each object that would change, once per
+  step (a new group shows up when it is created and again when its members are set), and ends
+  `policy plan: N change(s) to make` or `no changes`. Most ansible-freeipa modules report that
+  an object would change without printing a diff.
+- `apply` prints the objects it changed. A second `apply` with the same files ends
+  `no changes; the domain already matches`.
+- Each plan and apply is logged in `logs/<time>-policy-plan.log` / `-policy-apply.log`.
+- The same caching applies as for hand-made rules ([Access policy](#access-policy-hbac-sudo-ssh-keys)):
+  HBAC changes reach clients within seconds. A *new* sudo rule reaches a client at SSSD's next
+  smart refresh, or at once after that client's cache reset.
 
 ## Consumers: applications and other services
 
@@ -568,10 +697,9 @@ commands (`init` + `up` + `replica` + `verify`; `plan`; `down --yes`), and mark 
   add a controller-side Ansible (ansible-core and its Python stack, which cvcpkg would have to
   package) and an inventory, and buy nothing the unattended installers lack: three commands with
   `--unattended` are the whole install. ansible-freeipa's value is in the other modules
-  (`ipauser`, `ipagroup`, `ipahbacrule`, `ipasudorule`, ...) for keeping **policy** as code. When we
-  want that, AlmaLinux ships it: `dnf install ansible-core ansible-freeipa` on a server (or any EL10
-  admin host) runs playbooks against the domain with no cvcpkg packaging. `freeipa-vm admin` with
-  an `ipa ...` script is the light version today.
+  (`ipauser`, `ipagroup`, `ipahbacrule`, `ipasudorule`, ...) for keeping **policy** as code, and
+  that is what `freeipa-vm policy` uses, with ansible-core and ansible-freeipa from cvcpkg on the
+  controller ([Policy as code](#policy-as-code-freeipa-vm-policy)).
 - **AlmaLinux's GenericCloud image, not the hypervisor's image server.** It is the vendor's build,
   pinned by a sha256 from its GPG-signed CHECKSUM, works on Incus, LXD, libvirt and clouds alike,
   and boots on x86-64-v2. (As built on 2026-12-18, images.linuxcontainers.org's
@@ -645,6 +773,36 @@ are now `--nat install --isolate yes`):
   `cn=groups,cn=accounts`.
 - `client` during a NAT window (7 min 36 s), NAT off afterwards. No secret found on any VM or on the
   application machine; teardown 5.6 s.
+
+**Policy as code** (2026-12-26, Incus host). Deployment `poltest`: a new project and bridge,
+the default `--nat install --isolate yes`, `up` 31 min 24 s, Ubuntu 24.04 client `web1`. Ansible was
+`ansible-core-cp312` 2.21.7 and `ansible-freeipa` 1.18.0, installed from a file catalog. People
+alice, bob, carol and dave were made with `admin`. Stand-ins for txwtf's objects were made the
+same way: group `txwtf-ops` (dave), host group `txwtf-machines`, HBAC rule `txwtf-m1`. The policy
+was the shipped example with `web1` in the domain.
+
+- A policy naming `txwtf-ops` as a group was refused before any server was contacted; no ticket
+  cache was made on the server.
+- `plan` before the first apply listed 12 changes and changed nothing: no group `ops`, and
+  `allow_all` still enabled.
+- `apply`: 12 changes in 56 s. `allow_all` went off after the new rules existed.
+- After a cache reset on `web1`:
+  - alice (ops) logs in, and `sudo -n id -u` = 0;
+  - bob (devs) logs in, and sudo is refused;
+  - carol is refused (`pam_sss(sshd:account): Access denied`);
+  - dave (in `txwtf-ops`, granted by the policy rule `pushed-ops-web`) logs in, and sudo is refused.
+- A second `apply`, and a `plan`: no changes.
+- Drift: carol was added to `ops` by hand. `plan` showed 1 change (`ops`), and `apply` put the
+  members back to alice.
+- `state: absent` on `devs-web` and `devs` deleted both; bob was refused afterwards, and a repeat
+  apply made no changes.
+- txwtf's stand-ins were unchanged: their `--all --raw` show output matched before and after,
+  apart from `memberOf`, which IPA sets on `txwtf-ops` when a rule grants it.
+- Nothing was left behind:
+  - no ticket cache or admin ticket on the server after each run;
+  - the admin password was in 0 files in the controller's `logs/` and `ansible/`;
+  - on both VMs it was in 0 files under `/root /tmp /var/tmp /var/log /run /home /etc`.
+- Teardown `down --yes --purge`: 7 s, nothing left.
 
 Not tested: CA-less installs (`--ca no`), `--dns no`,
 RHEL-family clients, `enroll` of a machine that is not a VM of ours, x86-64-v3 images, a real

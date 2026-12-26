@@ -20,6 +20,16 @@ $F restore-drill lab          # rebuild from code + that backup, isolated, compa
 $F down lab                   # shows what it deletes, asks; deletes only what it created
 ```
 
+Policy as code (user groups, host groups, HBAC and sudo rules from YAML, with
+ansible-freeipa; names under `txwtf-` are refused):
+
+```bash
+cvcpkg install ansible-core-cp312 ansible-freeipa --prefix ~/opt/freeipa
+$F policy check ./policy      # no deployment needed; the example is share/freeipa-server-vm/policy/example
+$F policy plan lab ./policy   # ansible --check --diff: what apply would change
+$F policy apply lab ./policy  # a second apply changes nothing
+```
+
 State and secrets stay on the controller in `~/.local/share/freeipa-vm/<deployment>/`
 (0700; secrets 0600). Nothing secret goes into a recipe, a cloud-init seed that
 outlives the first boot, a command line on the controller or host, or a log.

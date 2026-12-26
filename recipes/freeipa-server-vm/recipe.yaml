@@ -1,7 +1,7 @@
 schema_version: 1
 recipe:
   name: freeipa-server-vm
-  upstream_version: "0.1.0"
+  upstream_version: "0.2.0"
   cvc_revision: 1
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
@@ -19,8 +19,11 @@ recipe:
     Debian and RHEL-family clients; takes full backups off the server,
     encrypted; rehearses a restore in an isolated network; serves LDAP
     applications through read-only bind accounts over LDAPS; keeps its VMs
-    offline outside install windows; and deletes only what it created. The generated admin and Directory Manager passwords
-    stay on the controller (0600). Runbook: docs/freeipa.md.
+    offline outside install windows; keeps user groups, host groups, HBAC and
+    sudo rules as code (`freeipa-vm policy check|plan|apply`: YAML applied with
+    ansible-freeipa from the controller, names under txwtf- refused); and
+    deletes only what it created. The generated admin and Directory Manager
+    passwords stay on the controller (0600). Runbook: docs/freeipa.md.
 
 # Nothing to fetch at build time: the package is the tool's own scripts.  The
 # server image is fetched when a deployment is brought up, by the hypervisor
@@ -33,8 +36,15 @@ patches: []
 # Run time, on the controller: bash, ssh, ssh-keygen, gpg (backups), and for an
 # LXD host genisoimage, mkisofs or xorriso; on the hypervisor host: incus or
 # lxc, curl, sha256sum, tar, xz, python3 (verify).  All from the OS.
+# `freeipa-vm policy` also needs ansible-core and ansible-freeipa on the
+# controller; they are not runtime edges, so a controller that never runs
+# policy does not carry a Python stack (install them beside this package:
+# `cvcpkg install freeipa-server-vm ansible-core-cp312 ansible-freeipa`).
+# The test checks policy directories with them, so they are build edges.
 depends:
-  build: []
+  build:
+    - name: ansible-core-cp312
+    - name: ansible-freeipa
   runtime: []
   host_tools: []
 
@@ -51,6 +61,13 @@ package:
     - share/freeipa-server-vm/lib/host.sh
     - share/freeipa-server-vm/lib/guest.sh
     - share/freeipa-server-vm/lib/commands.sh
+    - share/freeipa-server-vm/lib/policy.sh
+    - share/freeipa-server-vm/policy/site.yml
+    - share/freeipa-server-vm/policy/lookup_plugins/freeipa_vm_policy.py
+    - share/freeipa-server-vm/policy/example/groups.yaml
+    - share/freeipa-server-vm/policy/example/hostgroups.yaml
+    - share/freeipa-server-vm/policy/example/hbac.yaml
+    - share/freeipa-server-vm/policy/example/sudo.yaml
     - share/freeipa-server-vm/guest/server-install.sh
     - share/freeipa-server-vm/guest/replica-install.sh
     - share/freeipa-server-vm/guest/client-install.sh

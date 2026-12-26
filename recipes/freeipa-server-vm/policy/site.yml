@@ -1,0 +1,209 @@
+# freeipa-vm policy: bring a FreeIPA domain's policy in line with a policy
+# directory, with ansible-freeipa.  Run by `freeipa-vm policy check|plan|apply`
+# (plan adds --check --diff); the format is in docs/freeipa.md, "Policy as code".
+#
+# Extra vars from freeipa-vm: policy_dir, policy_protect (extra protected name
+# prefixes; txwtf- always is) and policy_ccache, a Kerberos ticket cache for
+# admin on the server that freeipa-vm made with kinit (the password went over
+# SSH stdin).  No password reaches Ansible.
+#
+# Order: objects first, then their members (so a group may contain a group
+# defined after it), then rules, then enabling/disabling rules (allow_all goes
+# off only once the rules that replace it exist), then deletions, rules first.
+# A member list given in the policy is made exact; a list left out is not
+# touched.
+
+- name: Check the policy
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read and check the policy directory
+      ansible.builtin.set_fact:
+        policy: "{{ query('freeipa_vm_policy', policy_dir, protect=policy_protect | default([]))[0] }}"
+
+    - name: Policy read
+      ansible.builtin.debug:
+        msg: >-
+          {{ policy.files | length }} file(s) in {{ policy_dir }}; protected prefixes:
+          {{ policy.protected_prefixes | join(', ') }};
+          {% for k in ['hbacsvcs', 'hbacsvcgroups', 'sudocmds', 'sudocmdgroups', 'groups',
+                       'hostgroups', 'hbacrules', 'sudorules'] %}{{ k }} {{ policy[k] | length }}{{ ', ' if not loop.last }}{% endfor %}
+
+- name: Apply the policy
+  hosts: ipaserver
+  gather_facts: false
+  environment:
+    KRB5CCNAME: "{{ policy_ccache }}"
+  module_defaults:
+    group/freeipa.ansible_freeipa.modules:
+      ipaadmin_principal: admin
+      ipaapi_context: server
+  vars:
+    p: "{{ hostvars['localhost'].policy }}"
+  tasks:
+    - name: Ticket cache present
+      ansible.builtin.command: klist -s -c {{ policy_ccache | quote }}
+      changed_when: false
+      check_mode: false
+
+    # ── objects ───────────────────────────────────────────────────────────
+    - name: HBAC services
+      freeipa.ansible_freeipa.ipahbacsvc:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+      loop: "{{ p.hbacsvcs | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: HBAC service groups
+      freeipa.ansible_freeipa.ipahbacsvcgroup:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        hbacsvc: "{{ item.hbacsvc | default(omit) }}"
+      loop: "{{ p.hbacsvcgroups | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: Sudo commands
+      freeipa.ansible_freeipa.ipasudocmd:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+      loop: "{{ p.sudocmds | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: Sudo command groups
+      freeipa.ansible_freeipa.ipasudocmdgroup:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        sudocmd: "{{ item.sudocmd | default(omit) }}"
+      loop: "{{ p.sudocmdgroups | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: User groups
+      freeipa.ansible_freeipa.ipagroup:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        nonposix: "{{ item.nonposix | default(omit) }}"
+      loop: "{{ p.groups | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: Host groups
+      freeipa.ansible_freeipa.ipahostgroup:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+      loop: "{{ p.hostgroups | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    # ── members ───────────────────────────────────────────────────────────
+    - name: User group members
+      freeipa.ansible_freeipa.ipagroup:
+        name: "{{ item.name }}"
+        user: "{{ item.user | default(omit) }}"
+        group: "{{ item.group | default(omit) }}"
+      loop: "{{ p.groups | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+      when: item.user is defined or item.group is defined
+
+    - name: Host group members
+      freeipa.ansible_freeipa.ipahostgroup:
+        name: "{{ item.name }}"
+        host: "{{ item.host | default(omit) }}"
+        hostgroup: "{{ item.hostgroup | default(omit) }}"
+      loop: "{{ p.hostgroups | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+      when: item.host is defined or item.hostgroup is defined
+
+    # ── rules ─────────────────────────────────────────────────────────────
+    - name: HBAC rules
+      freeipa.ansible_freeipa.ipahbacrule:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        usercategory: "{{ item.usercategory | default(omit) }}"
+        hostcategory: "{{ item.hostcategory | default(omit) }}"
+        servicecategory: "{{ item.servicecategory | default(omit) }}"
+        user: "{{ item.user | default(omit) }}"
+        group: "{{ item.group | default(omit) }}"
+        host: "{{ item.host | default(omit) }}"
+        hostgroup: "{{ item.hostgroup | default(omit) }}"
+        hbacsvc: "{{ item.hbacsvc | default(omit) }}"
+        hbacsvcgroup: "{{ item.hbacsvcgroup | default(omit) }}"
+      loop: "{{ p.hbacrules | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: Sudo rules
+      freeipa.ansible_freeipa.ipasudorule:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        usercategory: "{{ item.usercategory | default(omit) }}"
+        hostcategory: "{{ item.hostcategory | default(omit) }}"
+        cmdcategory: "{{ item.cmdcategory | default(omit) }}"
+        runasusercategory: "{{ item.runasusercategory | default(omit) }}"
+        runasgroupcategory: "{{ item.runasgroupcategory | default(omit) }}"
+        order: "{{ item.order | default(omit) }}"
+        user: "{{ item.user | default(omit) }}"
+        group: "{{ item.group | default(omit) }}"
+        host: "{{ item.host | default(omit) }}"
+        hostgroup: "{{ item.hostgroup | default(omit) }}"
+        allow_sudocmd: "{{ item.allow_sudocmd | default(omit) }}"
+        deny_sudocmd: "{{ item.deny_sudocmd | default(omit) }}"
+        allow_sudocmdgroup: "{{ item.allow_sudocmdgroup | default(omit) }}"
+        deny_sudocmdgroup: "{{ item.deny_sudocmdgroup | default(omit) }}"
+        runasuser: "{{ item.runasuser | default(omit) }}"
+        runasgroup: "{{ item.runasgroup | default(omit) }}"
+        sudooption: "{{ item.sudooption | default(omit) }}"
+      loop: "{{ p.sudorules | selectattr('state', 'eq', 'present') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: HBAC rules enabled or disabled
+      freeipa.ansible_freeipa.ipahbacrule:
+        name: "{{ item.name }}"
+        state: "{{ 'enabled' if item.enabled else 'disabled' }}"
+      loop: "{{ p.hbacrules | selectattr('state', 'eq', 'present') | selectattr('enabled', 'defined') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: Sudo rules enabled or disabled
+      freeipa.ansible_freeipa.ipasudorule:
+        name: "{{ item.name }}"
+        state: "{{ 'enabled' if item.enabled else 'disabled' }}"
+      loop: "{{ p.sudorules | selectattr('state', 'eq', 'present') | selectattr('enabled', 'defined') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    # ── deletions, rules first ────────────────────────────────────────────
+    - name: Sudo rules removed
+      freeipa.ansible_freeipa.ipasudorule: {name: "{{ item.name }}", state: absent}
+      loop: "{{ p.sudorules | selectattr('state', 'eq', 'absent') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: HBAC rules removed
+      freeipa.ansible_freeipa.ipahbacrule: {name: "{{ item.name }}", state: absent}
+      loop: "{{ p.hbacrules | selectattr('state', 'eq', 'absent') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: Host groups removed
+      freeipa.ansible_freeipa.ipahostgroup: {name: "{{ item.name }}", state: absent}
+      loop: "{{ p.hostgroups | selectattr('state', 'eq', 'absent') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: User groups removed
+      freeipa.ansible_freeipa.ipagroup: {name: "{{ item.name }}", state: absent}
+      loop: "{{ p.groups | selectattr('state', 'eq', 'absent') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: Sudo command groups removed
+      freeipa.ansible_freeipa.ipasudocmdgroup: {name: "{{ item.name }}", state: absent}
+      loop: "{{ p.sudocmdgroups | selectattr('state', 'eq', 'absent') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: Sudo commands removed
+      freeipa.ansible_freeipa.ipasudocmd: {name: "{{ item.name }}", state: absent}
+      loop: "{{ p.sudocmds | selectattr('state', 'eq', 'absent') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: HBAC service groups removed
+      freeipa.ansible_freeipa.ipahbacsvcgroup: {name: "{{ item.name }}", state: absent}
+      loop: "{{ p.hbacsvcgroups | selectattr('state', 'eq', 'absent') | list }}"
+      loop_control: {label: "{{ item.name }}"}
+
+    - name: HBAC services removed
+      freeipa.ansible_freeipa.ipahbacsvc: {name: "{{ item.name }}", state: absent}
+      loop: "{{ p.hbacsvcs | selectattr('state', 'eq', 'absent') | list }}"
+      loop_control: {label: "{{ item.name }}"}

@@ -28,6 +28,12 @@ on an Incus or LXD host, local or reached over SSH.
                                            rebuild a server from code + a backup, isolated
   freeipa-vm status DEPLOYMENT             settings, VMs, backups
   freeipa-vm plan DEPLOYMENT               what `down` would delete (read-only)
+  freeipa-vm policy check DIR              check a policy directory (YAML); touches nothing
+  freeipa-vm policy plan DEPLOYMENT DIR [--on NAME] [--protect PREFIX]
+                                           what `policy apply` would change (ansible --check --diff)
+  freeipa-vm policy apply DEPLOYMENT DIR [--on NAME] [--protect PREFIX]
+                                           bring groups, host groups, HBAC and sudo rules in line
+                                           with DIR (ansible-freeipa; txwtf- names are refused)
   freeipa-vm down DEPLOYMENT [--yes] [--purge]            delete what this deployment made
 
 init options (defaults in brackets):
@@ -64,7 +70,8 @@ init options (defaults in brackets):
 Environment: FREEIPA_VM_HOME (state, default ~/.local/share/freeipa-vm),
 FREEIPA_VM_SECRET_HOOK (run as `hook store DEPLOYMENT NAME FILE` for each new secret),
 FREEIPA_VM_TARGET_SSH_OPTS (extra ssh options for ssh: targets of enroll and ldap-check),
-FREEIPA_VM_HOST_CACHE (image and seed cache on the host, default ~/.cache/freeipa-vm).
+FREEIPA_VM_HOST_CACHE (image and seed cache on the host, default ~/.cache/freeipa-vm),
+FREEIPA_VM_ANSIBLE_BIN (the bin/ holding ansible-playbook for `policy`; default: this prefix, then PATH).
 EOF
 }
 
@@ -77,6 +84,7 @@ main() {
         init|set|up|replica|client|enroll|admin|ssh|bind-account|ldap-check|nat|connection|verify|backup|schedule-backups|pull-backups|restore-drill|status|plan|down)
             [ $# -ge 1 ] || die "usage: freeipa-vm $cmd DEPLOYMENT ..."
             "cmd_${cmd//-/_}" "$@" ;;
+        policy) cmd_policy "$@" ;;
         *) usage >&2; die "unknown command: $cmd" ;;
     esac
 }
