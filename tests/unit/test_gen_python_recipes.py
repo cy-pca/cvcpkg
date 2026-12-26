@@ -1541,6 +1541,9 @@ class TestNoWindowsAndSiteFiles:
         # After the install, before the import check.
         assert sh.index("pip install") < sh.index("w.pth") < sh.index('cvc_python_check "')
 
+    # The block is build.sh code and _SITE_FILES has no build.ps1 half: a column
+    # listed there never builds on Windows (test_site_files_need_a_column_without_windows).
+    @pytest.mark.skipif(sys.platform == "win32", reason="runs a bash test script")
     def test_site_files_block_writes_into_the_columns_site_packages(self, tmp_path, monkeypatch):
         import subprocess
 
