@@ -17,6 +17,7 @@ from cvcpkg.cli._helpers import (
     _human_size,
     _link_opt,
     _platform_opt,
+    _python_column_hints,
 )
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -371,6 +372,23 @@ def download(
 
     if not entries:
         raise click.ClickException("no bundles found in catalog for this platform tuple.")
+
+    # A bare Python library name (`download openpyxl`) matches nothing: only its
+    # per-interpreter columns are packages.  Name them instead of the
+    # resolver's "no candidate for 'openpyxl'".
+    provided = {v for e in entries for v in e.provides}
+    missing = [c for c in reqs if c.name not in candidates and c.name not in provided]
+    column_hints = (
+        _python_column_hints(missing, entries, requested_org, {}, command="download")
+        if missing
+        else {}
+    )
+    if column_hints:
+        raise click.ClickException(
+            "requested component(s) not found in the catalog for this platform tuple: "
+            + ", ".join(c.display_name for c in missing)
+            + "".join(f"\n{column_hints[c.name]}" for c in missing if c.name in column_hints)
+        )
 
     from cvcpkg.resolver import resolve
 
