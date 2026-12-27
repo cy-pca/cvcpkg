@@ -239,13 +239,29 @@ def test_host_freebsd_major_reads_the_userland(monkeypatch):
     assert plat.host_freebsd_major() == 15
 
 
-def test_host_freebsd_major_falls_back_to_the_kernel(monkeypatch):
+def test_host_freebsd_major_falls_back_to_a_freebsd_kernel(monkeypatch):
     monkeypatch.delenv("CVCPKG_HOST_FREEBSD", raising=False)
     monkeypatch.setattr(plat, "_command_output", lambda argv: None)
+    monkeypatch.setattr(plat.platform, "system", lambda: "FreeBSD")
     monkeypatch.setattr(plat.platform, "release", lambda: "15.1-RELEASE-p1")
     assert plat.host_freebsd_major() == 15
     monkeypatch.setattr(plat.platform, "release", lambda: "unknown")
     assert plat.host_freebsd_major() == 14
+
+
+@pytest.mark.parametrize(
+    ("system", "release"), [("Darwin", "25.2.0"), ("Linux", "6.8.0-90-generic")]
+)
+def test_another_kernels_release_says_nothing(monkeypatch, system, release):
+    """A test that sets sys.platform to freebsd* runs on macOS or Linux: their releases
+    (Darwin 25, Linux 6) must not be read as a FreeBSD major."""
+    monkeypatch.delenv("CVCPKG_HOST_FREEBSD", raising=False)
+    monkeypatch.setattr(plat, "_command_output", lambda argv: None)
+    monkeypatch.setattr(plat.platform, "system", lambda: system)
+    monkeypatch.setattr(plat.platform, "release", lambda: release)
+    assert plat.host_freebsd_major() == 14
+    monkeypatch.setattr(sys, "platform", "freebsd13")
+    assert plat.detect_platform() == "freebsd"
 
 
 @pytest.mark.parametrize(("value", "detected"), [("14.4", "freebsd"), ("15.1", "freebsd15")])

@@ -179,14 +179,16 @@ def host_freebsd_major() -> int:
     ``CVCPKG_HOST_FREEBSD`` (``15`` or ``15.1``) overrides it, as
     ``CVCPKG_HOST_GLIBC`` does the glibc version.  Otherwise
     ``freebsd-version -u`` -- the userland, which is what a binary links
-    against (a 14.x jail on a 15.x kernel is a 14.x host) -- and, failing that,
-    the kernel's release.  ``sys.platform`` is no help: it is fixed when the
-    interpreter is built.
+    against (a 14.x jail on a 15.x kernel is a 14.x host) -- and, failing that
+    on a FreeBSD kernel, the kernel's release.  Anywhere else (a test that sets
+    ``sys.platform``) it is the legacy major: Darwin's or Linux's release says
+    nothing about FreeBSD.  ``sys.platform`` is no help either: it is fixed
+    when the interpreter is built.
     """
     for text in (
         os.environ.get("CVCPKG_HOST_FREEBSD", ""),
         _command_output(["freebsd-version", "-u"]) or "",
-        platform.release(),
+        platform.release() if platform.system() == "FreeBSD" else "",
     ):
         m = _RELEASE_MAJOR.match(text)
         if m:
