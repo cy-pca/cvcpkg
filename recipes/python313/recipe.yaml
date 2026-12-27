@@ -80,7 +80,16 @@ recipe:
   # other platform.  3.13 defaults to --with-system-libmpdec, so cvc.11's needs the
   # host's libmpdec.so.4 (ports, pkgsrc); build-python.sh passes
   # --without-system-libmpdec.
-  cvc_revision: 13
+  # Bumped 13 -> 14 (linux, macOS, the BSDs): the stdlib and pip ship checked-hash
+  # .pyc.  make install writes timestamp .pyc, and a bundle unpacks every file with
+  # mtime 0, so in an installed prefix no .pyc matched its source: every start
+  # compiled the stdlib again, in memory, or into __pycache__ where the prefix was
+  # writable.  _common/build-python.sh recompiles lib/python3.13 with
+  # --invalidation-mode checked-hash, records source paths relative to the prefix
+  # instead of the builder's job directory, and fails the build if a .pyc is not
+  # checked-hash.  Windows (PC\layout --precompile) already ships them; wasm, wasi
+  # and cosmo rebuild unchanged.
+  cvc_revision: 14
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
