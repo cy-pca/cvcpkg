@@ -36,6 +36,7 @@ from cvcpkg import cache as cache_mod
 from cvcpkg._archive import archive_format, open_tar
 from cvcpkg.errors import InstallError
 from cvcpkg.lockfile import LockEntry, Lockfile
+from cvcpkg.platform import platform_in
 
 # Every bundle writes into this directory (manifest.yaml, recipe/, ...), so a
 # member under it is shared metadata, not package payload: it is only safe to
@@ -202,7 +203,7 @@ def _recipe_dep_names(recipe_yaml: Path, platform: str) -> list[str] | None:
             names.append(d.split("/", 1)[-1])
         elif isinstance(d, dict) and d.get("name"):
             plats = d.get("platforms")
-            if plats and platform not in plats:
+            if plats and not platform_in(platform, plats):
                 continue
             names.append(d["name"])
     return names

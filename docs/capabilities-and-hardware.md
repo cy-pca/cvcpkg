@@ -127,6 +127,11 @@ additionally advertise the glibc floors they can produce for (a 2.35 machine
 satisfies the 2.35, 2.38 and 2.39 floors); those names are builder-only and
 never part of the install-side set.
 
+FreeBSD majors are not a floor but separate platforms: a 14.x and a 15.x
+build of one version are different bundles (`freebsd` and `freebsd15`), so
+a FreeBSD builder registers under its major's column instead of advertising
+a capability. See [freebsd-columns.md](freebsd-columns.md).
+
 ### x86-64 levels (`build.min_cpu`)
 
 Builders on x86_64 hosts also advertise the x86-64 psABI levels their CPU

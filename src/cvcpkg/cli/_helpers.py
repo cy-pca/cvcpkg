@@ -27,6 +27,7 @@ _VALID_PLATFORMS = [
     "wasi",
     "cosmo",
     "freebsd",
+    "freebsd15",
     "openbsd",
     "netbsd",
     "haiku",

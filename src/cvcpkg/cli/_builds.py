@@ -13,7 +13,7 @@ import click
 from cvcpkg.cli import cli
 from cvcpkg.cli._server import _api_request
 from cvcpkg.optional import require_httpx
-from cvcpkg.platform import NEUTRAL_CONFIG, NEUTRAL_LINK
+from cvcpkg.platform import NEUTRAL_CONFIG, NEUTRAL_LINK, platform_in
 
 # Build-job states that never change again.  "unschedulable" IS terminal:
 # the server reaps a pending job to it when no registered builder covers
@@ -1224,7 +1224,7 @@ def builds_submit_dag(
                     names.append(dep)
                 elif isinstance(dep, dict):
                     only_on = dep.get("platforms")
-                    if plat and key != "host_tools" and only_on and plat not in only_on:
+                    if plat and key != "host_tools" and only_on and not platform_in(plat, only_on):
                         continue  # dep does not apply on the target platform
                     names.append(dep["name"])
         return names
@@ -1243,7 +1243,7 @@ def builds_submit_dag(
         published one host-tagged bundle per platform for packages that should
         have shipped a single noarch one.
         """
-        return plat in _matrix_platforms(name)
+        return platform_in(plat, _matrix_platforms(name))
 
     def _has_any_entry(name: str) -> bool:
         """True if *name* has an `any` entry, i.e. it publishes a noarch bundle.

@@ -10,7 +10,7 @@ import platform
 import re
 import struct
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 # Canonical vocabularies for the package keyspace. The catalog is keyed by
 # these exact strings; every ingestion boundary (CLI detection, composite
@@ -25,6 +25,8 @@ CANONICAL_PLATFORMS = frozenset(
         "windows",
         "windows-gnu",
         "freebsd",
+        # FreeBSD 15.x is its own column: see FREEBSD_COLUMNS below.
+        "freebsd15",
         "openbsd",
         "netbsd",
         "haiku",
@@ -111,6 +113,86 @@ def noarch_build_target() -> tuple[str, str]:
 
 PLATFORM_ALIASES = {"win": "windows"}
 
+# FreeBSD keeps one binary ABI per major release.  A program built on 14.x
+# links base's libutil.so.9, which 15.x replaced with libutil.so.10, so it does
+# not start on 15 without the compat14x package; one built on 15.x does not
+# start on 14 at all.  So each major is its own catalog key -- the wasm/wasm-mt
+# and windows/windows-gnu precedent of one OS, two ABIs, two keys.  "freebsd"
+# stays the 14.x column (every FreeBSD bundle published before this table was
+# built on 14.x, and the fleet's FreeBSD builders run 14.x); "freebsd15" is the
+# 15.x column (OPNsense 26.7 is FreeBSD 15.1).  Recipes keep their
+# ``platform: freebsd`` matrix entries and ``platforms: [freebsd]`` scopes:
+# platform_family() maps a column back to "freebsd" wherever a recipe or the
+# builder asks "is this FreeBSD", and an entry naming a column itself wins.
+FREEBSD_LEGACY_MAJOR = 14
+FREEBSD_COLUMNS = {15: "freebsd15"}
+PLATFORM_FAMILY = {column: "freebsd" for column in FREEBSD_COLUMNS.values()}
+
+
+def platform_family(platform: str) -> str:
+    """The family a platform's recipes are written for: ``freebsd15`` -> ``freebsd``.
+
+    Every other platform is its own family.
+    """
+    return PLATFORM_FAMILY.get(platform, platform)
+
+
+def platform_in(platform: str, platforms: Iterable[str]) -> bool:
+    """True when *platform* is listed in *platforms*, itself or by its family.
+
+    For a recipe's ``platforms:`` scopes (dependencies, package files) and
+    matrix entries: ``[freebsd]`` covers the ``freebsd15`` column too.
+    """
+    plats = set(platforms)
+    return platform in plats or platform_family(platform) in plats
+
+
+def freebsd_column(major: int) -> str:
+    """The catalog key for bundles built on FreeBSD *major*.
+
+    14 and older are ``freebsd``; a major with a column of its own maps to it.
+    A newer major with no column yet maps to ``freebsd<major>``, which is not
+    canonical, so the server refuses its bundles instead of filing them under
+    an ABI they don't have.
+    """
+    if major <= FREEBSD_LEGACY_MAJOR:
+        return "freebsd"
+    return FREEBSD_COLUMNS.get(major, f"freebsd{major}")
+
+
+def freebsd_column_major(platform: str) -> int | None:
+    """The FreeBSD major a column's bundles are built on, or None if not FreeBSD."""
+    if platform == "freebsd":
+        return FREEBSD_LEGACY_MAJOR
+    for major, column in FREEBSD_COLUMNS.items():
+        if column == platform:
+            return major
+    return None
+
+
+_RELEASE_MAJOR = re.compile(r"^\s*(\d+)")
+
+
+def host_freebsd_major() -> int:
+    """The FreeBSD major release of this host's userland.
+
+    ``CVCPKG_HOST_FREEBSD`` (``15`` or ``15.1``) overrides it, as
+    ``CVCPKG_HOST_GLIBC`` does the glibc version.  Otherwise
+    ``freebsd-version -u`` -- the userland, which is what a binary links
+    against (a 14.x jail on a 15.x kernel is a 14.x host) -- and, failing that,
+    the kernel's release.  ``sys.platform`` is no help: it is fixed when the
+    interpreter is built.
+    """
+    for text in (
+        os.environ.get("CVCPKG_HOST_FREEBSD", ""),
+        _command_output(["freebsd-version", "-u"]) or "",
+        platform.release(),
+    ):
+        m = _RELEASE_MAJOR.match(text)
+        if m:
+            return int(m.group(1))
+    return FREEBSD_LEGACY_MAJOR
+
 
 def served_by_any_entry(matrix_platforms: Sequence[str], target: str) -> bool:
     """True when a build for *target* is driven by a recipe's ``platform: any`` entry.
@@ -138,8 +220,9 @@ def served_by_any_entry(matrix_platforms: Sequence[str], target: str) -> bool:
     # An explicit request to build "any" is the noarch build itself.
     if not norm_target or norm_target == "any":
         return True
-    # A target with its own entry is built by it, not by the fallback.
-    return norm_target not in plats
+    # A target with its own entry (or its family's: freebsd for freebsd15) is
+    # built by it, not by the fallback.
+    return not platform_in(norm_target, plats)
 
 
 def is_noarch_bundle(bundle_platform: str, bundle_arch: str) -> bool:
@@ -294,8 +377,12 @@ def normalize_arch(value: str) -> str:
 def detect_platform() -> str:
     """Return the canonical platform tag for the current host.
 
-    One of 'linux', 'macos', 'windows', 'freebsd', 'openbsd', 'netbsd',
-    or 'haiku' (DragonFly BSD detects as 'freebsd' — see below).
+    One of 'linux', 'macos', 'windows', 'freebsd', 'freebsd15', 'openbsd',
+    'netbsd', or 'haiku' (DragonFly BSD detects as 'freebsd' — see below).
+
+    A FreeBSD host detects as its major release's column
+    (:func:`freebsd_column` of :func:`host_freebsd_major`): ``freebsd`` up to
+    14.x, ``freebsd15`` on 15.x.
 
     GhostBSD note: GhostBSD's kernel identifies as FreeBSD (sys.platform
     is ``freebsd*``), so GhostBSD hosts intentionally detect as
@@ -318,7 +405,7 @@ def detect_platform() -> str:
     if s in ("win32", "cygwin"):
         return "windows"
     if s.startswith("freebsd"):
-        return "freebsd"
+        return freebsd_column(host_freebsd_major())
     if s.startswith("openbsd"):
         return "openbsd"
     if s.startswith("netbsd"):
@@ -390,7 +477,7 @@ def detect_libc() -> str:
         return "msvcrt"
     if plat == "macos":
         return "libc++ABI"
-    if plat == "freebsd":
+    if platform_family(plat) == "freebsd":
         return "freebsd-libc"
     if plat == "openbsd":
         return "openbsd-libc"

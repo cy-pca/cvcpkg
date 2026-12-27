@@ -19,6 +19,7 @@ from cvcpkg import cache as cache_mod
 from cvcpkg._archive import archive_format, materialize_symlinks, open_tar
 from cvcpkg.errors import DownloadIntegrityError, InstallError, IntegrityError
 from cvcpkg.manifest import CatalogEntry
+from cvcpkg.platform import platform_in
 from cvcpkg.retry import backoff_delay, with_retry
 
 if TYPE_CHECKING:
@@ -711,7 +712,9 @@ def source_build_deps(
         return None
     # A recipe with no build for this platform cannot be the fallback: let the
     # resolver report the name unsatisfiable instead of starting a doomed build.
-    if not any(m.platform in (platform, "any") for m in recipe.build_matrix):
+    if not any(
+        m.platform == "any" or platform_in(platform, [m.platform]) for m in recipe.build_matrix
+    ):
         return None
     return _build_then_runtime_deps(recipe, name, platform)
 
@@ -731,7 +734,7 @@ def _build_then_runtime_deps(recipe: Recipe, name: str, platform: str) -> list[s
             dep = d.split("/", 1)[-1]
         else:
             plats = d.get("platforms")
-            if plats and platform not in plats:
+            if plats and not platform_in(platform, plats):
                 continue
             dep = d["name"]
         if dep != name and dep not in names:
