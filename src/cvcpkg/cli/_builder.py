@@ -25,6 +25,7 @@ from cvcpkg.cli._server import _api_request
 from cvcpkg.heartbeat import unwatch as heartbeat_unwatch
 from cvcpkg.heartbeat import watch as heartbeat_watch
 from cvcpkg.optional import require_httpx
+from cvcpkg.platform import platform_in
 from cvcpkg.semver import version_sort_key
 
 # Written last, inside a fully extracted cross-toolchain cache entry.  Its
@@ -198,7 +199,7 @@ def _dep_version_specs(depends: dict | None, platform: str) -> dict[str, list[st
             if not isinstance(dep, dict) or not dep.get("name"):
                 continue
             plats = dep.get("platforms")
-            if plats and platform not in plats:
+            if plats and not platform_in(platform, plats):
                 continue
             spec = str(dep.get("version") or "").strip()
             if spec:
@@ -219,7 +220,7 @@ def _host_tool_names(depends: dict | None, platform: str) -> list[str]:
             name = dep
         elif isinstance(dep, dict):
             plats = dep.get("platforms")
-            if plats and platform not in plats:
+            if plats and not platform_in(platform, plats):
                 continue
             name = dep.get("name") or ""
         else:
@@ -3463,7 +3464,7 @@ def builder_run(
                     names.append(dep)
                 elif isinstance(dep, dict):
                     plats = dep.get("platforms")
-                    if plats and job_platform not in plats:
+                    if plats and not platform_in(job_platform, plats):
                         continue
                     names.append(dep["name"])
         return names
