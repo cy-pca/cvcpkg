@@ -96,6 +96,13 @@ recipe:
   # instead of the builder's job directory, and fails the build if a .pyc is not
   # checked-hash.  Windows (PC\layout --precompile) already ships them; wasm, wasi
   # and cosmo rebuild unchanged.
+  # Also in cvc.16 (Windows): rebuilt against openssl 3.4.1+cvc.14 (#710), as
+  # python314 cvc.2.  The Windows bundle ships its own libcrypto-3-x64.dll in
+  # DLLs\, which the process loads first, and cvc.15's came from an openssl that
+  # looks for its providers in the builder's temp install dir, so the legacy
+  # provider could not load (cryptography warns on import).  cvc.14's finds
+  # lib\ossl-modules beside the DLL.  The other platforms link the prefix's
+  # libcrypto and need no rebuild for this.
   cvc_revision: 16
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
