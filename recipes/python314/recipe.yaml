@@ -32,9 +32,14 @@ recipe:
   # _rust too) uses it.  cvc.1's copy came from openssl cvc.12, which looks for
   # its providers in the builder's temp install dir, so OpenSSL's legacy
   # provider could not load (cryptography warns on import).  cvc.14's libcrypto
-  # finds lib\ossl-modules beside the bin\ or DLLs\ it runs from.  The other
-  # platforms link the prefix's own libcrypto, so they pick cvc.14 up without a
-  # rebuild and stay at cvc.1.
+  # finds lib\ossl-modules beside the bin\ or DLLs\ it runs from.  (The other
+  # platforms link the prefix's own libcrypto, so they get cvc.14 without a
+  # rebuild.)
+  # Also in cvc.2 (linux, macOS, the BSDs): the stdlib and pip ship checked-hash
+  # .pyc, from _common/build-python.sh (cvcpkg#718, python311 cvc.17 and
+  # siblings).  cvc.1's are timestamp .pyc, and a bundle unpacks every file with
+  # mtime 0, so none matched its source in an installed prefix, and every start
+  # compiled the stdlib again.
   cvc_revision: 2
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
