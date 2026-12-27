@@ -25,7 +25,17 @@ recipe:
   # Not built yet: wasm, wasi and cosmo (no python313 bundle is published for
   # them either, and 3.14 moved its Emscripten tooling), and the free-threaded
   # python314t.
-  cvc_revision: 1
+  # cvc.2 (Windows): rebuilt against openssl 3.4.1+cvc.14 (cvcpkg#710).  The
+  # Windows bundle ships its own copy of libcrypto-3-x64.dll in DLLs\, beside
+  # _ssl and _hashlib (_common/build-python.ps1 step 2), and the process loads
+  # that copy first, so every module that links libcrypto (cryptography's
+  # _rust too) uses it.  cvc.1's copy came from openssl cvc.12, which looks for
+  # its providers in the builder's temp install dir, so OpenSSL's legacy
+  # provider could not load (cryptography warns on import).  cvc.14's libcrypto
+  # finds lib\ossl-modules beside the bin\ or DLLs\ it runs from.  The other
+  # platforms link the prefix's own libcrypto, so they pick cvc.14 up without a
+  # rebuild and stay at cvc.1.
+  cvc_revision: 2
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
