@@ -343,3 +343,57 @@ def test_a_freebsd_scoped_package_file_applies_to_freebsd15():
     assert not _entry_applies_to({"glob": "lib/x.so", "platforms": ["linux"]}, "freebsd15")
     assert _entry_applies_to("lib/libfoo.so*", "freebsd15")
     assert not _entry_applies_to("bin/foo.dll", "freebsd15")
+
+
+# ── the fleet builder: implicit tools ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("platform", "host", "link", "recipe", "tools"),
+    [
+        (
+            "freebsd15",
+            "",
+            "shared",
+            "openssl",
+            ("patchelf",),
+        ),  # the first freebsd15 populate missed it
+        ("freebsd", "", "shared", "openssl", ("patchelf",)),
+        ("linux", "", "shared", "openssl", ("patchelf",)),
+        ("openbsd", "", "shared", "openssl", ()),
+        ("freebsd15", "", "static", "openssl", ()),
+        ("freebsd15", "", "shared", "patchelf", ()),
+        ("windows", "linux", "shared", "openssl", ()),
+    ],
+)
+def test_a_job_installs_cvcpkgs_own_patchelf(platform, host, link, recipe, tools):
+    from cvcpkg.cli._builder import _implicit_tools
+
+    assert _implicit_tools(platform, host, link, recipe) == tools
+
+
+def test_a_freebsd15_job_takes_its_freebsd_scoped_deps():
+    """cmake's freebsd15 job built against the host's libcurl 8.24 (whose CURLPROXY_* are
+    long now) because its curl runtime dep, scoped `platforms: [..., freebsd, ...]`, was
+    dropped by an exact-match filter. The job's dep filters go by family."""
+    from cvcpkg.cli._builder import _dep_version_specs, _host_tool_names
+
+    depends = {
+        "runtime": [
+            {"name": "curl", "version": ">=8.0", "platforms": ["linux", "freebsd"]},
+            {"name": "openssl", "version": "^3.0"},
+        ],
+        "build": [{"name": "libffi", "version": ">=3", "platforms": ["freebsd"]}],
+        "host_tools": [
+            {"name": "patchelf", "platforms": ["linux", "freebsd"]},
+            {"name": "nasm", "platforms": ["windows"]},
+            "cmake",
+        ],
+    }
+    assert _dep_version_specs(depends, "freebsd15") == {
+        "curl": [">=8.0"],
+        "openssl": ["^3.0"],
+        "libffi": [">=3"],
+    }
+    assert _host_tool_names(depends, "freebsd15") == ["patchelf", "cmake"]
+    assert _host_tool_names(depends, "openbsd") == ["cmake"]

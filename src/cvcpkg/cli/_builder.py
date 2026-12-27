@@ -25,12 +25,36 @@ from cvcpkg.cli._server import _api_request
 from cvcpkg.heartbeat import unwatch as heartbeat_unwatch
 from cvcpkg.heartbeat import watch as heartbeat_watch
 from cvcpkg.optional import require_httpx
+from cvcpkg.platform import platform_in
 from cvcpkg.semver import version_sort_key
 
 # Written last, inside a fully extracted cross-toolchain cache entry.  Its
 # presence -- not "the directory exists and is non-empty" -- is what makes a
 # cached toolchain usable, so concurrent jobs cannot pick up a partial tree.
 _TC_CACHE_MARKER = ".cvcpkg-toolchain-complete"
+
+
+def _implicit_tools(
+    build_platform: str, host_plat: str, dep_link: str, recipe_name: str
+) -> tuple[str, ...]:
+    """The recipes a job installs with its deps although it doesn't declare them.
+
+    Packaging's $ORIGIN pass runs cvcpkg's own patchelf (recipes/patchelf), never the
+    build host's, on the platforms in ``SELF_HOSTED_PATCHELF_PLATFORMS`` -- by family, so
+    a freebsd15 job gets it as a freebsd one does.  Native shared builds only: patchelf
+    runs on this host, and patchelf's own job can't install itself.
+    """
+    from cvcpkg.builder import SELF_HOSTED_PATCHELF_PLATFORMS
+    from cvcpkg.platform import platform_family
+
+    if (
+        not host_plat
+        and platform_family(build_platform) in SELF_HOSTED_PATCHELF_PLATFORMS
+        and dep_link == "shared"
+        and recipe_name != "patchelf"
+    ):
+        return ("patchelf",)
+    return ()
 
 
 def _toolchain_cache_ready(tc_cache_path: Path) -> bool:
@@ -175,7 +199,7 @@ def _dep_version_specs(depends: dict | None, platform: str) -> dict[str, list[st
             if not isinstance(dep, dict) or not dep.get("name"):
                 continue
             plats = dep.get("platforms")
-            if plats and platform not in plats:
+            if plats and not platform_in(platform, plats):
                 continue
             spec = str(dep.get("version") or "").strip()
             if spec:
@@ -196,7 +220,7 @@ def _host_tool_names(depends: dict | None, platform: str) -> list[str]:
             name = dep
         elif isinstance(dep, dict):
             plats = dep.get("platforms")
-            if plats and platform not in plats:
+            if plats and not platform_in(platform, plats):
                 continue
             name = dep.get("name") or ""
         else:
@@ -3440,7 +3464,7 @@ def builder_run(
                     names.append(dep)
                 elif isinstance(dep, dict):
                     plats = dep.get("platforms")
-                    if plats and job_platform not in plats:
+                    if plats and not platform_in(job_platform, plats):
                         continue
                     names.append(dep["name"])
         return names
@@ -4390,16 +4414,7 @@ def builder_run(
             # and without one the pass silently did nothing, so every bundle
             # with a shared library failed the relocatable check at pack time.
             # Native builds only: patchelf runs on this host.
-            from cvcpkg.builder import SELF_HOSTED_PATCHELF_PLATFORMS
-
-            implicit: tuple[str, ...] = ()
-            if (
-                not host_plat
-                and build_platform in SELF_HOSTED_PATCHELF_PLATFORMS
-                and dep_link == "shared"
-                and recipe_name != "patchelf"
-            ):
-                implicit = ("patchelf",)
+            implicit = _implicit_tools(build_platform, host_plat, dep_link, recipe_name)
             _install_deps(
                 recipe_dir,
                 dep_prefix,
