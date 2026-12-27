@@ -17,24 +17,27 @@ flowchart LR
         P312["python312<br/>(cp312)"]
         P313["python313<br/>(cp313)"]
         P313T["python313t<br/>(cp313t · no-GIL)"]
+        P314["python314<br/>(cp314)"]
     end
     subgraph W["package columns"]
         N311["numpy-cp311"]
         N312["numpy-cp312"]
         N313["numpy-cp313"]
         N313T["numpy-cp313t"]
+        R314["rich-cp314"]
     end
     P311 --> N311
     P312 --> N312
     P313 --> N313
     P313T --> N313T
+    P314 --> R314
 ```
 
 Each column resolves through the ordinary `depends` graph — there is no special
 "wheel" machinery in the resolver. `numpy-cp313t` simply depends on `python313t`.
 
 The matrix rule is **uniform**: every Python package — pure packages included —
-is a set of `-cp311/-cp312/-cp313/-cp313t` column recipes, each depending on
+is a set of `-cp311/-cp312/-cp313/-cp313t/-cp314` column recipes, each depending on
 its interpreter and on its dependencies' matching columns, each installing
 only into its own `lib/pythonX.Y[t]/site-packages`. What varies per package is
 only what backs a column: a from-source sdist build (the default today), or a
@@ -43,8 +46,8 @@ pure / abi3 / exact-`cpNN` prebuilt wheel. A column is emitted
 (`tools/gen_python_recipes.py` computes the fixpoint and logs every pruned
 column), so the catalog never promises an import that cannot work. There is no
 cross-interpreter copy fan-out: the graph, not a build-time copy step, decides
-what each interpreter can import — and adding a future `python314` is a new
-column, never a rebuild of existing ones.
+what each interpreter can import — and adding an interpreter is a new column,
+never a rebuild of existing ones ([adding an interpreter](#adding-an-interpreter)).
 
 ## Source types
 
@@ -261,3 +264,34 @@ to interpreters upstream no longer supports. The numpy matrix is currently
 pinned to **numpy 2.4.6**, the newest release that still covers all four ABIs
 cvcpkg ships. Bumping the pin requires either a numpy that covers every shipped
 interpreter, or shipping a `python314t` recipe first.
+
+## Adding an interpreter
+
+python314 is the worked example. Its interpreter recipe came first, then
+its columns, starting with kti-ops' closure (asyncssh, cryptography, httpx,
+click, pyyaml, rich and their build backends):
+
+1. **Write the hand-written families' columns by hand.** A family whose
+   columns carry no generator marker (cffi, cryptography, pyyaml, markupsafe,
+   greenlet, maturin, setuptools-scm, ...) gets its new column as a copy of
+   the newest sibling with the interpreter renamed, `cvc_revision: 1`. Until a
+   family has the column, the generator withholds it (`handwritten_family_gaps`
+   in `tools/gen_python_recipes.py`, logged as "prune X-cp314: hand-written
+   family") and prunes every column that depends on it, rather than generating
+   a recipe beside the hand-written ones. `HANDWRITTEN_DEP_BASES` (numpy,
+   scipy, lz4, ...) are read from disk the same way.
+2. **Generate the rest** with `--interpreters 314 --only <bases>`, the bases
+   being every generated package in the closure, build backends included
+   (setuptools, wheel, flit-core, hatchling and its closure, cython, ...): a
+   backend the run does not emit still counts as available.
+3. **Pin the closure to the siblings' versions.** The generator takes a lock
+   package's version from `poetry.lock`, which moves with the server's own
+   dependencies. If the lock has drifted from the published columns, pass
+   `--lock` a copy whose closure packages carry the versions the existing
+   columns pin, so the new column is the same release as its siblings and
+   shares their `-src` package.
+4. **Convert to source packages** with `tools/make_source_package.py <new
+   names>`; each should report "reusing <base>-src".
+5. **Check each new column against its sibling**: the sibling with the
+   interpreter renamed should differ only in its revision history and in what
+   the generator has learned since it was written.

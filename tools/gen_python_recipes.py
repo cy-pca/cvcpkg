@@ -2,8 +2,9 @@
 """Generate per-interpreter cvcpkg recipes for Python wheel packages.
 
 Every Python package cvcpkg publishes is a *matrix* of per-interpreter
-recipes -- ``<name>-cp311 / -cp312 / -cp313 / -cp313t`` -- one column per
-CPython recipe cvcpkg ships (python311, python312, python313, python313t).
+recipes -- ``<name>-cp311 / -cp312 / -cp313 / -cp313t / -cp314`` -- one column
+per CPython recipe cvcpkg ships (python311, python312, python313, python313t,
+python314).
 A column depends on ITS interpreter and on its dependencies' matching
 columns, nothing else, so the dependency graph is honest: installing
 ``click-cp313t`` drags in python313t (and colorama-cp313t), never a second
@@ -70,7 +71,7 @@ and is reported.  ``--report-backends`` prints the full survey without
 emitting anything.
 
 Reproducible: re-run after a ``poetry lock`` bump or a seed edit.  Usage:
-    python tools/gen_python_recipes.py [--out recipes] [--interpreters 311,312,313,313t]
+    python tools/gen_python_recipes.py [--out recipes] [--interpreters 311,312,313,313t,314]
 
 Targeted (single package, no pruning, safe on a dirty tree):
     python tools/gen_python_recipes.py --only click
@@ -129,9 +130,12 @@ PLATFORM_TAGS = {
     "windows-x86_64": ["win_amd64", "win-amd64"],
 }
 # One column per interpreter recipe cvcpkg ships; "313t" is the free-threaded
-# (no-GIL) build. Extending the matrix to a future python314 is one entry here
-# plus a regeneration -- existing columns are untouched.
-INTERPRETERS = ["311", "312", "313", "313t"]
+# (no-GIL) build. Extending the matrix to a new interpreter is one entry here
+# plus a regeneration -- existing columns are untouched -- once the hand-written
+# families' columns for it exist (handwritten_family_gaps): python314's are
+# added family by family, so until a hand-written family has its cp314 recipe,
+# the generator prunes that column and everything that depends on it.
+INTERPRETERS = ["311", "312", "313", "313t", "314"]
 PYPI = "https://pypi.org/pypi/{name}/{version}/json"
 
 # Platforms a FROM-SOURCE column claims when the package is not noarch.  A pure
@@ -3020,6 +3024,7 @@ def compute_columns(
     meta: dict[str, dict],
     interps: list[str],
     extra_cols: dict[str, list[str]] | None = None,
+    withheld: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, list[str]]:
     """Viable columns per base: a column needs a wheel AND every python dep
     viable in that column, to a fixpoint.  Pruning is reported to stderr so a
@@ -3029,8 +3034,13 @@ def compute_columns(
     participate as resolvable dependencies: their columns are fixed facts from
     disk, so they seed the map, join the universe, and prune dependents that
     claim a column they lack — but the fixpoint never shrinks them and the
-    emit/prune passes never touch them (they are not in *meta*)."""
+    emit/prune passes never touch them (they are not in *meta*).
+
+    *withheld* maps (base, interp) to the reason a column of a *meta* package
+    must not exist this run (handwritten_family_gaps); it prunes like a missing
+    wheel."""
     extra_cols = extra_cols or {}
+    withheld = withheld or {}
     universe = set(meta) | set(extra_cols)
     cols: dict[str, list[str]] = {b: list(c) for b, c in extra_cols.items()}
     why: dict[tuple[str, str], str] = {}
@@ -3044,6 +3054,8 @@ def compute_columns(
         for i in interps:
             if allowed is not None and i not in allowed:
                 why[(base, i)] = "column capped by the seed's `interpreters`"
+            elif (base, i) in withheld:
+                why[(base, i)] = withheld[(base, i)]
             elif wheel_for_column(m, i):
                 cols[base].append(i)
             else:
@@ -3182,6 +3194,51 @@ def is_generator_owned(recipe_dir: Path) -> bool:
     system's copy of the library — exactly what cvcpkg exists to avoid."""
     y = recipe_dir / "recipe.yaml"
     return not y.is_file() or GENERATOR_MARKER in y.read_text(encoding="utf-8")
+
+
+_COLUMN_DIR = re.compile(r"-cp3(\d+)(t?)$")
+
+
+def _nearest_sibling(out: Path, base: str, interp: str) -> Path | None:
+    """The column of *base* on disk closest to *interp*, of the same kind.
+
+    Same kind first (free-threaded for a ``t`` column, GIL-enabled otherwise),
+    the newest of them; any column of the family when it has none of that
+    kind.  None when *base* has no column on disk at all."""
+    want_t = interp.endswith("t")
+    found = []
+    for d in out.glob(f"{base}-cp3*"):
+        m = _COLUMN_DIR.search(d.name)
+        if m and d.name == f"{base}-cp3{m.group(1)}{m.group(2)}" and (d / "recipe.yaml").is_file():
+            found.append(((m.group(2) == "t") == want_t, int(m.group(1)), d))
+    return max(found, key=lambda f: f[:2])[2] if found else None
+
+
+def handwritten_family_gaps(out: Path, bases, interps: list[str]) -> dict[tuple[str, str], str]:
+    """(base, interp) -> why: the columns of HAND-WRITTEN families that have no
+    recipe on disk.
+
+    is_generator_owned lets a run write any directory that does not exist yet,
+    which for a family whose columns are hand-written (cffi, pyyaml, markupsafe,
+    cryptography: lock packages whose recipes carry native edges and rpath
+    passes the generator cannot see) would put a generated recipe beside the
+    hand-written ones.  A new interpreter makes that every such family at once.
+    So a missing column is the generator's only when its nearest sibling column
+    on disk is (cython's cp314 follows its generated cp313, not its hand-written
+    cp313t).  The others are pruned, with this reason, and so are their
+    dependents' columns: the matrix gains them when someone writes the recipe."""
+    gaps: dict[tuple[str, str], str] = {}
+    for base in bases:
+        for i in interps:
+            d = out / f"{base}-cp{i}"
+            if (d / "recipe.yaml").is_file():
+                continue
+            sib = _nearest_sibling(out, base, i)
+            if sib is not None and not is_generator_owned(sib):
+                gaps[(base, i)] = (
+                    f"hand-written family ({sib.name} is hand-written); write {d.name} by hand"
+                )
+    return gaps
 
 
 def _report_blockers(blockers: dict[str, list[str]]) -> None:
@@ -3359,7 +3416,8 @@ def main() -> int:
         print(fatal, file=sys.stderr)
         return 1
 
-    cols = compute_columns(meta, interps, extra)
+    withheld = {} if args.overwrite_hand_written else handwritten_family_gaps(out, meta, interps)
+    cols = compute_columns(meta, interps, extra, withheld)
 
     # A column with NO wheel anywhere is pruned above.  That is deliberately
     # unchanged by sdist mode: cvcpkg only claims interpreter columns upstream
@@ -3671,7 +3729,7 @@ def _emit_column(out, base, m, interp, meta, cols, extra_universe=frozenset()):
             "cext": f"cp{interp} C-extension wheel",
         }[kind if abi != "abi3" else "abi3"]
     free_threaded_note = (
-        "    The cp313t column installs under the free-threaded (no-GIL)\n"
+        f"    The cp{interp} column installs under the free-threaded (no-GIL)\n"
         "    interpreter and its import check runs with the GIL disabled.\n"
         if interp.endswith("t")
         else ""

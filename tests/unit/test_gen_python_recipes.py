@@ -290,6 +290,67 @@ class TestHandWrittenDepColumns:
             assert cols[base], f"{base} has no {base}-cpNNN recipes on disk"
 
 
+class TestHandWrittenFamilyGaps:
+    """A new interpreter's column of a hand-written family is withheld, not
+    generated: is_generator_owned would let the run write the missing
+    directory, which for cffi or pyyaml means a generated recipe without the
+    native edges and rpath pass their hand-written siblings carry."""
+
+    INTERPS = ["311", "312", "313", "313t", "314"]
+
+    def _col(self, out, name, generated):
+        d = out / name
+        d.mkdir()
+        desc = f"  description: x ({gen.GENERATOR_MARKER})\n" if generated else ""
+        (d / "recipe.yaml").write_text(f"recipe:\n  name: {name}\n{desc}")
+
+    def test_a_missing_column_of_a_hand_written_family_is_withheld(self, tmp_path):
+        for i in ("311", "312", "313"):
+            self._col(tmp_path, f"cffi-cp{i}", generated=False)
+        gaps = gen.handwritten_family_gaps(tmp_path, ["cffi"], self.INTERPS)
+        assert set(gaps) == {("cffi", "313t"), ("cffi", "314")}
+        assert "cffi-cp313 is hand-written" in gaps[("cffi", "314")]
+
+    def test_a_hand_written_column_on_disk_is_not_a_gap(self, tmp_path):
+        for i in ("313", "314"):
+            self._col(tmp_path, f"cffi-cp{i}", generated=False)
+        gaps = gen.handwritten_family_gaps(tmp_path, ["cffi"], ["313", "314"])
+        assert gaps == {}
+
+    def test_a_generated_family_gains_the_column(self, tmp_path):
+        self._col(tmp_path, "click-cp313", generated=True)
+        assert gen.handwritten_family_gaps(tmp_path, ["click"], self.INTERPS) == {}
+
+    def test_a_package_with_no_columns_on_disk_is_new_not_withheld(self, tmp_path):
+        assert gen.handwritten_family_gaps(tmp_path, ["widget"], self.INTERPS) == {}
+
+    def test_the_nearest_sibling_of_the_same_kind_decides(self, tmp_path):
+        # cython's shape: cp311-313 generated, only cp313t hand-written.  cp314
+        # follows cp313; a future cp314t would follow the hand-written cp313t.
+        for i in ("311", "312", "313"):
+            self._col(tmp_path, f"cython-cp{i}", generated=True)
+        self._col(tmp_path, "cython-cp313t", generated=False)
+        gaps = gen.handwritten_family_gaps(tmp_path, ["cython"], ["314", "314t"])
+        assert set(gaps) == {("cython", "314t")}
+
+    def test_a_longer_base_is_not_a_sibling(self, tmp_path):
+        self._col(tmp_path, "rich-argparse-cp313", generated=False)
+        assert gen.handwritten_family_gaps(tmp_path, ["rich"], ["314"]) == {}
+
+    def test_withheld_columns_prune_their_dependents(self, capsys):
+        meta = {
+            "cffi": {"kind": "pure", "wheels": PURE, "deps": {}},
+            "cryptography": {"kind": "pure", "wheels": PURE, "deps": {"cffi": {}}},
+        }
+        withheld = {("cffi", "314"): "hand-written family (cffi-cp313 is hand-written)"}
+        cols = gen.compute_columns(meta, ["313", "314"], None, withheld)
+        assert cols["cffi"] == ["313"]
+        assert cols["cryptography"] == ["313"]
+        err = capsys.readouterr().err
+        assert "prune cffi-cp314: hand-written family" in err
+        assert "prune cryptography-cp314: dep(s) lack the column: cffi" in err
+
+
 class TestMarkers:
     def test_single_quoted_python_version_marker(self):
         # PEP 508 allows either quote style; aio-libs' hand-written
@@ -517,6 +578,7 @@ _HAND_WRITTEN_COLUMNS = (
     "cffi-cp311",
     "cffi-cp312",
     "cffi-cp313",
+    "cffi-cp314",
     "markupsafe-cp311",
     "markupsafe-cp312",
     "markupsafe-cp313",
@@ -524,6 +586,7 @@ _HAND_WRITTEN_COLUMNS = (
     "pyyaml-cp311",
     "pyyaml-cp312",
     "pyyaml-cp313",
+    "pyyaml-cp314",
     "greenlet-cp311",
     "greenlet-cp312",
     "greenlet-cp313",
@@ -664,6 +727,19 @@ class TestHandWrittenColumnsSurviveAFullRun:
         columns["cffi"] = ["311", "312"]  # cp313 leaves
         out = self._run(tmp_path, monkeypatch, columns)
         assert self._diffs(out) == []
+
+    def test_a_new_interpreter_does_not_generate_a_hand_written_family(self, tmp_path, monkeypatch):
+        # python314: PyPI ships cp314 wheels for markupsafe and greenlet, but
+        # neither family has a hand-written cp314 recipe.  A full run must
+        # withhold those columns, not emit generated recipes beside the
+        # hand-written ones.
+        columns = _shipped_columns()
+        columns["markupsafe"] = [*columns["markupsafe"], "314"]
+        columns["greenlet"] = [*columns["greenlet"], "314"]
+        out = self._run(tmp_path, monkeypatch, columns)
+        assert self._diffs(out) == []
+        assert not (out / "markupsafe-cp314").exists()
+        assert not (out / "greenlet-cp314").exists()
 
     def test_the_guard_is_what_holds_not_the_harness(self, tmp_path, monkeypatch):
         # Negative control: with --overwrite-hand-written the same run DOES
