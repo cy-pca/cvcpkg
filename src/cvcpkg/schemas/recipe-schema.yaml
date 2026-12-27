@@ -423,6 +423,7 @@ $defs:
               wasi,
               cosmo,
               freebsd,
+              freebsd15,
               openbsd,
               netbsd,
               haiku,
@@ -506,6 +507,7 @@ $defs:
             wasi,
             cosmo,
             freebsd,
+            freebsd15,
             openbsd,
             netbsd,
             haiku,
@@ -515,7 +517,7 @@ $defs:
           and pure-Python wheels): built once, valid everywhere, arch noarch.
       host_platform:
         type: string
-        enum: [linux, macos, windows, freebsd, openbsd, netbsd, haiku]
+        enum: [linux, macos, windows, freebsd, freebsd15, openbsd, netbsd, haiku]
         description: "Host platform for cross-compilation (e.g. linux for wasm builds)"
       arch:
         type: array
@@ -806,6 +808,7 @@ $defs:
               wasi,
               cosmo,
               freebsd,
+              freebsd15,
               openbsd,
               netbsd,
               haiku,

@@ -82,6 +82,7 @@ $defs:
             wasi,
             cosmo,
             freebsd,
+            freebsd15,
             openbsd,
             netbsd,
             haiku,

@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from cvcpkg.haikuports import BASE_SYSTEM_LIBS
+from cvcpkg.platform import platform_family
 
 # ── ELF ─────────────────────────────────────────────────────────
 
@@ -702,7 +703,7 @@ def system_libraries(platform: str, sysroot: Path | str = "/") -> frozenset[str]
     just because a cvcpkg package in the build prefix ships the same name.
     """
     names: set[str] = set()
-    for d in _SYSTEM_LIB_DIRS.get(platform, ()):
+    for d in _SYSTEM_LIB_DIRS.get(platform_family(platform), ()):
         top = Path(sysroot) / d.lstrip("/")
         dirs = [top]
         if platform == "linux" and top.is_dir():
@@ -733,7 +734,7 @@ def host_package_libraries(
     ``/usr/local/lib/perl5/5.42/mach/CORE`` for libperl.  Like
     :func:`system_libraries`, only meaningful on a host running *platform*.
     """
-    root = HOST_PACKAGE_ROOTS.get(platform)
+    root = HOST_PACKAGE_ROOTS.get(platform_family(platform))
     if root is None:
         return {}
     dirs = [f"{root}/lib", *(d for d in extra_dirs if d.startswith(f"{root}/"))]

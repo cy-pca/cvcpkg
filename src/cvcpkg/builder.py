@@ -44,6 +44,8 @@ from cvcpkg.platform import (
     detect_platform,
     is_static_only_platform,
     lib_path_var,
+    platform_family,
+    platform_in,
     variant_for,
 )
 
@@ -1153,7 +1155,9 @@ def _arch_hosts(recipe: Recipe, platform: str, arch: str) -> str:
     "" when it can be built here: no host *arch* given, no matrix entry for the
     platform, or an entry without an ``arch`` list (any host).
     """
-    entries = [m for m in recipe.build_matrix if m.platform in (platform, "any")]
+    entries = [
+        m for m in recipe.build_matrix if m.platform in (platform, platform_family(platform), "any")
+    ]
     if not arch or not entries or any(not m.arch for m in entries):
         return ""
     allowed = {a for m in entries for a in (m.arch or [])}
@@ -1445,26 +1449,32 @@ def _select_matrix_entry(recipe: Recipe, platform: str, host_platform: str = "")
     Falls back to the first ``platform`` match when no
     ``host_platform`` match is found.
 
-    Platform-independent recipes (``platform: any``) are matched when
-    no exact platform entry exists.
+    A platform with a family (``freebsd15`` -> ``freebsd``) uses its family's
+    entries when it has none of its own.  Platform-independent recipes
+    (``platform: any``) are matched when no exact or family entry exists.
     """
     # Normalize short platform names to recipe matrix names.
     _plat_aliases = {"win": "windows"}
     norm_platform = _plat_aliases.get(platform, platform)
     norm_host = _plat_aliases.get(host_platform, host_platform) if host_platform else ""
+    family = platform_family(norm_platform)
 
-    fallback: MatrixEntry | None = None
-    any_fallback: MatrixEntry | None = None
-    for entry in recipe.build_matrix:
-        if entry.platform in (platform, norm_platform):
-            if norm_host and entry.host_platform in (host_platform, norm_host):
-                return entry
-            if fallback is None:
-                fallback = entry
-        elif entry.platform == "any" and any_fallback is None:
-            any_fallback = entry
-    if fallback is not None:
-        return fallback
+    def _pick(names: tuple[str, ...]) -> MatrixEntry | None:
+        first: MatrixEntry | None = None
+        for entry in recipe.build_matrix:
+            if entry.platform in names:
+                if norm_host and entry.host_platform in (host_platform, norm_host):
+                    return entry
+                if first is None:
+                    first = entry
+        return first
+
+    chosen = _pick((platform, norm_platform))
+    if chosen is None and family != norm_platform:
+        chosen = _pick((family,))
+    if chosen is not None:
+        return chosen
+    any_fallback = next((e for e in recipe.build_matrix if e.platform == "any"), None)
     if any_fallback is not None:
         return any_fallback
     raise RecipeError(
@@ -1573,7 +1583,7 @@ def _install_ldconfig_shim(ctx: BuildContext) -> Path | None:
     -- the release workflow re-merges the system directories before each build
     as a backstop for that case.
     """
-    if ctx.platform not in _LDCONFIG_HINTS_PLATFORMS:
+    if platform_family(ctx.platform) not in _LDCONFIG_HINTS_PLATFORMS:
         return None
     # Cache-restore builds synthesise a context whose build_dir IS the prefix
     # (see the cache.restore branch of build_recipe).  No build script runs
@@ -1669,7 +1679,10 @@ def _build_env(ctx: BuildContext, matrix: MatrixEntry) -> dict[str, str]:
     env["CVC_SOURCE_DIR"] = str(ctx.source_dir.resolve())
     env["CVC_BUILD_DIR"] = str(ctx.build_dir.resolve())
     env["CVC_INSTALL_DIR"] = str(ctx.install_dir.resolve())
-    env["CVC_PLATFORM"] = ctx.platform
+    # The family, so a recipe's `case "$CVC_PLATFORM" in freebsd)` covers the
+    # freebsd15 column too; CVC_CATALOG_PLATFORM is the catalog key itself.
+    env["CVC_PLATFORM"] = platform_family(ctx.platform)
+    env["CVC_CATALOG_PLATFORM"] = ctx.platform
     env["CVC_CONFIG"] = ctx.config
     env["CVC_LINK"] = ctx.link
     env["CVC_COMPONENT"] = ctx.recipe.name
@@ -2577,7 +2590,7 @@ def _make_relocatable(ctx: BuildContext) -> None:
     kw: dict[str, Any] = {"keep": keep} if keep else {}
     if ctx.platform == "macos":
         _patch_macos_install_names(ctx.install_dir, (ctx.prefix,), temp_prefixes, **kw)
-    elif ctx.platform in _ELF_RPATH_PLATFORMS or ctx.platform == "openbsd":
+    elif platform_family(ctx.platform) in _ELF_RPATH_PLATFORMS or ctx.platform == "openbsd":
         patchelf = _find_patchelf(ctx.build_prefix, ctx.prefix)
         # The $ORIGIN pass prepends $ORIGIN with patchelf, which always grows
         # .dynstr and so adds a PT_LOAD -- and NetBSD's ld.elf_so refuses that
@@ -2589,7 +2602,7 @@ def _make_relocatable(ctx: BuildContext) -> None:
         # its scratch-prefix RPATH and the pack-time gate failed it).
         lib_pass = (
             shared
-            and ctx.platform in _ELF_RPATH_PLATFORMS
+            and platform_family(ctx.platform) in _ELF_RPATH_PLATFORMS
             and ctx.platform != "netbsd"
             and patchelf is not None
         )
@@ -2936,7 +2949,8 @@ def run_test(
         env["CVC_HOST_PREFIX"] = ctx.host_prefix.as_posix()
     else:
         env.pop("CVC_HOST_PREFIX", None)
-    env["CVC_PLATFORM"] = ctx.platform
+    env["CVC_PLATFORM"] = platform_family(ctx.platform)
+    env["CVC_CATALOG_PLATFORM"] = ctx.platform
 
     # Mark host-delegated Windows cross builds so test scripts can
     # skip host-only steps (the install tree contains Windows binaries
@@ -3191,7 +3205,7 @@ def runtime_dependencies_from_raw(raw: dict[str, Any], platform: str) -> list[di
                 dep_list.append({"name": d})
         else:
             plats = d.get("platforms")
-            if plats and platform not in plats:
+            if plats and not platform_in(platform, plats):
                 continue
             # Don't write platforms into the manifest -- it's platform-specific
             entry: dict[str, str] = {"name": d["name"]}
@@ -3379,14 +3393,14 @@ def _entry_applies_to(entry: str | Mapping[str, Any], platform: str) -> bool:
     # suffix heuristic below, which only exists to guess for bare-string entries.
     scoped = _pkg_platforms(entry)
     if scoped is not None:
-        return platform in scoped
+        return platform_in(platform, scoped)
     glob = _pkg_glob(entry)
     for suffix, only in _PLATFORM_ONLY_SUFFIXES.items():
         if suffix in glob:
-            return platform in only
+            return platform_in(platform, only)
     for suffix, excluded in _PLATFORM_EXCLUDED_SUFFIXES.items():
         # ".so" also catches ".so.6"; guard against matching e.g. "foo.sox".
-        if suffix in glob and platform in excluded:
+        if suffix in glob and platform_in(platform, excluded):
             return False
     return True
 
@@ -4923,6 +4937,23 @@ def pack_recipe(
             raise BuildError(f"{ctx.recipe.name}: glibc floor violation — {_msg}")
         if _req is not None:
             print(f"cvcpkg: glibc floor OK — {_msg}")
+    # The same for FreeBSD, whose majors are separate columns (freebsd.py):
+    # a freebsd15 bundle built on a 14.x builder, or the reverse, would be
+    # filed under an ABI it does not have and fail on every consumer.  A
+    # `prebuilt` recipe repackages upstream's binaries (rust's are linked
+    # against an older FreeBSD on purpose), so their ABI baseline is upstream's
+    # and the check is for what cvcpkg compiles.
+    if platform_family(pkg_platform) == "freebsd" and ctx.recipe.source.type == "prebuilt":
+        print(
+            f"cvcpkg: FreeBSD column check skipped — {ctx.recipe.name} repackages upstream binaries"
+        )
+    elif platform_family(pkg_platform) == "freebsd":
+        from cvcpkg import freebsd as _freebsd
+
+        _ok, _msg = _freebsd.check_column(ctx.install_dir, pkg_platform)
+        if not _ok:
+            raise BuildError(f"{ctx.recipe.name}: FreeBSD column violation — {_msg}")
+        print(f"cvcpkg: FreeBSD column OK — {_msg}")
 
     # ── kind: image layout gate ─────────────────────────────────────────
     # An image package's staged tree is merged into a SHARED prefix, so a file
@@ -5239,7 +5270,7 @@ def _dep_names(recipe: Recipe, platform: str = "") -> list[str]:
             names.append(d)
         elif isinstance(d, dict):
             plats = d.get("platforms")
-            if plats and platform and platform not in plats and "any" not in plats:
+            if plats and platform and not platform_in(platform, plats) and "any" not in plats:
                 continue
             names.append(_dep_qualified_name(d))
     for t in host_tools:
@@ -5274,7 +5305,7 @@ def _dep_specs_for_role(recipe: Recipe, role: str, platform: str = "") -> dict[s
             specs.setdefault(d, [])
         elif isinstance(d, dict):
             plats = d.get("platforms")
-            if plats and platform and platform not in plats and "any" not in plats:
+            if plats and platform and not platform_in(platform, plats) and "any" not in plats:
                 continue
             have = specs.setdefault(_dep_qualified_name(d), [])
             spec = str(d.get("version") or "").strip()
@@ -5486,7 +5517,7 @@ def _bootstrap_host_tools(all_recipes: list[Recipe], platform: str, link: str) -
     empty list when the platform/link needs no bootstrap tool or the recipe is
     unavailable (relocation then falls back to a system patchelf, if any).
     """
-    if platform in SELF_HOSTED_PATCHELF_PLATFORMS and link == "shared":
+    if platform_family(platform) in SELF_HOSTED_PATCHELF_PLATFORMS and link == "shared":
         patchelf = next((r for r in all_recipes if r.name == "patchelf"), None)
         if patchelf is not None:
             return [patchelf]

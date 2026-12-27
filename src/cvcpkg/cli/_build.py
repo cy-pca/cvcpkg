@@ -1473,9 +1473,14 @@ def pack_all_cmd(
     # Report what the platform/arch filter drops, so "not applicable here"
     # reads as a decision rather than recipes silently vanishing.
     from cvcpkg.builder import _not_applicable
+    from cvcpkg.platform import platform_in
 
     _skip = _not_applicable(
-        [r for r in all_recipe_list if any(m.platform in (plat, "any") for m in r.build_matrix)],
+        [
+            r
+            for r in all_recipe_list
+            if any(m.platform == "any" or platform_in(plat, [m.platform]) for m in r.build_matrix)
+        ],
         plat,
         arch,
     )
