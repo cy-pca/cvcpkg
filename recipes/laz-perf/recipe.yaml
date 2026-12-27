@@ -1,0 +1,74 @@
+schema_version: 1
+recipe:
+  name: laz-perf
+  upstream_version: "3.4.0"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/hobuinc/laz-perf
+  license: Apache-2.0
+  tags: [libraries, cpp, lidar, point-cloud, compression]
+  description: >-
+    laz-perf — Hobu's C++ library for the LAZ compressed LiDAR format (LAS 1.0 to
+    1.4, point formats 0-3 and 6-8). It reads and writes whole LAZ files and
+    decompresses a single chunk from memory, which is how COPC (Cloud
+    Optimized Point Cloud) files are read: fetch one chunk by byte range,
+    decompress it with lazperf::reader::chunk_decompressor. PDAL's LAZ and
+    COPC readers use it. 3.4.0, the current release.
+
+source:
+  type: tarball
+  url: https://github.com/hobuinc/laz-perf/archive/refs/tags/3.4.0.tar.gz
+  sha256: "ddc1219cac345aee53a33b52dde6b28892e85708b848ab6831dc0c9aa795534d"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools:
+    - cmake
+    - ninja
+
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+    - platform: macos
+      script: build.sh
+      env:
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+    - platform: windows
+      script: build.ps1
+
+package:
+  files:
+    - include/lazperf/
+    - lib/liblazperf*
+    # MSVC: lazperf.lib + bin/lazperf.dll.
+    - lib/lazperf.lib
+    - { glob: "bin/lazperf.dll", platforms: [windows] }
+    - lib/cmake/LAZPERF/
+  cmake_packages:
+    - { name: LAZPERF, targets: ["LAZPERF::lazperf"] }
+
+test:
+  script: test.sh
+
+abi:
+  cxx_std: 17
+
+notes:
+  - title: "Shared library only; COPC is chunk-level"
+    description: >-
+      Upstream installs only the shared library (lazperf; the static lazperf_s
+      is built for its own tools and not installed) and the CMake package
+      LAZPERF (find_package(LAZPERF), target LAZPERF::lazperf). Its tests are
+      off (WITH_TESTS=OFF; they download PDAL's autzen.laz at configure time).
+      COPC needs no extra library: its info VLR and hierarchy pages are plain
+      little-endian records, and each node's points are one LAZ chunk, which
+      chunk_decompressor reads. test.sh checks both paths: a LAZ 1.4 point
+      format 6 file written and read back, and one chunk compressed and
+      decompressed from memory.
