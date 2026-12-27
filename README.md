@@ -316,8 +316,8 @@ they do not require `cvcpkg` at activation time.
 ## Python packages & interpreter selection
 
 A cvcpkg prefix can carry **several CPython interpreters side by side** —
-`python311`, `python312`, `python313`, and the free-threaded `python313t` —
-each installed as its own `<prefix>/bin/pythonX.Y` with its own
+`python311`, `python312`, `python313`, the free-threaded `python313t`, and
+`python314` — each installed as its own `<prefix>/bin/pythonX.Y` with its own
 `<prefix>/lib/pythonX.Y/site-packages`. There is no global "the" Python; you
 pick one.
 
@@ -359,8 +359,9 @@ is sourced varies, but the naming and import rules do not:
 A column exists **only if its whole dependency closure exists for that
 interpreter**: `pydantic-core` ships no `cp313t` wheel, so there is no
 `pydantic-cp313t` and no `fastapi-cp313t` — the catalog never promises an
-import that cannot work. Adding a future `python314` is a new column, not a
-rebuild of the existing ones.
+import that cannot work. Adding an interpreter is a new column, not a rebuild
+of the existing ones: `python314`'s `-cp314` columns are added package family
+by package family.
 
 `import numpy` from `python3.12` therefore means: the prefix's closure must
 include `numpy-cp312` (install it, or depend on it). Requirements files and

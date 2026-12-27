@@ -1,0 +1,174 @@
+schema_version: 1
+recipe:
+  name: python314
+  upstream_version: "3.14.11"
+  # cvc.1 starts where python313 cvc.13 is: the same _common/build-python.sh
+  # and _common/build-python.ps1, so every fix in python313's revision history
+  # applies here from the start ($ORIGIN RPATHs on the interpreter, libpython
+  # and lib-dynload; the glibc-2.35 fleet floor; readline/ncurses/libffi
+  # scoped to the platforms that consume them; no Homebrew on macOS; NetBSD's
+  # RPATH room and alloca patch; nothing from the BSD build host's /usr/local or
+  # /usr/pkg; the bundled libmpdec; a byte-compiled stdlib; pip present; on
+  # Windows, PCbuild against cvcpkg's libraries with nothing downloaded and
+  # python314.dll/python3.dll copied into bin\).  Read python313's history for
+  # the why of each.
+  # New in 3.14:
+  #   - _zstd (compression.zstd, PEP 784) needs libzstd, so zstd is a build and
+  #     runtime dependency on every platform.  build.sh fails the build if _zstd,
+  #     or any other stdlib module that needs a cvcpkg library, is missing,
+  #     since configure drops such a module without an error.
+  #   - Windows: PCbuild compiles zlib-ng into python314.dll and zstd into _zstd
+  #     from externals\.  _common/python-externals.targets links cvcpkg's zlib
+  #     (zlib-compatible, as 3.13 links it) and zstd.dll instead, and LICENSE.txt
+  #     carries zstd's license text.
+  #   - netbsd-ctypes-alloca.patch is python313's, rebased on 3.14's ctypes.h.
+  # Not built yet: wasm, wasi and cosmo (no python313 bundle is published for
+  # them either, and 3.14 moved its Emscripten tooling), and the free-threaded
+  # python314t.
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://www.python.org/
+  license: PSF-2.0
+  tags: [language, runtime, scripting]
+  description: >-
+    CPython 3.14 — the reference Python implementation.  Ships libpython3.14,
+    the python3.14 interpreter, and the full standard library including ssl,
+    sqlite3, ctypes, bz2, lzma, compression.zstd, readline, and curses
+    modules.
+
+source:
+  # Built from the source package python314-src, which pins the upstream tarball
+  # (https://www.python.org/ftp/python/3.14.11/Python-3.14.11.tar.xz).
+  type: package
+  package: python314-src
+
+patches:
+  # NetBSD: map alloca to __builtin_alloca in _ctypes (see python313's cvc.11).
+  - netbsd-ctypes-alloca.patch
+
+depends:
+  build:
+    - name: python314-src
+      version: "==3.14.11"
+    - name: patchelf
+      platforms: [linux, freebsd, openbsd, netbsd]
+    - name: openssl
+      version: "^3.0"
+    - name: zlib
+      version: "^1.3"
+    - name: libffi
+      version: "^3.0"
+    - name: bzip2
+      version: "^1.0"
+    - name: xz
+      version: "^5.0"
+    - name: zstd
+      version: "^1.5"
+    - name: readline
+      version: "^8.0"
+      platforms: [linux, macos, freebsd, openbsd, netbsd]
+    - name: sqlite
+      version: "^3.0"
+    - name: ncurses
+      version: "^6.0"
+      platforms: [linux, macos, freebsd, openbsd, netbsd]
+  runtime:
+    - name: openssl
+      version: "^3.0"
+    - name: zlib
+      version: "^1.3"
+    - name: libffi
+      version: "^3.0"
+    - name: bzip2
+      version: "^1.0"
+    - name: xz
+      version: "^5.0"
+    - name: zstd
+      version: "^1.5"
+    - name: readline
+      version: "^8.0"
+      platforms: [linux, macos, freebsd, openbsd, netbsd]
+    - name: sqlite
+      version: "^3.0"
+    - name: ncurses
+      version: "^6.0"
+      platforms: [linux, macos, freebsd, openbsd, netbsd]
+  host_tools: []
+
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+      env:
+        CFLAGS: "-O2 -fPIC"
+    - platform: macos
+      script: build.sh
+      env:
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+    - platform: freebsd
+      script: build.sh
+      env:
+        CFLAGS: "-O2 -fPIC"
+    - platform: openbsd
+      script: build.sh
+      env:
+        CFLAGS: "-O2 -fPIC"
+    - platform: netbsd
+      script: build.sh
+      env:
+        CFLAGS: "-O2 -fPIC"
+    - platform: windows
+      script: build.ps1
+
+package:
+  files:
+    - { glob: "bin/python3.14*", platforms: [freebsd, linux, macos, netbsd, openbsd] }
+    - { glob: "bin/pip3.14*", platforms: [freebsd, linux, macos, netbsd, openbsd] }
+    - { glob: "bin/idle3.14*", platforms: [freebsd, linux, macos, netbsd, openbsd] }
+    - { glob: "bin/pydoc3.14*", platforms: [freebsd, linux, macos, netbsd, openbsd] }
+    - { glob: "lib/libpython3.14*", platforms: [freebsd, linux, macos, netbsd, openbsd] }
+    - { glob: "lib/python3.14/", platforms: [freebsd, linux, macos, netbsd, openbsd] }
+    - { glob: "lib/pkgconfig/python-3.14*.pc", platforms: [freebsd, linux, macos, netbsd, openbsd] }
+    - { glob: "include/python3.14/", platforms: [freebsd, linux, macos, netbsd, openbsd] }
+    # Windows layout (PCbuild + PC\layout), as python313's: the interpreter, its
+    # DLLs and the MSVC runtime at the root, headers directly under include\,
+    # the stdlib in Lib\, extension modules (and the cvcpkg DLLs they import) in
+    # DLLs\, import libraries in libs\.
+    - { glob: "python.exe", platforms: [windows] }
+    - { glob: "pythonw.exe", platforms: [windows] }
+    - { glob: "python314.dll", platforms: [windows] }
+    # The limited-API forwarder; every abi3 extension module imports it.
+    - { glob: "python3.dll", platforms: [windows] }
+    # Copies in bin\, where an executable that embeds Python finds them
+    # (_common/build-python.ps1 step 3b).
+    - { glob: "bin/python314.dll", platforms: [windows] }
+    - { glob: "bin/python3.dll", platforms: [windows] }
+    - { glob: "vcruntime140*.dll", platforms: [windows] }
+    - { glob: "DLLs/", platforms: [windows] }
+    - { glob: "Lib/", platforms: [windows] }
+    - { glob: "libs/", platforms: [windows] }
+    - { glob: "include/", platforms: [windows] }
+    - { glob: "LICENSE.txt", platforms: [windows] }
+  cmake_packages:
+    - { name: Python3, targets: ["Python3::Python", "Python3::Interpreter"] }
+
+abi:
+  cxx_std: 17
+
+notes:
+  - title: "Multiple Python versions coexist"
+    platforms: [linux, macos, freebsd, openbsd, netbsd, windows]
+    description: >-
+      python311, python312, python313 and python314 install to versioned
+      paths (bin/python3.14, lib/python3.14/, libpython3.14.so) and can be
+      installed into the same prefix simultaneously without conflict.  The
+      generic python3 command comes from the python3 meta-recipe, which still
+      points at python313.
+  - title: "Free-threaded build (no-GIL)"
+    platforms: [linux, macos, freebsd]
+    description: >-
+      This recipe builds the standard GIL-enabled interpreter.  The
+      free-threaded 3.14 build (PEP 779 made it supported) will be a separate
+      python314t recipe.
