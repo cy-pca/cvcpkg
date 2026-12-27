@@ -88,7 +88,7 @@ if [[ ! -d "${src}" ]]; then
     rm -rf "${src}.part"
     mkdir -p "${src}.part"
     tar xzf "${tgz}" -C "${src}.part" --strip-components 1
-    for p in "${patches[@]}"; do
+    for p in ${patches[@]+"${patches[@]}"}; do
         if [[ ${fix} -eq 0 && "${p}" == server-reload-handshaker-factory.patch ]]; then
             echo "asan.sh: leaving out ${p}"
             continue
