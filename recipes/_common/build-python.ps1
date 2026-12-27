@@ -1,9 +1,9 @@
 # recipes/_common/build-python.ps1 — shared Windows build for the CPython
-# recipes (python311, python312, python313, python313t); the counterpart of
-# _common/build-python.sh.
+# recipes (python311, python312, python313, python313t, python314); the
+# counterpart of _common/build-python.sh.
 #
 # Dot-source it and call Invoke-CvcPythonBuild (-FreeThreaded for python313t,
-# -NoPythonForBuild for 3.13, which needs no Python to build):
+# -NoPythonForBuild for 3.13 and 3.14, which need no Python to build):
 #
 #   . (Join-Path $SCRIPT_DIR "../_common/build-python.ps1")
 #   Invoke-CvcPythonBuild
@@ -24,8 +24,9 @@
 # pass, and every external library is the recipe's cvcpkg dependency in
 # CVC_DEPS_PREFIX: python-externals.props points PCbuild at them and
 # python-externals.targets swaps the libraries PCbuild compiles from source
-# (bzip2, xz, zlib, sqlite) for cvcpkg's.  Nor is a host Python used: the
-# one PCbuild runs its code generators with is cvcpkg's too (see below).
+# (bzip2, xz, zlib, sqlite; zlib-ng and zstd in 3.14) for cvcpkg's.  Nor is a
+# host Python used: the one PCbuild runs its code generators with is cvcpkg's
+# too (see below).
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'env-windows.ps1')
 
@@ -34,6 +35,9 @@ function Invoke-CvcPythonBuild {
 
     if (-not $env:CVC_DEPS_PREFIX) { throw 'CVC_DEPS_PREFIX must be set (the openssl/zlib/bzip2/xz/sqlite/libffi deps)' }
     Set-Location $env:CVC_SOURCE_DIR
+    # 3.14's PCbuild has _zstd (compression.zstd), built here against cvcpkg's
+    # zstd, which python314 depends on and 3.11-3.13 do not.
+    $hasZstd = Test-Path -LiteralPath (Join-Path $env:CVC_SOURCE_DIR 'PCbuild\_zstd.vcxproj')
 
     # ── The Python that runs CPython's code generators ──────────────────────
     # PCbuild runs Tools\build scripts with a Python on every build:
@@ -45,10 +49,10 @@ function Invoke-CvcPythonBuild {
     # is cvcpkg's python313, from the build prefix (their Windows build edge),
     # never a host python.exe or py launcher.
     #
-    # 3.13 needs none (-NoPythonForBuild: python313, which no cvcpkg CPython
-    # can come before, and python313t).  3.13 has no deepfreeze and
-    # the tarball ships every generated file; PCbuild skips the generators it
-    # gates on Inputs/Outputs, as the outputs are up to date.  The exception
+    # 3.13 and 3.14 need none (-NoPythonForBuild: python313, which no cvcpkg
+    # CPython can come before, python313t and python314).  They have no
+    # deepfreeze, and the tarball ships every generated file; PCbuild skips
+    # the generators it gates on Inputs/Outputs, as the outputs are up to date.  The exception
     # is generate_global_objects.py, whose target has no Inputs/Outputs, so it
     # always runs.  It rewrites only the headers whose content it would
     # change, which for an unpatched tarball is none, and step 1 checks that
@@ -176,9 +180,11 @@ function Invoke-CvcPythonBuild {
     # python-externals.targets reads them from share\licenses\.  (xz's liblzma
     # is 0BSD and sqlite public domain; zlib, linked in, asks for no notice in
     # a binary.)  PCbuild only warns about a missing one, so check here.
-    $licenseFiles = foreach ($c in @(@('bzip2\LICENSE', 'bzip2 1.0.8+cvc.7'),
-                                     @('libffi\LICENSE', 'libffi 3.7.1+cvc.7'),
-                                     @('openssl\LICENSE.txt', 'openssl 3.4.1+cvc.10'))) {
+    # zstd's too where _zstd is built (3.14): its DLL ships in DLLs\ as well.
+    $licenseDeps = @(@('bzip2\LICENSE', 'bzip2 1.0.8+cvc.7'), @('libffi\LICENSE', 'libffi 3.7.1+cvc.7'))
+    if ($hasZstd) { $licenseDeps += , @('zstd\LICENSE', 'zstd 1.5.7+cvc.6') }
+    $licenseDeps += , @('openssl\LICENSE.txt', 'openssl 3.4.1+cvc.10')
+    $licenseFiles = foreach ($c in $licenseDeps) {
         $f = Join-Path $env:CVC_DEPS_PREFIX "share\licenses\$($c[0])"
         if (-not (Test-Path -LiteralPath $f)) { throw "deps: no share\licenses\$($c[0]); need $($c[1]) or later" }
         $f
@@ -197,7 +203,9 @@ function Invoke-CvcPythonBuild {
     $extInclude = Join-Path $extRoot 'cvc-ext-include'
     if (Test-Path -LiteralPath $extInclude) { Remove-Item -Recurse -Force -LiteralPath $extInclude }
     New-Item -ItemType Directory -Force -Path $extInclude | Out-Null
-    foreach ($h in @('zlib.h', 'zconf.h', 'bzlib.h', 'lzma.h', 'lzma', 'sqlite3.h', 'ffi.h', 'ffitarget.h', 'openssl')) {
+    $extHeaders = @('zlib.h', 'zconf.h', 'bzlib.h', 'lzma.h', 'lzma', 'sqlite3.h', 'ffi.h', 'ffitarget.h', 'openssl')
+    if ($hasZstd) { $extHeaders += @('zstd.h', 'zdict.h', 'zstd_errors.h') }
+    foreach ($h in $extHeaders) {
         $src = Join-Path $depsInclude $h
         if (-not (Test-Path -LiteralPath $src)) { throw "deps: no include\$h" }
         Copy-Item -Recurse -LiteralPath $src -Destination $extInclude
@@ -209,8 +217,8 @@ function Invoke-CvcPythonBuild {
     # The properties build.bat passes, minus the externals download.  No
     # tkinter (no tcl/tk here); no PGO (it reruns the test suite: slow, and
     # flaky in CI).  IncludeExternals=true builds the modules that need the
-    # external libraries (_bz2, _lzma, _sqlite3, _ssl, _hashlib) and zlib into
-    # python3XX.dll.
+    # external libraries (_bz2, _lzma, _sqlite3, _ssl, _hashlib; _zstd in 3.14)
+    # and zlib into python3XX.dll.
     $commonDir = $PSScriptRoot
     $msbuildArgs = @(
         'PCbuild\pcbuild.proj', '/t:Build', '/m', '/nologo', '/v:m', '/clp:summary',
@@ -256,13 +264,13 @@ function Invoke-CvcPythonBuild {
 
     # ── 2. The cvcpkg DLLs the modules import, next to them ─────────────────
     # _ssl/_hashlib import libssl/libcrypto, _ctypes libffi, _sqlite3 sqlite3,
-    # _bz2 libbz2 and _lzma liblzma, all from the deps prefix's bin\.  Copy each
-    # (and what it imports in turn) into the build directory, where PC\layout
-    # puts every DLL into DLLs\ beside the modules — where python.org's build
-    # ships its libcrypto/libssl/libffi/sqlite3 too.  The loader looks for an
-    # extension module's dependencies in the module's own directory, so they
-    # load under -S, in a venv, and in an embedding application, none of which
-    # run the prefix's cvcpkg-dll-directories.pth.
+    # _bz2 libbz2, _lzma liblzma and (3.14) _zstd zstd, all from the deps
+    # prefix's bin\.  Copy each (and what it imports in turn) into the build
+    # directory, where PC\layout puts every DLL into DLLs\ beside the modules
+    # — where python.org's build ships its libcrypto/libssl/libffi/sqlite3 too.
+    # The loader looks for an extension module's dependencies in the module's
+    # own directory, so they load under -S, in a venv, and in an embedding
+    # application, none of which run the prefix's cvcpkg-dll-directories.pth.
     # Import tables name DLLs in any case (bzip2's .def says LIBBZ2); copy the
     # file under its own name.  Hashtable keys compare case-insensitively.
     $depsDlls = @{}
@@ -424,10 +432,15 @@ assert hashlib.sha256(b"").hexdigest().startswith("e3b0c442")
 assert bz2.decompress(bz2.compress(b"x" * 100)) == b"x" * 100
 assert lzma.decompress(lzma.compress(b"x" * 100)) == b"x" * 100
 sqlite3.connect(":memory:").execute("select 1").fetchone()
+zstd = ""
+if sys.version_info >= (3, 14):
+    import compression.zstd
+    assert compression.zstd.decompress(compression.zstd.compress(b"x" * 100)) == b"x" * 100
+    zstd = ", zstd " + ".".join(map(str, compression.zstd.zstd_version_info))
 ft = not getattr(sys, "_is_gil_enabled", lambda: True)()
-print("cvcpkg: python %s%s ok; %s, sqlite %s, zlib %s" % (
+print("cvcpkg: python %s%s ok; %s, sqlite %s, zlib %s%s" % (
     sys.version.split()[0], " (free-threaded)" if ft else "", ssl.OPENSSL_VERSION,
-    sqlite3.sqlite_version, zlib.ZLIB_RUNTIME_VERSION))
+    sqlite3.sqlite_version, zlib.ZLIB_RUNTIME_VERSION, zstd))
 '@
     & $staged -I -c $check
     if ($LASTEXITCODE -ne 0) { throw "staged python smoke check failed ($LASTEXITCODE)" }

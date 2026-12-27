@@ -292,8 +292,9 @@ from-source builds follow
       from-source packages use `type: tarball`) — adopt it or fold the
       docs/schema onto the tarball pattern
 - [ ] h5py cp313t column (needs a free-threading-safe h5py upstream)
-- [ ] python314/python314t recipes — prerequisite for advancing the numpy
-      pin
+- [x] python314 recipe (3.14.11)
+- [ ] python314t recipe — prerequisite for advancing the numpy pin (numpy
+      2.5 drops cp313t and targets cp314t)
 
 ### Phase 7.5 — Haskell ecosystem integration
 
