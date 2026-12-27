@@ -26,7 +26,10 @@ recipe:
   # prefix first, as NetBSD already did (cvc_netbsd_prefix_first).
   # cvc.1: python314's column, made from pyyaml-cp313 at cvc.5.
   # The comments are that column's, kept as written.
-  cvc_revision: 1
+  # cvc.2: checked-hash .pyc for every module, compiled after the check
+  # (cvc_python_compile).  cvc.1 shipped the check's own timestamp .pyc,
+  # stale once installed.
+  cvc_revision: 2
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
