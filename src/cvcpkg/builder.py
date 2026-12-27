@@ -3802,7 +3802,7 @@ def check_relocatable(
             )
         if detect_platform() == platform:
             system_libs = _linkage.system_libraries(platform)
-            if platform in _linkage.HOST_PACKAGE_ROOTS:
+            if platform_family(platform) in _linkage.HOST_PACKAGE_ROOTS:
                 # Absolute RUNPATH dirs too: ports' libperl is in perl5/.../CORE.
                 rpaths = {e for _o, link in _linkage.iter_objects(root) for e in link.rpaths}
                 host_libs = _linkage.host_package_libraries(platform, extra_dirs=rpaths)

@@ -33,6 +33,29 @@ from cvcpkg.semver import version_sort_key
 _TC_CACHE_MARKER = ".cvcpkg-toolchain-complete"
 
 
+def _implicit_tools(
+    build_platform: str, host_plat: str, dep_link: str, recipe_name: str
+) -> tuple[str, ...]:
+    """The recipes a job installs with its deps although it doesn't declare them.
+
+    Packaging's $ORIGIN pass runs cvcpkg's own patchelf (recipes/patchelf), never the
+    build host's, on the platforms in ``SELF_HOSTED_PATCHELF_PLATFORMS`` -- by family, so
+    a freebsd15 job gets it as a freebsd one does.  Native shared builds only: patchelf
+    runs on this host, and patchelf's own job can't install itself.
+    """
+    from cvcpkg.builder import SELF_HOSTED_PATCHELF_PLATFORMS
+    from cvcpkg.platform import platform_family
+
+    if (
+        not host_plat
+        and platform_family(build_platform) in SELF_HOSTED_PATCHELF_PLATFORMS
+        and dep_link == "shared"
+        and recipe_name != "patchelf"
+    ):
+        return ("patchelf",)
+    return ()
+
+
 def _toolchain_cache_ready(tc_cache_path: Path) -> bool:
     """True only when *tc_cache_path* holds a COMPLETE cached toolchain.
 
@@ -4390,16 +4413,7 @@ def builder_run(
             # and without one the pass silently did nothing, so every bundle
             # with a shared library failed the relocatable check at pack time.
             # Native builds only: patchelf runs on this host.
-            from cvcpkg.builder import SELF_HOSTED_PATCHELF_PLATFORMS
-
-            implicit: tuple[str, ...] = ()
-            if (
-                not host_plat
-                and build_platform in SELF_HOSTED_PATCHELF_PLATFORMS
-                and dep_link == "shared"
-                and recipe_name != "patchelf"
-            ):
-                implicit = ("patchelf",)
+            implicit = _implicit_tools(build_platform, host_plat, dep_link, recipe_name)
             _install_deps(
                 recipe_dir,
                 dep_prefix,

@@ -343,3 +343,30 @@ def test_a_freebsd_scoped_package_file_applies_to_freebsd15():
     assert not _entry_applies_to({"glob": "lib/x.so", "platforms": ["linux"]}, "freebsd15")
     assert _entry_applies_to("lib/libfoo.so*", "freebsd15")
     assert not _entry_applies_to("bin/foo.dll", "freebsd15")
+
+
+# ── the fleet builder: implicit tools ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("platform", "host", "link", "recipe", "tools"),
+    [
+        (
+            "freebsd15",
+            "",
+            "shared",
+            "openssl",
+            ("patchelf",),
+        ),  # the first freebsd15 populate missed it
+        ("freebsd", "", "shared", "openssl", ("patchelf",)),
+        ("linux", "", "shared", "openssl", ("patchelf",)),
+        ("openbsd", "", "shared", "openssl", ()),
+        ("freebsd15", "", "static", "openssl", ()),
+        ("freebsd15", "", "shared", "patchelf", ()),
+        ("windows", "linux", "shared", "openssl", ()),
+    ],
+)
+def test_a_job_installs_cvcpkgs_own_patchelf(platform, host, link, recipe, tools):
+    from cvcpkg.cli._builder import _implicit_tools
+
+    assert _implicit_tools(platform, host, link, recipe) == tools
