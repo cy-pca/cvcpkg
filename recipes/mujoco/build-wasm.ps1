@@ -54,6 +54,13 @@ foreach ($f in 'mujoco.js', 'mujoco.wasm', 'mujoco.d.ts') {
 }
 $map = Join-Path $dist 'mujoco.wasm.map'
 if (Test-Path -LiteralPath $map) { Copy-Item -Force -LiteralPath $map -Destination $js }
+# DWARF out of the module (cvc.6; build-wasm.sh says why): only the .debug_* sections go.
+$jsWasm = Join-Path $js 'mujoco.wasm'
+& (Join-Path $env:CVC_EMSDK_DIR 'upstream\bin\llvm-objcopy.exe') --strip-debug $jsWasm
+if ($LASTEXITCODE -ne 0) { throw "mujoco: llvm-objcopy --strip-debug $jsWasm failed" }
+$dbg = @(& (Join-Path $env:CVC_EMSDK_DIR 'upstream\bin\llvm-objdump.exe') --section-headers $jsWasm |
+    Where-Object { (-split $_)[1] -like '.debug_*' })
+if ($dbg.Count) { throw "mujoco: $jsWasm still has .debug_* sections" }
 Copy-Item -Force -LiteralPath (Join-Path $env:CVC_SOURCE_DIR 'wasm\README.md') -Destination (Join-Path $js 'README.md')
 # Upstream's wasm/CMakeLists.txt also installs mujoco.js to bin\ (its install
 # DESTINATION variable is never set); share\mujoco\wasm\ is the one copy shipped.

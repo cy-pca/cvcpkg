@@ -58,6 +58,12 @@ wasm|wasm-mt)
               | awk 'NF >= 3 { print $3 }' | grep -E '^(mz_|tdefl_|tinfl_|miniz_)' | sort -u || true)"
     [[ -z "${_clash}" ]] || fail "miniz symbols not renamed: ${_clash}"
     echo "  OK: its miniz is renamed (cvc_mujoco_*)"
+    # The bindings' module ships without DWARF (cvc.6), its names and source map kept.
+    _secs="$("${EMSDK}/upstream/bin/llvm-objdump" --section-headers \
+                "${P}/share/mujoco/wasm/mujoco.wasm" | awk '{ print $2 }')"
+    ! grep -q '^\.debug_' <<<"${_secs}" || fail "share/mujoco/wasm/mujoco.wasm has .debug_* sections"
+    grep -qx 'name' <<<"${_secs}" || fail "share/mujoco/wasm/mujoco.wasm lost its name section"
+    echo "  OK: mujoco.wasm without DWARF, names kept"
     _mt=()
     [[ "${_plat}" == "wasm-mt" ]] && _mt=(-DCMAKE_C_FLAGS=-pthread -DCMAKE_CXX_FLAGS=-pthread)
     # Emscripten's toolchain sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY, so the
