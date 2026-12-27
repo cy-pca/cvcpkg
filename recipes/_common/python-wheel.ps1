@@ -247,7 +247,29 @@ function Invoke-CvcPipInstallWheel {
     if ($LASTEXITCODE -ne 0) { throw "pip install failed ($LASTEXITCODE)" }
 }
 
-# Run a snippet under the target interpreter with the staged wheel importable.
+# compile_pyc.py, beside this helper.  Resolved while the helper is dot-sourced,
+# when $PSScriptRoot is this file's directory.
+$CvcCompilePycScript = Join-Path $PSScriptRoot 'compile_pyc.py'
+
+# Byte-compile the column's staged site-packages to checked-hash .pyc, and fail
+# the build if any .pyc is not checked-hash, records an absolute path, or is
+# missing for a module that compiles.  The check's import writes timestamp .pyc
+# into the staged tree (recording C:\Users\runneradmin\...\install\...), and
+# none of them match once installed: see cvc_python_compile in python-wheel.sh.
+# Invoke-CvcPythonCheck ends with this; a script that checks its package some
+# other way calls it last, after that check.  -SitePackages defaults to the
+# install dir's Lib\site-packages.
+function Invoke-CvcPythonCompile {
+    param([string]$SitePackages = '')
+    if (-not $env:CVC_INSTALL_DIR) { throw 'CVC_INSTALL_DIR must be set' }
+    if (-not $SitePackages) { $SitePackages = Join-Path $env:CVC_INSTALL_DIR 'Lib\site-packages' }
+    $py = Get-CvcPythonExe
+    & $py -I $CvcCompilePycScript $env:CVC_INSTALL_DIR $SitePackages
+    if ($LASTEXITCODE -ne 0) { throw "compile_pyc.py failed ($LASTEXITCODE)" }
+}
+
+# Run a snippet under the target interpreter with the staged wheel importable,
+# then byte-compile the staged tree (Invoke-CvcPythonCompile).
 # For a free-threaded ABI this asserts the GIL is genuinely disabled first —
 # see python-wheel.sh for why that assertion is the whole point.
 function Invoke-CvcPythonCheck {
@@ -283,4 +305,5 @@ print('$env:CVC_PYTHON_ABI check OK')
         & $py -c $code
     }
     if ($LASTEXITCODE -ne 0) { throw "python check failed ($LASTEXITCODE)" }
+    Invoke-CvcPythonCompile -SitePackages $libdir.FullName
 }

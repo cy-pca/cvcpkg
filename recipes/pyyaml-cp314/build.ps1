@@ -125,4 +125,7 @@ print("pyyaml round-trip OK (libyaml", ".".join(str(v) for v in _yaml.get_versio
 & $py -c $check
 if ($LASTEXITCODE -ne 0) { throw "pyyaml-cp314: verification failed ($LASTEXITCODE)" }
 
+# The check above imported the package from the staged tree, which wrote
+# timestamp .pyc into it: replace them with checked-hash ones (python-wheel.ps1).
+Invoke-CvcPythonCompile -SitePackages $sitePackages
 Write-Output "pyyaml-cp314: build + verification complete"

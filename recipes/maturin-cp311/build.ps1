@@ -125,4 +125,7 @@ print("maturin round-trip OK")
 & $py -c $check
 if ($LASTEXITCODE -ne 0) { throw "maturin-cp311: verification failed ($LASTEXITCODE)" }
 
+# The check above imported the package from the staged tree, which wrote
+# timestamp .pyc into it: replace them with checked-hash ones (python-wheel.ps1).
+Invoke-CvcPythonCompile -SitePackages $sitePackages
 Write-Output "maturin-cp311: build + verification complete"
