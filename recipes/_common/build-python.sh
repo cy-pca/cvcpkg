@@ -577,6 +577,54 @@ if [ -d "${_SITE}" ]; then
     rm -rf "${_SITE}"/setuptools "${_SITE}"/setuptools-*.dist-info         "${_SITE}"/pkg_resources "${_SITE}"/_distutils_hack         "${_SITE}"/distutils-precedence.pth
 fi
 
+# --- Hash-based .pyc (native only) ---
+# make install's .pyc are timestamp-based: each records its source's mtime and
+# size, and import recompiles any whose source does not match.  A bundle unpacks
+# every file with mtime 0 (builder._write_deterministic_tar), so in an installed
+# prefix not one matched (python311 cvc.14, python312 cvc.25, python313 cvc.13:
+# 5,600-5,900 .pyc, all stale).  Every start compiled what it imported again, in
+# memory, and wrote __pycache__ back wherever the prefix was writable.  A
+# stdlib-heavy import took 0.75-0.9 s instead of 0.15-0.17 s, and kti-ops' node
+# tools 2.2 s from python313 instead of 0.5 s.  So recompile everything under
+# lib/python3.X, the stdlib and pip, to checked-hash .pyc, which record a hash of
+# the source instead: they stay valid wherever the prefix is unpacked, moved or
+# mounted read-only.  (The Windows layout already ships them: PC\layout
+# --precompile.)  -s drops the install dir from the source path each .pyc
+# records, leaving lib/python3.X/..., relative to the prefix as Windows' Lib/...
+# is, not the builder's job directory.  The excludes are make install's, 3.11 to
+# 3.14: test data that is not meant to compile.  Serial, as make install's is
+# (above).
+if [ "$IS_CROSS" = false ]; then
+    "${PY_BIN}" -I -W ignore -m compileall -q -f -o 0 -o 1 -o 2 \
+        --invalidation-mode checked-hash -s "${CVC_INSTALL_DIR}" \
+        -x 'bad_coding|badsyntax|lib2to3/tests/data|test_lib2to3/data' \
+        "${_STDLIB_DIR}"
+    # Fail if any .pyc is still timestamp-based or records an absolute path.
+    "${PY_BIN}" -I - "${_STDLIB_DIR}" <<'EOF'
+import marshal, os, sys
+
+root = sys.argv[1]
+total, timestamped, absolute = 0, [], []
+for dirpath, _, names in os.walk(root):
+    for name in names:
+        if not name.endswith(".pyc"):
+            continue
+        path = os.path.join(dirpath, name)
+        total += 1
+        with open(path, "rb") as f:
+            data = f.read()
+        if int.from_bytes(data[4:8], "little") != 0b11:  # hash-based, checked
+            timestamped.append(path)
+        elif os.path.isabs(marshal.loads(data[16:]).co_filename):
+            absolute.append(path)
+print(f"build-python.sh: {total} .pyc, {len(timestamped)} not checked-hash, "
+      f"{len(absolute)} with an absolute source path")
+for path in (timestamped + absolute)[:10]:
+    print(f"  {os.path.relpath(path, root)}", file=sys.stderr)
+sys.exit(1 if total == 0 or timestamped or absolute else 0)
+EOF
+fi
+
 # --- Alias hygiene: keep version-specific builds side-by-side safe ---
 # Version-specific recipes must ship ONLY versioned binaries (python3.X,
 # pip3.X, ...) so that several minor versions can be installed into the same

@@ -167,7 +167,17 @@ recipe:
   # host, transfix/libcvc#1075).  _common/build-python.sh renames them, and fails
   # the build if expat defines any other global outside PyExpat_*.  Every other
   # column is unchanged.
-  cvc_revision: 25
+  #
+  # Bumped 25 -> 26 (linux, macOS, the BSDs): the stdlib and pip ship checked-hash
+  # .pyc.  make install writes timestamp .pyc, and a bundle unpacks every file with
+  # mtime 0, so in an installed prefix no .pyc matched its source: every start
+  # compiled the stdlib again, in memory, or into __pycache__ where the prefix was
+  # writable.  _common/build-python.sh recompiles lib/python3.12 with
+  # --invalidation-mode checked-hash, records source paths relative to the prefix
+  # instead of the builder's job directory, and fails the build if a .pyc is not
+  # checked-hash.  Windows (PC\layout --precompile) already ships them; wasm, wasi
+  # and cosmo rebuild unchanged.
+  cvc_revision: 26
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
