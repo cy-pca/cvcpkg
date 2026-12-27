@@ -1,0 +1,133 @@
+schema_version: 1
+recipe:
+  name: mstflint
+  upstream_version: "4.38.1"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/Mellanox/mstflint
+  # mstflint is dual-licensed (COPYING: GPL-2.0 or the OpenIB.org BSD
+  # licence); the bundled spdlog and fmt compiled in are MIT, jsoncpp MIT or
+  # public domain.
+  license: (GPL-2.0-only OR Linux-OpenIB) AND MIT
+  tags: [tools, networking, nvidia, mellanox, diagnostics]
+  description: >-
+    mstflint 4.38.1-1, NVIDIA's open-source subset of the Mellanox Firmware
+    Tools, built from source for its two register-level link tools: mstlink
+    (port, cable and transceiver diagnostics: PRBS test mode, eye and
+    margin readouts, cable EEPROM dump and write, NIC- and transceiver-level
+    loopback) and mstreg (raw PRM register access) for ConnectX NICs. It
+    installs into its own prefix, so a system mstflint stays untouched.
+
+source:
+  # Upstream's release tarball for the v4.38.1-1 tag (e73ba4ee), from the
+  # GitHub release. Every file it shares with the tag's tree
+  # (archive/refs/tags/v4.38.1-1.tar.gz, sha256 140c7b65...6e80) is
+  # identical; it adds only autotools output (configure, Makefile.in,
+  # aclocal.m4, config/, libtool's m4, from autoconf 2.69 and automake
+  # 1.13.4), mstflint.spec and tools_git_sha ("e73ba4e"), and omits
+  # kernel/mstflint_kernel.spec. Checked 2026-12-27.
+  type: tarball
+  url: https://github.com/Mellanox/mstflint/releases/download/v4.38.1-1/mstflint-4.38.1-1.tar.gz
+  sha256: "5496ece0147f10aac30a01de3c4f11bd246bc75d2fefa0b96ab8194c2cd2f0a0"
+  strip_components: 1
+
+patches:
+  # The PRM register databases are found next to the executable
+  # (bin/../share/mstflint), not at the build prefix configure baked in.
+  - relocatable-prm-db-path.patch
+
+depends:
+  build:
+    - pkg-config
+    # xz_utils/ includes lzma.h; mstlink and mstreg do not link liblzma
+    # (build.sh links with --as-needed).
+    - name: xz
+  runtime:
+    # adb_parser reads the PRM databases (XML) with expat.
+    - name: expat
+  host_tools: []
+
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/mstlink
+    - bin/mstreg
+    - share/mstflint/prm_dbs/hca/ext/register_access_table.adb
+    - share/mstflint/prm_dbs/switch/ext/register_access_table.adb
+    - share/mstflint/prm_dbs/gpu/ext/register_access_table.adb
+    - share/man/man1/mstlink.1
+    - share/man/man1/mstreg.1
+  # mstflint's own texts, plus the bundled libraries compiled into the two
+  # binaries: jsoncpp (ext_libs/json) and spdlog with its fmt. The top-level
+  # license_map.yaml is upstream's header-check map, not a licence.
+  license_files:
+    - COPYING
+    - LICENSE
+    - ext_libs/json/LICENSE
+    - ext_libs/spdlog/LICENSE
+    - ext_libs/spdlog/include/spdlog/fmt/bundled/fmt.license.rst
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Why 4.38.1-1"
+    description: >-
+      Ubuntu's mstflint 4.33.0 (d431e08) aborts on `mstlink --cable --write`
+      with "buffer overflow detected": writeMCIA() allocates the data size
+      in dwords as bytes. Fixed upstream in b652d3a3, with a stoi fix for
+      the same command in ed3c660d, both first released in v4.38.0-1. This
+      release also has transceiver-level loopback (88fa8f00, `-l TRAN
+      --side host|media --state input|output|disable`), the per-lane PRBS
+      fields in test mode (209178a2) and test-mode modulation fixes
+      (cdb47901). All five are ancestors of the v4.38.1-1 tag.
+  - title: "Only mstlink and mstreg ship"
+    description: >-
+      The build runs upstream's whole tree, but build.sh keeps only mstlink,
+      mstreg, the PRM databases they read and their man pages. The other
+      tools (mstflint, mstconfig, mstregdump, the Python tools and their
+      wrappers) read other compiled-in data paths or start a system Python,
+      and are not made relocatable here; the system mstflint package still
+      provides them. mstlink and mstreg are linked -static against
+      mstflint's own libraries, so they need only libc, libstdc++ and
+      expat from this prefix. They keep upstream's -g debug information
+      (about 65 and 38 MB; the bundle is about 34 MB), so a crash can be
+      read with gdb.
+  - title: "Configure flags"
+    description: >-
+      Every optional feature is set explicitly, because configure otherwise
+      probes the build host (ofed_info, rdma-core's package version, system
+      jsoncpp/sqlite/muparser/iniparser). --enable-adb-generic-tools builds
+      mstlink and mstreg. Off: inband (InfiniBand MAD access to lid-N
+      devices, needs rdma-core's libibmad; local PCI devices do not use it),
+      rdmem (needs rdma-core), openssl and cs (signing and checksums for
+      mstflint), dc (zlib, mstflint's dc command), fw-mgr, dpa,
+      pldm-pkg-gen, nvml, vfio, i2c, the SDK, remote access, nvfwreset and
+      ibdump. --with-liblzma names the build prefix's xz, whose lzma.h
+      xz_utils/ compiles against; mstlink and mstreg call no liblzma
+      function and are linked with --as-needed, so they do not load it.
+      cables is off as in upstream's own Debian packaging: it adds
+      mtcr's direct LinkX/cable devices, while mstlink's --cable commands
+      go through the NIC's MCIA register. sqlite, muparser and iniparser
+      use the copies in ext_libs/.
+  - title: "Relocatable PRM databases"
+    description: >-
+      mstlink and mstreg decode registers with the PRM database
+      share/mstflint/prm_dbs/<hca|switch|gpu>/ext/register_access_table.adb,
+      at a path configure bakes in as $(pkgdatadir).
+      relocatable-prm-db-path.patch resolves it from /proc/self/exe
+      instead, falling back to the baked path, so the tools read this
+      prefix's 4.38.1 databases wherever it is installed and never a system
+      mstflint's /usr/share/mstflint.
+  - title: "Linux only"
+    description: >-
+      Built for linux (x86_64 and arm64). Upstream also builds on FreeBSD
+      (mtcr_freebsd); that is not covered here. Using the tools needs root
+      and the device's PCI config space (or the mstflint_access kernel
+      module), the same as the system package.
