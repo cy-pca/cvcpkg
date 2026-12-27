@@ -12,7 +12,12 @@ recipe:
   # macOS +cvc.5 dylibs load @rpath/libcares.2.19.3.dylib, the full-version file
   # of the c-ares they were linked with, and abort since c-ares 1.34.8 replaced it
   # (libcares.2.19.7). c-ares +cvc.2 names itself @rpath/libcares.2.dylib.
-  cvc_revision: 7  # licence texts in share/licenses/grpc/ (cvcpkg#576)
+  # 7: licence texts in share/licenses/grpc/ (cvcpkg#576).
+  # Bumped 7 -> 8: server-reload-handshaker-factory.patch. A server whose SSL
+  # certificate config fetcher reloads (libcvc's arisrv on SIGHUP) could
+  # use-after-free the old handshaker factory when two listening sockets of one
+  # port accepted at once.
+  cvc_revision: 8
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -30,6 +35,7 @@ source:
 patches:
   - grpc-link-abseil-sublibs.patch
   - openbsd-ares-nameser.patch
+  - server-reload-handshaker-factory.patch
 
 depends:
   build:
