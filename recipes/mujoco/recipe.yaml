@@ -34,7 +34,11 @@ recipe:
   # cvc.5: wasm and wasm-mt with miniz renamed (wasm/miniz_rename.h, cvc_mujoco_mz_* ...):
   #   the wasm assimp bundle has miniz in its zip.c, so a program linking both met every
   #   mz_*/tdefl_*/tinfl_* symbol twice.  Native builds unchanged.
-  cvc_revision: 5
+  # cvc.6: wasm and wasm-mt ship share/mujoco/wasm/mujoco.wasm without its DWARF (.debug_*
+  #   sections, llvm-objcopy --strip-debug): 6.5 MB rather than 9.8 MB, 1.27 MB rather than
+  #   2.00 MB with brotli.  Its code, name section and source map are as built; libmujoco.a
+  #   and the native builds are unchanged.
+  cvc_revision: 6
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"

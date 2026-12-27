@@ -31,6 +31,10 @@
 # the split the wasm / wasm-mt platforms exist for.  A wasm-mt page must be
 # served cross-origin isolated (COOP: same-origin, COEP: require-corp).
 #
+# DWARF stripped (cvc.6): share/mujoco/wasm/mujoco.wasm ships without its .debug_*
+# sections (6.5 MB rather than 9.8 MB; 1.27 MB rather than 2.00 MB with brotli).
+# Its names and source map stay.
+#
 # miniz renamed (cvc.5): wasm/miniz_rename.h is forced into every compile, so
 # MuJoCo's miniz is cvc_mujoco_mz_* and so on.  The wasm assimp bundle has miniz
 # built into its zip.c, and a program linking both (Ariadne's ariglx-web) met
@@ -85,6 +89,16 @@ for _f in mujoco.js mujoco.wasm mujoco.d.ts; do
     cp -f "${_dist}/${_f}" "${_js}/"
 done
 [[ -f "${_dist}/mujoco.wasm.map" ]] && cp -f "${_dist}/mujoco.wasm.map" "${_js}/"
+# DWARF out of the module (cvc.6).  Upstream's build leaves its .debug_* sections in
+# mujoco.wasm: 3.3 MB of 4.0.0's 9.8 MB, which a page downloads and never reads.  Only
+# those go; the code, the name section (function names in stack traces) and the
+# source map (mujoco.wasm.map, sourceMappingURL) stay as built.
+"${EMSDK}/upstream/bin/llvm-objcopy" --strip-debug "${_js}/mujoco.wasm"
+if "${EMSDK}/upstream/bin/llvm-objdump" --section-headers "${_js}/mujoco.wasm" \
+        | awk '{ print $2 }' | grep -q '^\.debug_'; then
+    echo "mujoco: share/mujoco/wasm/mujoco.wasm still has .debug_* sections" >&2
+    exit 1
+fi
 cp -f "${CVC_SOURCE_DIR}/wasm/README.md" "${_js}/README.md"
 # Upstream's wasm/CMakeLists.txt also installs mujoco.js to bin/ (its install
 # DESTINATION variable is never set); share/mujoco/wasm/ is the one copy shipped.
