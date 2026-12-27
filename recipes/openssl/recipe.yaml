@@ -172,15 +172,22 @@ package:
     # build.sh builds OpenBSD with no-dynamic-engine no-legacy (its linker
     # rejects the modules), so neither directory exists there; declaring them
     # for openbsd failed every pack under strict globs.
-    # A static macOS or Windows openssl produces no engines-3/ either
-    # (ossl-modules still exists on both), so macos and windows are dropped from
-    # the engine assertion too. package.files only DECLARES what ships -- the
-    # whole install tree is staged regardless -- so a shared build that does emit
-    # them still ships them; this just stops asserting them where a static build
-    # omits them. (Linux static openssl does still build the engine modules.)
-    # wasi (no-engine, no-dso, no-shared) leaves both directories empty.
-    - { glob: "lib/engines-3/", platforms: [linux, freebsd, netbsd, haiku, wasm, wasm-mt, cosmo] }
-    - { glob: "lib/ossl-modules/", platforms: [linux, macos, freebsd, netbsd, haiku, windows, wasm, wasm-mt, cosmo] }
+    # package.files only DECLARES what ships -- the whole install tree is staged
+    # regardless -- and the schema has no link scope, so an entry is asserted
+    # only on platforms where every build fills it.  A declared directory that
+    # exists but is empty does not count (check_declared_files):
+    #   - engines-3/: a static (no-shared) build has no dynamic engines, and
+    #     make install leaves the directory empty, so it is asserted on haiku
+    #     only, which builds shared.  linux, freebsd and netbsd static failed
+    #     on it (populate 52073694681, cvc.14), as macOS and Windows static did
+    #     before; their shared builds still ship the engines, and build.sh
+    #     checks the dirs a shared build reports (cvc.14).
+    #   - ossl-modules/: a static build still builds legacy.so, so it stays
+    #     asserted on linux, macos, freebsd, netbsd, haiku and windows.
+    #   - wasm, wasm-mt, cosmo and wasi build with no-engine no-dso, which
+    #     leaves both directories empty, so neither is asserted there.
+    - { glob: "lib/engines-3/", platforms: [haiku] }
+    - { glob: "lib/ossl-modules/", platforms: [linux, macos, freebsd, netbsd, haiku, windows] }
     - lib/cmake/OpenSSL/
     # Windows openssl does not install pkg-config .pc files (static least of
     # all); the schema has no link scope, so assert them on every target
