@@ -16,7 +16,10 @@ plain-text flavours.
 from __future__ import annotations
 
 import io
+import os
 import tarfile
+import threading
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -24,8 +27,11 @@ from click.testing import CliRunner
 
 from cvcpkg._archive import tar_has_unsafe_member
 from cvcpkg.cli._recipe import (
+    _bundle_members,
+    _common_members,
     _bundle_vendored_source,
     _recipe_bundle,
+    _recipe_hash,
     recipe_delete,
     recipe_list,
     recipe_publish,
@@ -111,6 +117,24 @@ def _make_tar_gz(members: dict[str, str]) -> bytes:
 
 def _run(cmd, args):
     return CliRunner().invoke(cmd, args)
+
+
+def _listing(*rows, total=None):
+    """A ``GET /v1/recipes`` page: *rows* are ``(name, recipe_hash)`` or
+    ``(name, recipe_hash, org_slug)``."""
+    recipes = [
+        {"id": i, "name": r[0], "recipe_hash": r[1], "org_slug": r[2] if len(r) > 2 else ""}
+        for i, r in enumerate(rows)
+    ]
+    return FakeResp(200, {"total": len(recipes) if total is None else total, "recipes": recipes})
+
+
+def _posts(calls):
+    return [c for c in calls if c[0] == "post"]
+
+
+def _hash_of(rdir: Path, name: str) -> str:
+    return _recipe_hash(_bundle_members(name, rdir / name, rdir))
 
 
 # ── _bundle_vendored_source (pure helper) ───────────────────────
@@ -229,6 +253,7 @@ class TestRecipePush:
         method, url, kw = calls[0]
         assert method == "post" and url.endswith("/v1/recipes/zlib")
         assert kw["params"]["version"] == "1.2.3"
+        assert kw["params"]["recipe_hash"] == _hash_of(rdir, "zlib")
         assert kw["headers"]["Authorization"] == "Bearer tok"
 
     def test_push_missing_recipe_dir_errors(self, tmp_path):
@@ -640,6 +665,8 @@ class TestRecipePushAll:
         calls: list = []
 
         def handler(method, url, **kw):
+            if method == "get":
+                return _listing()
             if url.endswith("/recipes/bad"):
                 return FakeResp(500, {"detail": "server hates bad"})
             if url.endswith("/recipes/boom"):
@@ -655,7 +682,7 @@ class TestRecipePushAll:
         assert "good (version=1)" in res.output
         assert "bad: failed (500): server hates bad" in res.output
         assert "boom: error (connection reset)" in res.output
-        assert "pushed 1 recipes (2 failed)" in res.output
+        assert "pushed 1 recipes (2 failed), 0 unchanged on the server" in res.output
 
     def test_push_all_skips_hidden_and_non_recipe_dirs(self, tmp_path):
         rdir = tmp_path / "recipes"
@@ -676,7 +703,7 @@ class TestRecipePushAll:
         assert res.exit_code == 0, res.output
         # Only "keep" is pushed; ".hidden" and the loose file are skipped.
         assert "pushed 1 recipes (0 failed)" in res.output
-        assert len(calls) == 1
+        assert len(_posts(calls)) == 1
 
     def test_push_all_fails_when_every_push_fails(self, tmp_path):
         """libcvc's publish job printed "pushed 0 recipes (17 failed)" and
@@ -728,7 +755,7 @@ class TestRecipePushAll:
                 ],
             )
         assert res.exit_code == 0, res.output
-        assert [c[1] for c in calls] == [
+        assert sorted(c[1] for c in _posts(calls)) == [
             "http://srv/v1/recipes/boost",
             "http://srv/v1/recipes/zlib",
         ]
@@ -800,7 +827,7 @@ class TestRecipePushAll:
                 [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes"],
             )
         assert res.exit_code == 0, res.output
-        assert len(calls) == 3
+        assert len(_posts(calls)) == 3
         assert len(made) == 1
         assert made[0] == {"timeout": 60}
 
@@ -820,7 +847,281 @@ class TestRecipePushAll:
             )
         assert res.exit_code == 0, res.output
         assert "zlib (version=9.9)" in res.output
-        assert calls[0][2]["params"]["version"] == "9.9"
+        assert _posts(calls)[0][2]["params"]["version"] == "9.9"
+
+    def test_push_all_skips_recipes_whose_content_the_server_has(self, tmp_path):
+        """populate-server pushed all ~2,500 recipes (13-32 min) to publish one.
+        A recipe whose hash the server stores is left alone; a changed one, one
+        stored without a hash and a new one are pushed, each with its hash."""
+        rdir = tmp_path / "recipes"
+        for name in ("same", "changed", "unhashed", "new"):
+            _make_recipe(rdir, name)
+        (rdir / "_common").mkdir()
+        (rdir / "_common" / "env.sh").write_text("x\n")
+        calls: list = []
+
+        def handler(method, url, **kw):
+            if method == "get":
+                return _listing(
+                    ("same", _hash_of(rdir, "same")),
+                    ("changed", "0" * 64),
+                    ("unhashed", ""),
+                    ("gone-from-the-tree", "1" * 64),
+                )
+            return FakeResp(200, {"ok": True})
+
+        with patch_httpx(handler, calls):
+            res = _run(
+                recipe_push_all, [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes"]
+            )
+        assert res.exit_code == 0, res.output
+        get = calls[0]
+        assert get[0] == "get" and get[1] == "http://srv/v1/recipes"
+        assert get[2]["params"] == {"org_slug": "", "limit": 1000, "offset": 0}
+        pushed = {c[1].rsplit("/", 1)[1]: c[2]["params"] for c in _posts(calls)}
+        assert sorted(pushed) == ["changed", "new", "unhashed"]
+        for name, params in pushed.items():
+            assert params["recipe_hash"] == _hash_of(rdir, name)
+        assert "3 of 4 recipes differ from the server's copy" in res.output
+        assert "pushed 3 recipes (0 failed), 1 unchanged on the server" in res.output
+
+    def test_push_all_nothing_changed_pushes_nothing_and_passes(self, tmp_path):
+        rdir = tmp_path / "recipes"
+        _make_recipe(rdir, "zlib")
+        calls: list = []
+
+        def handler(method, url, **kw):
+            return _listing(("zlib", _hash_of(rdir, "zlib")))
+
+        with patch_httpx(handler, calls):
+            res = _run(
+                recipe_push_all, [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes"]
+            )
+        assert res.exit_code == 0, res.output
+        assert _posts(calls) == []
+        assert "pushed 0 recipes (0 failed), 1 unchanged on the server" in res.output
+
+    def test_push_all_force_pushes_everything_without_asking(self, tmp_path):
+        rdir = tmp_path / "recipes"
+        _make_recipe(rdir, "zlib")
+        calls: list = []
+
+        def handler(method, url, **kw):
+            assert method == "post"
+            return FakeResp(200, {"ok": True})
+
+        with patch_httpx(handler, calls):
+            res = _run(
+                recipe_push_all,
+                [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes", "--force"],
+            )
+        assert res.exit_code == 0, res.output
+        assert [c[0] for c in calls] == ["post"]
+        assert _posts(calls)[0][2]["params"]["recipe_hash"] == _hash_of(rdir, "zlib")
+        assert "pushed 1 recipes (0 failed)\n" in res.output
+
+    def test_push_all_pages_through_the_listing(self, tmp_path):
+        """The listing returns at most 1,000 rows a page; ~2,500 recipes take
+        three requests, and a hash on a later page still counts."""
+        rdir = tmp_path / "recipes"
+        for name in ("a", "b", "c"):
+            _make_recipe(rdir, name)
+        pages = {
+            0: _listing(("a", _hash_of(rdir, "a")), total=3),
+            1: _listing(("b", "f" * 64), total=3),
+            2: _listing(("c", _hash_of(rdir, "c")), total=3),
+        }
+        calls: list = []
+
+        def handler(method, url, **kw):
+            if method == "get":
+                return pages[kw["params"]["offset"]]
+            return FakeResp(200, {"ok": True})
+
+        with patch_httpx(handler, calls):
+            res = _run(
+                recipe_push_all, [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes"]
+            )
+        assert res.exit_code == 0, res.output
+        assert [c[2]["params"]["offset"] for c in calls if c[0] == "get"] == [0, 1, 2]
+        assert [c[1] for c in _posts(calls)] == ["http://srv/v1/recipes/b"]
+
+    def test_push_all_listing_counts_only_the_pushed_org(self, tmp_path):
+        """Another org's copy with the same content does not stand in for this
+        namespace's, and ``--org`` lists that org's rows."""
+        rdir = tmp_path / "recipes"
+        _make_recipe(rdir, "zlib")
+        calls: list = []
+
+        def handler(method, url, **kw):
+            if method == "get":
+                return _listing(("zlib", _hash_of(rdir, "zlib"), "other"))
+            return FakeResp(200, {"ok": True})
+
+        with patch_httpx(handler, calls):
+            res = _run(
+                recipe_push_all,
+                [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes", "--org", "cvc"],
+            )
+        assert res.exit_code == 0, res.output
+        assert calls[0][2]["params"]["org_slug"] == "cvc"
+        assert len(_posts(calls)) == 1
+        assert _posts(calls)[0][2]["params"]["org_slug"] == "cvc"
+
+    def test_push_all_pushes_everything_when_the_listing_fails(self, tmp_path):
+        """A server that cannot list (an error, or one too old to answer) gets
+        the old behaviour: every recipe."""
+        rdir = tmp_path / "recipes"
+        _make_recipe(rdir, "a")
+        _make_recipe(rdir, "b")
+        calls: list = []
+
+        def handler(method, url, **kw):
+            if method == "get":
+                return FakeResp(501, {"detail": "recipe distribution requires a database"})
+            return FakeResp(200, {"ok": True})
+
+        with patch_httpx(handler, calls):
+            res = _run(
+                recipe_push_all, [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes"]
+            )
+        assert res.exit_code == 0, res.output
+        assert "could not read the server's recipe hashes (server returned 501" in res.output
+        assert len(_posts(calls)) == 2
+        assert "pushed 2 recipes (0 failed)\n" in res.output
+
+    def test_push_all_uploads_in_parallel(self, tmp_path):
+        """--jobs uploads at once: three uploads that each wait for the other
+        two only finish if they run together."""
+        rdir = tmp_path / "recipes"
+        for name in ("a", "b", "c"):
+            _make_recipe(rdir, name)
+        barrier = threading.Barrier(3, timeout=10)
+        calls: list = []
+
+        def handler(method, url, **kw):
+            if method == "get":
+                return _listing()
+            barrier.wait()
+            return FakeResp(200, {"ok": True})
+
+        with patch_httpx(handler, calls):
+            res = _run(
+                recipe_push_all,
+                [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes", "--jobs", "3"],
+            )
+        assert res.exit_code == 0, res.output
+        assert "pushed 3 recipes (0 failed)" in res.output
+
+    def test_push_all_log_stays_in_name_order(self, tmp_path):
+        """Uploads finish in any order; the log lists them by name."""
+        rdir = tmp_path / "recipes"
+        for name in ("a", "b", "c"):
+            _make_recipe(rdir, name, version=name)
+        calls: list = []
+
+        def handler(method, url, **kw):
+            if method == "get":
+                return _listing()
+            if url.endswith("/a"):
+                time.sleep(0.2)
+            return FakeResp(200, {"ok": True})
+
+        with patch_httpx(handler, calls):
+            res = _run(
+                recipe_push_all, [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes"]
+            )
+        assert res.exit_code == 0, res.output
+        lines = [ln.strip() for ln in res.output.splitlines() if ln.startswith("  ")]
+        assert lines == ["a (version=a)", "b (version=b)", "c (version=c)"]
+
+    def test_push_all_jobs_must_be_positive(self, tmp_path):
+        rdir = tmp_path / "recipes"
+        _make_recipe(rdir, "a")
+        res = _run(
+            recipe_push_all,
+            [*_ARGS, "--recipes-dir", str(rdir), "--no-default-recipes", "--jobs", "0"],
+        )
+        assert res.exit_code != 0
+        assert "--jobs" in res.output
+
+
+# ── _recipe_hash ────────────────────────────────────────────────
+
+
+class TestRecipeHash:
+    def _tree(self, tmp_path):
+        rdir = tmp_path / "recipes"
+        _make_recipe(rdir, "zlib")
+        (rdir / "_common").mkdir()
+        (rdir / "_common" / "env.sh").write_text("shared\n")
+        return rdir
+
+    def test_the_same_tree_hashes_the_same_whatever_its_mtimes(self, tmp_path):
+        rdir = self._tree(tmp_path)
+        before = _hash_of(rdir, "zlib")
+        for f in (rdir / "zlib" / "build.sh", rdir / "_common" / "env.sh"):
+            os.utime(f, (1, 1))
+        assert _hash_of(rdir, "zlib") == before
+        assert len(before) == 64 and int(before, 16) >= 0
+
+    def test_a_change_to_the_recipe_or_common_changes_the_hash(self, tmp_path):
+        rdir = self._tree(tmp_path)
+        seen = {_hash_of(rdir, "zlib")}
+        (rdir / "zlib" / "build.sh").write_text("#!/bin/sh\necho changed\n")
+        seen.add(_hash_of(rdir, "zlib"))
+        (rdir / "_common" / "env.sh").write_text("shared, changed\n")
+        seen.add(_hash_of(rdir, "zlib"))
+        (rdir / "zlib" / "patches").mkdir()
+        (rdir / "zlib" / "patches" / "fix.patch").write_text("--- a\n")
+        seen.add(_hash_of(rdir, "zlib"))
+        assert len(seen) == 4
+
+    def test_the_executable_bit_and_the_file_name_count(self, tmp_path):
+        rdir = self._tree(tmp_path)
+        before = _hash_of(rdir, "zlib")
+        (rdir / "zlib" / "build.sh").chmod(0o755)
+        after_chmod = _hash_of(rdir, "zlib")
+        (rdir / "zlib" / "build.sh").rename(rdir / "zlib" / "build2.sh")
+        after_rename = _hash_of(rdir, "zlib")
+        assert len({before, after_chmod, after_rename}) == 3
+
+    def test_the_cache_gives_the_same_hash_and_reads_common_once(self, tmp_path, monkeypatch):
+        rdir = self._tree(tmp_path)
+        _make_recipe(rdir, "bzip2")
+        cold = [_hash_of(rdir, n) for n in ("bzip2", "zlib")]
+        reads: list = []
+        real = Path.read_bytes
+
+        def counting(self):
+            reads.append(self.name)
+            return real(self)
+
+        monkeypatch.setattr(Path, "read_bytes", counting)
+        cache: dict = {}
+        warm = [_recipe_hash(_bundle_members(n, rdir / n, rdir), cache) for n in ("bzip2", "zlib")]
+        assert warm == cold
+        assert reads.count("env.sh") == 1
+
+    def test_a_shared_common_list_gives_the_same_members(self, tmp_path):
+        """push-all walks _common/ once and hands the list to every recipe."""
+        rdir = self._tree(tmp_path)
+        (rdir / "_common" / "sub").mkdir()
+        (rdir / "_common" / "sub" / "x.cmake").write_text("y\n")
+        common = _common_members(rdir)
+        assert [a for _, a in common] == ["_common/env.sh", "_common/sub/x.cmake"]
+        assert _bundle_members("zlib", rdir / "zlib", rdir, common=common) == _bundle_members(
+            "zlib", rdir / "zlib", rdir
+        )
+        assert _common_members(tmp_path / "nowhere") == []
+
+    def test_the_hash_matches_the_bundle_that_is_sent(self, tmp_path):
+        """The hash covers exactly the bundle's members: the same names, in
+        the same order, as the tar.gz push uploads."""
+        rdir = self._tree(tmp_path)
+        members = _bundle_members("zlib", rdir / "zlib", rdir)
+        with tarfile.open(fileobj=_recipe_bundle("zlib", rdir / "zlib", rdir), mode="r:gz") as tar:
+            assert tar.getnames() == [arcname for _, arcname in members]
 
 
 # ── recipe sync-common ──────────────────────────────────────────
