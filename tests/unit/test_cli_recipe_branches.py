@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from click.testing import CliRunner
 
 from cvcpkg._archive import tar_has_unsafe_member
@@ -1077,14 +1078,19 @@ class TestRecipeHash:
         seen.add(_hash_of(rdir, "zlib"))
         assert len(seen) == 4
 
-    def test_the_executable_bit_and_the_file_name_count(self, tmp_path):
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+    def test_the_executable_bit_counts(self, tmp_path):
+        """build.sh losing or gaining +x changes what the builder extracts."""
         rdir = self._tree(tmp_path)
         before = _hash_of(rdir, "zlib")
         (rdir / "zlib" / "build.sh").chmod(0o755)
-        after_chmod = _hash_of(rdir, "zlib")
+        assert _hash_of(rdir, "zlib") != before
+
+    def test_the_file_name_counts(self, tmp_path):
+        rdir = self._tree(tmp_path)
+        before = _hash_of(rdir, "zlib")
         (rdir / "zlib" / "build.sh").rename(rdir / "zlib" / "build2.sh")
-        after_rename = _hash_of(rdir, "zlib")
-        assert len({before, after_chmod, after_rename}) == 3
+        assert _hash_of(rdir, "zlib") != before
 
     def test_the_cache_gives_the_same_hash_and_reads_common_once(self, tmp_path, monkeypatch):
         rdir = self._tree(tmp_path)
