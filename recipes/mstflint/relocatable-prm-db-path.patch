@@ -1,0 +1,54 @@
+--- a/tools_layouts/prm_adb_db.cpp
++++ b/tools_layouts/prm_adb_db.cpp
+@@ -41,8 +41,42 @@
+ #include <stdarg.h>
+ #include "prm_adb_db.h"
+ #include "compatibility.h"
++#if defined(MST_UL) && !defined(__WIN__)
++#include <limits.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
+ using namespace std;
+ 
++#if defined(MST_UL) && !defined(__WIN__)
++/*
++ * cvcpkg: relocatable PRM database path.  DATA_PATH is configure's
++ * $(pkgdatadir), an absolute path into the prefix the package was built in,
++ * which does not exist once the bundle is installed somewhere else.  Prefer
++ * <dir of this executable>/../share/mstflint when it holds prm_dbs/, so the
++ * tools read the databases installed beside them at any prefix, and never a
++ * system mstflint's /usr/share/mstflint.  Fall back to DATA_PATH.
++ */
++static string prm_adb_db_data_path()
++{
++    char exe[PATH_MAX];
++    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
++    if (n > 0) {
++        exe[n] = '\0';
++        string dir(exe);
++        size_t slash = dir.rfind('/');
++        if (slash != string::npos) {
++            string root = dir.substr(0, slash) + "/../share/mstflint";
++            struct stat st;
++            if (stat((root + "/prm_dbs").c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
++                return root;
++            }
++        }
++    }
++    return DATA_PATH;
++}
++#endif
++
+ string PrmAdbDB::prm_adb_db_ltrim(const string& s)
+ {
+     const char* cs = s.c_str();
+@@ -116,7 +150,7 @@
+     dbPathName = dbPathName.substr(0, dbPathName.rfind("\\") + 1);
+     dbPathName += dbDirName + "\\" + adbTypeStr + "\\ext\\" + dbFileName;
+ #elif defined MST_UL
+-    dbPathName = DATA_PATH "/" + dbDirName + "/" + adbTypeStr + "/ext/" + dbFileName;
++    dbPathName = prm_adb_db_data_path() + "/" + dbDirName + "/" + adbTypeStr + "/ext/" + dbFileName;
+ #else
+     char   line[1024] = {0};
+     string confFile = string(ROOT_PATH) + string("etc/mft/mft.conf");
