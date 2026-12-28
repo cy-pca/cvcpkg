@@ -16,7 +16,7 @@ mkdir -p "${OUT}" "${DOC}"
 EO=https://assets.science.nasa.gov/content/dam/science/esd/eo
 SVS=https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720
 GIBS=https://gibs.earthdata.nasa.gov
-WMS="${GIBS}/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=MODIS_Terra_Cloud_Fraction_Day&CRS=EPSG:4326&BBOX=-90,-180,90,180&WIDTH=2048&HEIGHT=1024&FORMAT=image/png"
+WMS="${GIBS}/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=MODIS_Aqua_Cloud_Fraction_Day&CRS=EPSG:4326&BBOX=-90,-180,90,180&WIDTH=2048&HEIGHT=1024&FORMAT=image/png"
 
 # name  sha256  url
 FILES="
@@ -28,11 +28,11 @@ BlackMarble_2016_01deg.jpg d87de751a264e4f8ff69c68de5dab9606daee87a6f15ae743c932
 lroc_color_poles_2k.tif 13b797422e8c4b8607ff2b2623ac3a046a6da0132d567c2d272d92fad7052c4a ${SVS}/lroc_color_poles_2k.tif
 ldem_3_8bit.jpg 6d93f887e7d8bedfe35ab89ba785e5e3ca12381bd092a5e6abe2c707dda8bb98 ${SVS}/ldem_3_8bit.jpg
 MODIS_Cloud_Fraction.xml 2c6b94b2ac521a4bf5056e84d71fc37d22b71f8217d7838031c73f1c7e3c6760 ${GIBS}/colormaps/v1.3/MODIS_Cloud_Fraction.xml
-MODIS_Terra_Cloud_Fraction_Day_2026-11-26.png 54cc65de984a4965f3181ef17d94c2e262522198a6184800e8056888a5e1331d ${WMS}&TIME=2026-11-26
-MODIS_Terra_Cloud_Fraction_Day_2026-11-27.png 7b8012f99d676b16a97772da524d0090be6eba22c99cbcdf87c04f83648ac23c ${WMS}&TIME=2026-11-27
-MODIS_Terra_Cloud_Fraction_Day_2026-11-28.png bcce9606a981894c3d9d904a0b24ae6fe7e0bfc4d4379f65f1b304f09fd95a5a ${WMS}&TIME=2026-11-28
-MODIS_Terra_Cloud_Fraction_Day_2026-11-29.png fd95d30d81f74d07d86026676d07c908192f0f8e27ecfa4e1a73bec5552bbd66 ${WMS}&TIME=2026-11-29
-MODIS_Terra_Cloud_Fraction_Day_2026-11-30.png 02d55994b4882e53bb5ec34f2f5686bca7ed08e554a43879bab68409f03b87bc ${WMS}&TIME=2026-11-30
+MODIS_Aqua_Cloud_Fraction_Day_2026-12-23.png 885d4c74d1311f141cb65f5ff3975ace2c3583ca918f27bea2da21d09dae7631 ${WMS}&TIME=2026-12-23
+MODIS_Aqua_Cloud_Fraction_Day_2026-12-24.png 81f8c27a952382faa372fab067116e974a9aa8096458b0d31a3efe0803cc1b3b ${WMS}&TIME=2026-12-24
+MODIS_Aqua_Cloud_Fraction_Day_2026-12-25.png c5917ff61fc950a33bbae36f163846e87640cb705a8c009d1c7eda9a823fb058 ${WMS}&TIME=2026-12-25
+MODIS_Aqua_Cloud_Fraction_Day_2026-12-26.png b91f01192c758ad2b42a4fb78b4d1ff15132c3943fca73b89ead48ceb7e5bb2b ${WMS}&TIME=2026-12-26
+MODIS_Aqua_Cloud_Fraction_Day_2026-12-27.png 3875f4aeeb9c1e980c62c4290ee496310b43ca015fa7bed5ab8e05e10e328b47 ${WMS}&TIME=2026-12-27
 "
 
 # sha256 of a file on stdin, whatever this host has (recipes/ca-bundle/build.sh's chain: stdin, so
@@ -77,7 +77,7 @@ GEBCO-based elevation's source grid is in the public domain; GEBCO asks users to
 | lroc_color_poles_2k.tif | the moon's colour (LRO LROC WAC), 2048 x 1024 | NASA's Scientific Visualization Studio, CGI Moon Kit (Ernie Wright), from Lunar Reconnaissance Orbiter data |
 | ldem_3_8bit.jpg | the moon's elevation (LOLA), 1024 x 512 | the same |
 | MODIS_Cloud_Fraction.xml | GIBS's colour map for the cloud fraction pictures (each colour's value) | NASA Global Imagery Browse Services (GIBS) |
-| MODIS_Terra_Cloud_Fraction_Day_<date>.png | MODIS on Terra, daily cloud fraction (day), 2026-11-26 to 2026-11-30, GIBS WMS at 2048 x 1024 | Imagery from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS); MODIS Atmosphere, NASA Goddard Space Flight Center |
+| MODIS_Aqua_Cloud_Fraction_Day_<date>.png | MODIS on Aqua, daily cloud fraction (day), 2026-12-23 to 2026-12-27, GIBS WMS at 2048 x 1024 | Imagery from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS); MODIS Atmosphere, NASA Goddard Space Flight Center |
 
 Pages: https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/ ,
 https://science.nasa.gov/earth/earth-observatory/the-blue-marble-true-color-global-imagery-at-1km-resolution/ ,
