@@ -2,23 +2,29 @@ schema_version: 1
 recipe:
   name: mstflint
   upstream_version: "4.38.1"
-  cvc_revision: 1
+  # cvc.2: also ships mstconfig, mstflint and mstregdump, with their databases
+  # (mstconfig's mlxconfig_dbs/, mstregdump's CSVs) found beside the binaries;
+  # mstconfig links this prefix's sqlite instead of the 3.38.0 copy in
+  # ext_libs/.  cvc.1 had only mstlink and mstreg.
+  cvc_revision: 2
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
   homepage: https://github.com/Mellanox/mstflint
   # mstflint is dual-licensed (COPYING: GPL-2.0 or the OpenIB.org BSD
   # licence); the bundled spdlog and fmt compiled in are MIT, jsoncpp MIT or
-  # public domain.
+  # public domain, muparser (in mstconfig) MIT.
   license: (GPL-2.0-only OR Linux-OpenIB) AND MIT
   tags: [tools, networking, nvidia, mellanox, diagnostics]
   description: >-
     mstflint 4.38.1-1, NVIDIA's open-source subset of the Mellanox Firmware
-    Tools, built from source for its two register-level link tools: mstlink
-    (port, cable and transceiver diagnostics: PRBS test mode, eye and
-    margin readouts, cable EEPROM dump and write, NIC- and transceiver-level
-    loopback) and mstreg (raw PRM register access) for ConnectX NICs. It
-    installs into its own prefix, so a system mstflint stays untouched.
+    Tools, built from source for ConnectX NICs: mstlink (port, cable and
+    transceiver diagnostics: PRBS test mode, eye and margin readouts, cable
+    EEPROM dump and write, NIC- and transceiver-level loopback), mstreg (raw
+    PRM register access), mstconfig (firmware configuration: query, set,
+    reset), mstflint (firmware query and burn) and mstregdump (register
+    dumps). It installs into its own prefix, so a system mstflint stays
+    untouched.
 
 source:
   # Upstream's release tarball for the v4.38.1-1 tag (e73ba4ee), from the
@@ -37,16 +43,26 @@ patches:
   # The PRM register databases are found next to the executable
   # (bin/../share/mstflint), not at the build prefix configure baked in.
   - relocatable-prm-db-path.patch
+  # The same for mstconfig's databases (bin/../share/mstflint/mlxconfig_dbs)
+  # and mstregdump's (bin/../share/mstflint).
+  - relocatable-mstconfig-mstregdump-db-path.patch
+  # mstconfig includes <sqlite3.h>, the header of the sqlite it links, not the
+  # copy in ext_libs/sqlite/.
+  - mstconfig-sqlite-header.patch
 
 depends:
   build:
     - pkg-config
-    # xz_utils/ includes lzma.h; mstlink and mstreg do not link liblzma
-    # (build.sh links with --as-needed).
+    # xz_utils/ includes lzma.h; none of the tools links liblzma (build.sh
+    # links with --as-needed).  Its xz program compresses mstregdump's
+    # databases.
     - name: xz
   runtime:
-    # adb_parser reads the PRM databases (XML) with expat.
+    # adb_parser reads the PRM databases (XML) with expat, and mstconfig its
+    # XML configuration files.
     - name: expat
+    # mstconfig reads its parameter databases (mlxconfig_dbs/*.db).
+    - name: sqlite
   host_tools: []
 
 build:
@@ -58,20 +74,32 @@ package:
   files:
     - bin/mstlink
     - bin/mstreg
+    - bin/mstconfig
+    - bin/mstflint
+    - bin/mstregdump
     - share/mstflint/prm_dbs/hca/ext/register_access_table.adb
     - share/mstflint/prm_dbs/switch/ext/register_access_table.adb
     - share/mstflint/prm_dbs/gpu/ext/register_access_table.adb
+    - share/mstflint/mlxconfig_dbs/mlxconfig_host.db
+    - share/mstflint/mlxconfig_dbs/mlxconfig_switch.db
+    # mstregdump's register lists, one per device, xz-compressed.
+    - share/mstflint/*.csv.xz
     - share/man/man1/mstlink.1
     - share/man/man1/mstreg.1
-  # mstflint's own texts, plus the bundled libraries compiled into the two
-  # binaries: jsoncpp (ext_libs/json) and spdlog with its fmt. The top-level
-  # license_map.yaml is upstream's header-check map, not a licence.
+    - share/man/man1/mstconfig.1
+    - share/man/man1/mstflint.1
+    - share/man/man1/mstregdump.1
+  # mstflint's own texts, plus the bundled libraries compiled into the
+  # binaries: jsoncpp (ext_libs/json), spdlog with its fmt, and muparser
+  # (mstconfig), whose MIT text is only in upstream's debian/copyright. The
+  # top-level license_map.yaml is upstream's header-check map, not a licence.
   license_files:
     - COPYING
     - LICENSE
     - ext_libs/json/LICENSE
     - ext_libs/spdlog/LICENSE
     - ext_libs/spdlog/include/spdlog/fmt/bundled/fmt.license.rst
+    - debian/copyright
 
 test:
   script: test.sh
@@ -87,44 +115,56 @@ notes:
       --side host|media --state input|output|disable`), the per-lane PRBS
       fields in test mode (209178a2) and test-mode modulation fixes
       (cdb47901). All five are ancestors of the v4.38.1-1 tag.
-  - title: "Only mstlink and mstreg ship"
+  - title: "Five tools ship"
     description: >-
-      The build runs upstream's whole tree, but build.sh keeps only mstlink,
-      mstreg, the PRM databases they read and their man pages. The other
-      tools (mstflint, mstconfig, mstregdump, the Python tools and their
-      wrappers) read other compiled-in data paths or start a system Python,
-      and are not made relocatable here; the system mstflint package still
-      provides them. mstlink and mstreg are linked -static against
-      mstflint's own libraries, so they need only libc, libstdc++ and
-      expat from this prefix. They keep upstream's -g debug information
-      (about 65 and 38 MB; the bundle is about 34 MB), so a crash can be
-      read with gdb.
+      The build runs upstream's whole tree, but build.sh keeps mstlink,
+      mstreg, mstconfig, mstflint and mstregdump, the databases they read
+      and their man pages. The rest (the Python tools and their wrappers,
+      which name the build prefix and start a system Python, and tools
+      nothing here needs) is dropped; mstconfig's `reboot` prompt, which
+      runs the Python mstfwreset, is the one path that needs a system
+      mstflint. The five are linked -static against mstflint's own
+      libraries, so they need only libc, libstdc++ and, from this prefix,
+      expat (mstlink, mstreg, mstconfig) and sqlite (mstconfig). They keep
+      upstream's -g debug information (about 65, 38, 41, 30 and 13 MB), so
+      a crash can be read with gdb.
   - title: "Configure flags"
     description: >-
       Every optional feature is set explicitly, because configure otherwise
       probes the build host (ofed_info, rdma-core's package version, system
       jsoncpp/sqlite/muparser/iniparser). --enable-adb-generic-tools builds
-      mstlink and mstreg. Off: inband (InfiniBand MAD access to lid-N
-      devices, needs rdma-core's libibmad; local PCI devices do not use it),
-      rdmem (needs rdma-core), openssl and cs (signing and checksums for
-      mstflint), dc (zlib, mstflint's dc command), fw-mgr, dpa,
-      pldm-pkg-gen, nvml, vfio, i2c, the SDK, remote access, nvfwreset and
-      ibdump. --with-liblzma names the build prefix's xz, whose lzma.h
-      xz_utils/ compiles against; mstlink and mstreg call no liblzma
-      function and are linked with --as-needed, so they do not load it.
-      cables is off as in upstream's own Debian packaging: it adds
-      mtcr's direct LinkX/cable devices, while mstlink's --cable commands
-      go through the NIC's MCIA register. sqlite, muparser and iniparser
-      use the copies in ext_libs/.
-  - title: "Relocatable PRM databases"
+      mstlink and mstreg; mstconfig, mstflint and mstregdump are always
+      built. Off: inband (InfiniBand MAD access to lid-N devices, needs
+      rdma-core's libibmad; local PCI devices do not use it), rdmem (needs
+      rdma-core), openssl and cs (signing and checksums for mstflint), dc (zlib,
+      mstflint's dc command), fw-mgr, dpa, pldm-pkg-gen, nvml, vfio, i2c,
+      the SDK, remote access, nvfwreset and ibdump. --with-liblzma names
+      the build prefix's xz, whose lzma.h xz_utils/ compiles against; no
+      tool calls a liblzma function, and they are linked with --as-needed,
+      so they do not load it. cables is off as in upstream's own Debian
+      packaging: it adds mtcr's direct LinkX/cable devices, while mstlink's
+      --cable commands go through the NIC's MCIA register. sqlite is this
+      prefix's (ac_cv_search_sqlite3_initialize=-lsqlite3, with
+      mstconfig-sqlite-header.patch for its header); build.sh removes the
+      3.38.0 copy in ext_libs/sqlite/ first, so nothing can build against
+      it. muparser and iniparser use the copies in ext_libs/.
+  - title: "Relocatable databases"
     description: >-
-      mstlink and mstreg decode registers with the PRM database
+      Each tool's databases sit at a path configure bakes in as
+      $(pkgdatadir): mstlink and mstreg decode registers with
       share/mstflint/prm_dbs/<hca|switch|gpu>/ext/register_access_table.adb,
-      at a path configure bakes in as $(pkgdatadir).
-      relocatable-prm-db-path.patch resolves it from /proc/self/exe
-      instead, falling back to the baked path, so the tools read this
-      prefix's 4.38.1 databases wherever it is installed and never a system
-      mstflint's /usr/share/mstflint.
+      mstconfig reads its parameters from
+      share/mstflint/mlxconfig_dbs/mlxconfig_<host|switch>.db (sqlite), and
+      mstregdump its register lists from share/mstflint/<device>.csv.xz.
+      relocatable-prm-db-path.patch and
+      relocatable-mstconfig-mstregdump-db-path.patch resolve them from
+      /proc/self/exe instead, falling back to the baked path, so the tools
+      read this prefix's 4.38.1 databases wherever it is installed and
+      never a system mstflint's /usr/share/mstflint. build.sh fails if a
+      patched lookup is missing from a binary, and test.sh runs mstconfig's
+      gen_tlvs_file (which needs no device) from a moved copy, then again
+      with that copy's database emptied, which must fail. mstflint reads no
+      data path.
   - title: "Linux only"
     description: >-
       Built for linux (x86_64 and arm64). Upstream also builds on FreeBSD

@@ -1,0 +1,22 @@
+--- a/mlxconfig/mlxcfg_db_manager.cpp
++++ b/mlxconfig/mlxcfg_db_manager.cpp
+@@ -44,7 +44,7 @@
+ #include <assert.h>
+ #include <algorithm>
+ 
+-#include <ext_libs/sqlite/sqlite3.h>
++#include <sqlite3.h>
+ #include "mlxcfg_db_manager.h"
+ #include "mlxcfg_utils.h"
+ #include <memory>
+--- a/mlxconfig/mlxcfg_db_manager.h
++++ b/mlxconfig/mlxcfg_db_manager.h
+@@ -47,7 +47,7 @@
+ #include "mlxcfg_tlv.h"
+ #include "mlxcfg_param.h"
+ #include "mlxcfg_configuration.h"
+-#include <ext_libs/sqlite/sqlite3.h>
++#include <sqlite3.h>
+ 
+ enum SPLITBY
+ {
