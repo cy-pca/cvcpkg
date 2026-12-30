@@ -46,9 +46,9 @@ build:
 package:
   files:
     - include/lazperf/
-    - lib/liblazperf*
+    - { glob: "lib/liblazperf*", platforms: [linux, macos] }
     # MSVC: lazperf.lib + bin/lazperf.dll.
-    - lib/lazperf.lib
+    - { glob: "lib/lazperf.lib", platforms: [windows] }
     - { glob: "bin/lazperf.dll", platforms: [windows] }
     - lib/cmake/LAZPERF/
   cmake_packages:
