@@ -5,7 +5,8 @@ recipe:
   # cvc.2: also ships mstconfig, mstflint and mstregdump, with their databases
   # (mstconfig's mlxconfig_dbs/, mstregdump's CSVs) found beside the binaries;
   # mstconfig links this prefix's sqlite instead of the 3.38.0 copy in
-  # ext_libs/.  cvc.1 had only mstlink and mstreg.
+  # ext_libs/.  Release strips the debug information; Debug keeps it.  cvc.1
+  # had only mstlink and mstreg, with their debug information in Release.
   cvc_revision: 2
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
@@ -125,9 +126,16 @@ notes:
       runs the Python mstfwreset, is the one path that needs a system
       mstflint. The five are linked -static against mstflint's own
       libraries, so they need only libc, libstdc++ and, from this prefix,
-      expat (mstlink, mstreg, mstconfig) and sqlite (mstconfig). They keep
-      upstream's -g debug information (about 65, 38, 41, 30 and 13 MB), so
-      a crash can be read with gdb.
+      expat (mstlink, mstreg, mstconfig) and sqlite (mstconfig).
+  - title: "Release and Debug"
+    description: >-
+      Upstream compiles every tool with -g (and -O2, configure's default) in
+      both configs. The release build strips that debug information with
+      strip --strip-debug, keeping the symbol table so a backtrace still
+      names functions: the five binaries are about 5.2, 3.2, 4.1, 3.5 and
+      1.6 MB (x86_64), against 65, 38, 41, 30 and 13 MB with it. The debug
+      build keeps it, so a crash can be read with gdb. build.sh fails if a
+      binary has debug information in Release or lacks it in Debug.
   - title: "Configure flags"
     description: >-
       Every optional feature is set explicitly, because configure otherwise

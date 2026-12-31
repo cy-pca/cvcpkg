@@ -90,6 +90,24 @@ find "${CVC_INSTALL_DIR}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 cp -Rp "${_keep}/." "${CVC_INSTALL_DIR}/"
 rm -rf "${_keep}"
 
+# Upstream builds every tool with -g (-g -O2, configure's default, in both configs).
+# Release strips that debug information, most of each binary, and keeps the symbol
+# table, so a backtrace still names functions; Debug keeps it, for gdb.  Fail here if
+# the config's binaries came out otherwise.
+case "${CVC_BUILD_TYPE:-Release}" in
+    [Dd]ebug) _debug=1 ;;
+    *)        _debug=0 ;;
+esac
+for _t in "${_tools[@]}"; do
+    _b="${CVC_INSTALL_DIR}/bin/${_t}"
+    (( _debug )) || "${STRIP:-strip}" --strip-debug "${_b}"
+    if readelf -S "${_b}" | grep -q '\.debug_info'; then _has=1; else _has=0; fi
+    if (( _has != _debug )); then
+        echo "error: bin/${_t} $( (( _has )) && echo has || echo lacks) debug information in a ${CVC_BUILD_TYPE:-Release} build" >&2
+        exit 1
+    fi
+done
+
 # Fail here, not on a node, if a patch did not take: each tool that reads databases
 # must look for them beside itself.  mstlink and mstreg read the PRM databases
 # (relocatable-prm-db-path.patch), mstconfig mlxconfig_dbs/ and mstregdump the CSVs
