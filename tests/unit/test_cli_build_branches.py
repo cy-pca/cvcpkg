@@ -58,6 +58,8 @@ def fake_recipe(
     r.package_files = list(package_files)
     # package.linkage_allow, passed to the pack-time relocatability gate.
     r.linkage_allow = []
+    # package.baked_path_allow, passed to the pack-time build-path gate.
+    r.baked_path_allow = {}
     # pack-all skips a `redistributable: false` recipe instead of packing it.
     r.redistributable = True
     return r
@@ -1160,6 +1162,8 @@ class TestPackAll:
                     work_dir=work,
                     prefix=tmp_path / "pref",
                     build_prefix=tmp_path / "bp",
+                    host_prefix=None,
+                    tmp_dir=None,
                 )
             )
         return ctxs
@@ -1252,6 +1256,8 @@ class TestPackAll:
             work_dir=work,
             prefix=tmp_path / "pref",
             build_prefix=tmp_path / "bp",
+            host_prefix=None,
+            tmp_dir=None,
         )
         monkeypatch.setattr("cvcpkg.builder.build_all", lambda *a, **k: _Contexts([ctx]))
         monkeypatch.setattr("cvcpkg.builder.generate_manifest", lambda *a, **k: {"m": 1})
@@ -1298,6 +1304,8 @@ class TestPackAll:
             work_dir=work,
             prefix=tmp_path / "pref",
             build_prefix=tmp_path / "bp",
+            host_prefix=None,
+            tmp_dir=None,
         )
         monkeypatch.setattr("cvcpkg.builder.build_all", lambda *a, **k: _Contexts([ctx]))
         monkeypatch.setattr("cvcpkg.builder.generate_manifest", lambda *a, **k: {"m": 1})
