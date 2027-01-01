@@ -28,7 +28,7 @@ _reply_re() { printf '^\\[[0-9]+\\.[0-9]{6}\\] 64 bytes from %s: icmp_seq=%s( id
 ping_lab() {
     local name="$1" dst="$2"; shift 2
     local rc=0
-    out="$("${RUN[@]}" env -u LD_LIBRARY_PATH "${M}/bin/${PING}" -D -O -i 0.2 -W 1 -c 3 "$@" "${dst}" 2>&1)" || rc=$?
+    out="$(${RUN[@]+"${RUN[@]}"} env -u LD_LIBRARY_PATH "${M}/bin/${PING}" -D -O -i 0.2 -W 1 -c 3 "$@" "${dst}" 2>&1)" || rc=$?
     (( rc == 0 )) || fail "${name}: ping exited ${rc}:"$'\n'"${out}"
     local seq
     for seq in 1 2 3; do
@@ -96,7 +96,7 @@ in_netns() {
     local rc
     if (( ${#nr[@]} )); then
         rc=0
-        out="$("${nr[@]}" env -u LD_LIBRARY_PATH "${M}/bin/ping" -c 1 -W 1 127.0.0.1 2>&1)" || rc=$?
+        out="$(${nr[@]+"${nr[@]}"} env -u LD_LIBRARY_PATH "${M}/bin/ping" -c 1 -W 1 127.0.0.1 2>&1)" || rc=$?
         (( rc == 2 )) || fail "ping without CAP_NET_RAW or ping_group_range exited ${rc}, not 2:"$'\n'"${out}"
         grep -q 'socket: Operation not permitted' <<<"${out}" \
             || fail "ping without CAP_NET_RAW or ping_group_range: unexpected error:"$'\n'"${out}"
@@ -113,7 +113,7 @@ in_netns() {
         [[ "$(socktype_of sock6)" == SOCK_DGRAM ]] || fail "IPv6 did not use an ICMP datagram socket:"$'\n'"${out}"
     fi
     if (( ${#nr[@]} )); then
-        RUN=("${nr[@]}")
+        RUN=(${nr[@]+"${nr[@]}"})
         ping_lab "datagram socket without CAP_NET_RAW" 127.0.0.1 -v
         [[ "$(socktype_of sock4)" == SOCK_DGRAM ]] || fail "ping without CAP_NET_RAW did not use a datagram socket:"$'\n'"${out}"
         ping_lab "datagram socket without CAP_NET_RAW, -I 127.0.0.1" 127.0.0.1 -I 127.0.0.1
@@ -135,7 +135,7 @@ in_netns() {
     local ign=/proc/sys/net/ipv4/icmp_echo_ignore_all
     if echo 1 > "${ign}" 2>/dev/null; then
         local rc=0
-        out="$("${RUN[@]}" env -u LD_LIBRARY_PATH "${M}/bin/ping" -D -O -i 0.2 -W 1 -c 3 127.0.0.1 2>&1)" || rc=$?
+        out="$(${RUN[@]+"${RUN[@]}"} env -u LD_LIBRARY_PATH "${M}/bin/ping" -D -O -i 0.2 -W 1 -c 3 127.0.0.1 2>&1)" || rc=$?
         echo 0 > "${ign}"
         (( rc == 1 )) || fail "ping with no replies exited ${rc}, not 1:"$'\n'"${out}"
         local seq
@@ -157,7 +157,7 @@ in_netns() {
         fail "ping4 did not open an IPv4 socket only:"$'\n'"${out}"
     fi
     refused "ping4 ::1" 'Address family for hostname not supported' \
-        "${RUN[@]}" env -u LD_LIBRARY_PATH "${M}/bin/ping4" -c 1 -W 1 ::1
+        ${RUN[@]+"${RUN[@]}"} env -u LD_LIBRARY_PATH "${M}/bin/ping4" -c 1 -W 1 ::1
     if (( v6 )); then
         PING=ping6
         ping_lab "ping6" ::1 -v
@@ -165,7 +165,7 @@ in_netns() {
             fail "ping6 did not open an IPv6 socket only:"$'\n'"${out}"
         fi
         refused "ping6 127.0.0.1" 'Address family for hostname not supported' \
-            "${RUN[@]}" env -u LD_LIBRARY_PATH "${M}/bin/ping6" -c 1 -W 1 127.0.0.1
+            ${RUN[@]+"${RUN[@]}"} env -u LD_LIBRARY_PATH "${M}/bin/ping6" -c 1 -W 1 127.0.0.1
     fi
     PING=ping
     ok "ping4 pings over IPv4 only$( (( v6 )) && echo ', ping6 over IPv6 only')"
@@ -177,10 +177,10 @@ in_netns() {
         RUN=()
         if [[ "${as}" != root ]]; then
             (( ${#nr[@]} )) || continue
-            RUN=("${nr[@]}")
+            RUN=(${nr[@]+"${nr[@]}"})
         fi
         rc=0
-        out="$("${RUN[@]}" env -u LD_LIBRARY_PATH "${M}/bin/ping" -i 0.001 -c 3 -q 127.0.0.1 2>&1)" || rc=$?
+        out="$(${RUN[@]+"${RUN[@]}"} env -u LD_LIBRARY_PATH "${M}/bin/ping" -i 0.001 -c 3 -q 127.0.0.1 2>&1)" || rc=$?
         if (( rc != 0 )) || ! grep -q '^3 packets transmitted, 3 received' <<<"${out}"; then
             fail "${as}: ping -i 0.001 exited ${rc}:"$'\n'"${out}"
         fi

@@ -54,7 +54,13 @@ if [[ -d "${CVC_DEPS_PREFIX:-}/lib" ]]; then
         "${CVC_DEPS_PREFIX}"/lib/libz.* "${T}/moved/lib/" 2>/dev/null || true
 fi
 M="${T}/moved"
-run() { ( unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH; exec "${M}/$1" "${@:2}" ); }
+if [[ "${PLATFORM}" == openbsd ]]; then
+    # OpenBSD's ld.so does not expand $ORIGIN (cvcpkg relocates OpenBSD bundles
+    # at install time instead), so the moved copy's lib/ is named here.
+    run() { ( unset DYLD_LIBRARY_PATH; export LD_LIBRARY_PATH="${M}/lib"; exec "${M}/$1" "${@:2}" ); }
+else
+    run() { ( unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH; exec "${M}/$1" "${@:2}" ); }
+fi
 # The paths the programs run each other by: the moved prefix's on Linux
 # (relocatable-helper-paths.patch), configure's system paths elsewhere.
 if [[ "${PLATFORM}" == linux ]]; then

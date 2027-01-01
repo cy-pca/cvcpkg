@@ -66,8 +66,9 @@ cd "${CVC_SOURCE_DIR}"
 make src/config_opts.inc
 # --prefix is the first argument, quoted only if the path needs it; LDFLAGS is
 # quoted, as it holds a $.
-sed -i -e "s|\"'--prefix=[^']*' *|\"|" -e "s|\"--prefix=[^ \"]* *|\"|" \
+sed -i.orig -e "s|\"'--prefix=[^']*' *|\"|" -e "s|\"--prefix=[^ \"]* *|\"|" \
     -e "s| *'LDFLAGS=[^']*'||" src/config_opts.inc
+rm -f src/config_opts.inc.orig
 if grep -q -F -- "${CVC_INSTALL_DIR}" src/config_opts.inc; then
     echo "error: src/config_opts.inc still names ${CVC_INSTALL_DIR}" >&2
     exit 1

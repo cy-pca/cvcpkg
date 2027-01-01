@@ -235,7 +235,7 @@ record() {
 writehex() { printf '%b' "$(sed 's/../\\x&/g' <<<"$1")" > "$2"; }
 REC=()
 for i in "${!F[@]}"; do REC+=("$(record "${i}" "${F[i]}")"); done
-writehex "${PCAP_HDR}$(printf '%s' "${REC[@]}")" "${W}/frames.pcap"
+writehex "${PCAP_HDR}$(printf '%s' ${REC[@]+"${REC[@]}"})" "${W}/frames.pcap"
 NF="${#F[@]}"
 
 # ---------------------------------------------------------------- tcpdump -r
@@ -254,7 +254,9 @@ want=(
     # advskew 0 and demotion 0 stand where VRRP has vrid, priority and auth type.
     "1767225607.008000 IP ${A} > 224.0.0.18: VRRPv2, Advertisement, vrid 2, prio 0, authtype none, intvl 1s, length 36"
 )
-mapfile -t got <<<"${out}"
+# One element per line (no mapfile: macOS's bash 3.2 has none).
+got=()
+while IFS= read -r l; do got+=("${l}"); done <<<"${out}"
 (( ${#got[@]} == NF && ${#want[@]} == NF )) || fail "tcpdump -r printed ${#got[@]} lines for ${NF} frames: ${out}"
 for i in "${!want[@]}"; do
     [[ "${got[i]}" == "${want[i]}" ]] || fail "frame ${i}: tcpdump printed '${got[i]}', expected '${want[i]}'"
@@ -300,11 +302,13 @@ bad_want=("IPv4 header:, bad cksum " "ICMP: (wrong icmp cksum " "UDP:[bad udp ck
           "TCP: (incorrect -> 0x" "VRRP:, (bad vrrp cksum " "CARP: (bad carp cksum ")
 REC_BAD=()
 for i in "${!BAD[@]}"; do REC_BAD+=("$(record "${i}" "${BAD[i]}")"); done
-writehex "${PCAP_HDR}$(printf '%s' "${REC_BAD[@]}")" "${W}/bad.pcap"
+writehex "${PCAP_HDR}$(printf '%s' ${REC_BAD[@]+"${REC_BAD[@]}"})" "${W}/bad.pcap"
 # One line per frame: -vv continues a frame's decode on indented lines.
 out="$(td -nn -vv -r "${W}/bad.pcap" 'not ether src 00:00:5e:00:01:02' 2>/dev/null)" || fail "tcpdump -vv -r bad.pcap"
 out="${out}"$'\n'"$(td -nn -vv -T carp -r "${W}/bad.pcap" "${carp_only}" 2>/dev/null)" || fail "tcpdump -vv -T carp -r bad.pcap"
-mapfile -t got < <(awk '/^[^ \t]/ { if (l != "") print l; l = $0; next } { l = l " " $0 } END { if (l != "") print l }' <<<"${out}")
+got=()
+while IFS= read -r l; do got+=("${l}"); done \
+    < <(awk '/^[^ \t]/ { if (l != "") print l; l = $0; next } { l = l " " $0 } END { if (l != "") print l }' <<<"${out}")
 (( ${#got[@]} == ${#BAD[@]} )) || fail "tcpdump -vv printed ${#got[@]} frames of bad.pcap's ${#BAD[@]}: ${out}"
 for i in "${!bad_want[@]}"; do
     [[ "${got[i]}" == *"${bad_want[i]#*:}"* ]] \
@@ -357,25 +361,29 @@ selected() {
     fi
     echo "${sel[*]-}"
 }
-declare -A want_sel=(
-    ['udp port 53']='0'
-    ['vlan 100 and udp port 53']='5'
-    ['tcp dst port 80 and tcp[tcpflags] & tcp-syn != 0']='1'
-    ['icmp[icmptype] == icmp-echo']='2'
-    ['ip6 and udp port 123']='3'
-    ['arp and ether broadcast']='4'
-    ['ip proto 112 and dst host 224.0.0.18']='6 7'
-    ['ip']='0 1 2 6 7'
-    ['host 198.51.100.2']='0 1 2 4'
-    ['not ip and not ip6']='4 5'
-    ['ether src 02:00:5e:00:00:01']='0 1 2 3 4 5'
-    ['ether multicast']='4 6 7'
-    ['tcp port 443']=''
+# Each entry is FRAMES:FILTER, the frames FILTER must select (digits and spaces,
+# so the first colon ends them) and the filter.  (Not an associative array:
+# macOS's bash 3.2 has none.)
+want_sel=(
+    '0:udp port 53'
+    '5:vlan 100 and udp port 53'
+    '1:tcp dst port 80 and tcp[tcpflags] & tcp-syn != 0'
+    '2:icmp[icmptype] == icmp-echo'
+    '3:ip6 and udp port 123'
+    '4:arp and ether broadcast'
+    '6 7:ip proto 112 and dst host 224.0.0.18'
+    '0 1 2 6 7:ip'
+    '0 1 2 4:host 198.51.100.2'
+    '4 5:not ip and not ip6'
+    '0 1 2 3 4 5:ether src 02:00:5e:00:00:01'
+    '4 6 7:ether multicast'
+    ':tcp port 443'
 )
-for expr in "${!want_sel[@]}"; do
+for entry in "${want_sel[@]}"; do
+    frames="${entry%%:*}" expr="${entry#*:}"
     s="$(selected "${expr}")" || fail "tcpdump -r with the filter '${expr}' failed"
-    [[ "${s}" == "${want_sel["${expr}"]}" ]] \
-        || fail "filter '${expr}' selected frames '${s}', expected '${want_sel["${expr}"]}'"
+    [[ "${s}" == "${frames}" ]] \
+        || fail "filter '${expr}' selected frames '${s}', expected '${frames}'"
 done
 ok "${#want_sel[@]} BPF filter expressions select exactly the expected frames"
 

@@ -110,7 +110,8 @@ else
         cat "${L}/libbsd.so" >&2
         exit 1
     fi
-    sed -i -e "s|GROUP(${L}/${_real} AS_NEEDED(-lmd))|GROUP(${_real} AS_NEEDED(libmd.so.0))|" "${L}/libbsd.so"
+    sed -i.orig -e "s|GROUP(${L}/${_real} AS_NEEDED(-lmd))|GROUP(${_real} AS_NEEDED(libmd.so.0))|" "${L}/libbsd.so"
+    rm -f "${L}/libbsd.so.orig"
     if ! grep -q -x -F "GROUP(${_real} AS_NEEDED(libmd.so.0))" "${L}/libbsd.so" \
         || grep -q -F -e "${CVC_INSTALL_DIR}" -e "${CVC_DEPS_PREFIX}" -e '-lmd' "${L}/libbsd.so"; then
         echo "error: lib/libbsd.so was not rewritten to GROUP(${_real} AS_NEEDED(libmd.so.0)):" >&2
@@ -139,7 +140,8 @@ if [[ "$(grep '^Cflags:' "${_ovl}")" != "${_up}" ]]; then
     cat "${_ovl}" >&2
     exit 1
 fi
-sed -i -e "s|^Cflags:.*\$|${_ours}|" "${_ovl}"
+sed -i.orig -e "s|^Cflags:.*\$|${_ours}|" "${_ovl}"
+rm -f "${_ovl}.orig"
 if [[ "$(grep '^Cflags:' "${_ovl}")" != "${_ours}" ]]; then
     echo "error: could not rewrite libbsd-overlay.pc's Cflags:" >&2
     cat "${_ovl}" >&2

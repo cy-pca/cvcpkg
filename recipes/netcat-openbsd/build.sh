@@ -200,7 +200,7 @@ if (( ! _debug )); then
         _d="${_d%/}"
         [[ -n "${_d}" ]] && _forbidden+=(-e "${_d}")
     done
-    if grep -q -a -F "${_forbidden[@]}" "${_b}"; then
+    if grep -q -a -F ${_forbidden[@]+"${_forbidden[@]}"} "${_b}"; then
         echo "error: bin/nc names a build, install or deps directory" >&2
         exit 1
     fi

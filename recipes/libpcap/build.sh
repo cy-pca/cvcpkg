@@ -91,7 +91,8 @@ fi
 # the consumer was linked (a build job's deps prefix), which is not
 # relocatable.  Drop it, as a system libpcap (prefix /usr) has none; a
 # consumer gets $ORIGIN RUNPATHs from its own build and cvcpkg's pack.
-sed -i -e 's| -Wl,-rpath,${libdir}||g' "${L}/pkgconfig/libpcap.pc" "${CVC_INSTALL_DIR}/bin/pcap-config"
+sed -i.orig -e 's| -Wl,-rpath,${libdir}||g' "${L}/pkgconfig/libpcap.pc" "${CVC_INSTALL_DIR}/bin/pcap-config"
+rm -f "${L}/pkgconfig/libpcap.pc.orig" "${CVC_INSTALL_DIR}/bin/pcap-config.orig"
 for _f in "${L}/pkgconfig/libpcap.pc" "${CVC_INSTALL_DIR}/bin/pcap-config"; do
     if grep -q -F -e '-rpath' "${_f}"; then
         echo "error: ${_f#"${CVC_INSTALL_DIR}"/} still hands consumers an -rpath" >&2

@@ -91,7 +91,7 @@ if ! grep -q -x 'sysconfdir=/etc/ssh' Makefile; then
     exit 1
 fi
 if { grep -E '^(prefix|exec_prefix|bindir|sbindir|libexecdir|sysconfdir|piddir|PRIVSEP_PATH|XAUTH_PATH)=' Makefile
-     grep -E '^#define ' config.h; } | grep -F "${_forbidden[@]}"; then
+     grep -E '^#define ' config.h; } | grep -F ${_forbidden[@]+"${_forbidden[@]}"}; then
     echo "error: configure compiles a build or install directory into openssh (above)" >&2
     exit 1
 fi
@@ -114,7 +114,7 @@ done
 
 # Fail here, not on a machine, if a build or install directory is compiled into
 # anything installed (cvc.2 had the install directory in every program).
-_leaks="$(find "${CVC_INSTALL_DIR}" -type f -exec grep -l -a -F "${_forbidden[@]}" {} + || true)"
+_leaks="$(find "${CVC_INSTALL_DIR}" -type f -exec grep -l -a -F ${_forbidden[@]+"${_forbidden[@]}"} {} + || true)"
 if [[ -n "${_leaks}" ]]; then
     echo "error: these installed files name a build or install directory:" >&2
     echo "${_leaks}" >&2

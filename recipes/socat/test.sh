@@ -32,8 +32,8 @@ T="$(mktemp -d)"
 PIDS=()
 cleanup() {
     local pid
-    for pid in "${PIDS[@]}"; do kill "${pid}" 2>/dev/null || true; done
-    for pid in "${PIDS[@]}"; do wait "${pid}" 2>/dev/null || true; done
+    for pid in ${PIDS[@]+"${PIDS[@]}"}; do kill "${pid}" 2>/dev/null || true; done
+    for pid in ${PIDS[@]+"${PIDS[@]}"}; do wait "${pid}" 2>/dev/null || true; done
     rm -rf "${T}"
 }
 trap cleanup EXIT
@@ -83,13 +83,14 @@ esac
 # backgrounded function is a subshell, so $! would be that subshell and the
 # cleanup's kill would leave socat running.  env execs socat, so $! is socat.
 start() {
-    local name="$1" i
+    local name="$1" i pid
     shift
     env -u LD_LIBRARY_PATH "${M}/bin/socat" -d -d -lf "${T}/${name}.log" "$@" &
-    PIDS+=("$!")
+    pid=$!
+    PIDS+=("${pid}")
     for (( i = 0; i < 300; i++ )); do
         grep -q 'listening on' "${T}/${name}.log" 2>/dev/null && return 0
-        kill -0 "${PIDS[-1]}" 2>/dev/null || fail "${name}: socat exited: $(cat "${T}/${name}.log" 2>/dev/null)"
+        kill -0 "${pid}" 2>/dev/null || fail "${name}: socat exited: $(cat "${T}/${name}.log" 2>/dev/null)"
         sleep 0.1
     done
     fail "${name}: socat is not listening after 30 s: $(cat "${T}/${name}.log" 2>/dev/null)"
