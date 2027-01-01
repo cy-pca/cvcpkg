@@ -21,7 +21,16 @@ recipe:
   # The other platforms' payloads are unchanged.
   # cvc.6: OpenBSD builds without libelf.  cvc.5's bin/gresource there linked the
   # builder's ports libelf.so.3.0, which nothing declares (see build.sh).
-  cvc_revision: 6
+  # cvc.7: no build directory compiled in.  cvc.6's libgio dlopened GIO
+  # modules from, and ran gio-launch-desktop out of, the job's
+  # /tmp/cvcpkg-builder/.../install, which any local user can create; it also
+  # read charset.alias, typelibs, GIR files, translations and the D-Bus
+  # machine-id there, gdbus-codegen fell back on its share/, and the gdb
+  # auto-load scripts named it.  Modules, the helper and data are found beside
+  # libglib (relocatable-module-and-data-dirs.patch), state is /var,
+  # translations /usr/share/locale; bin/glib-gettextize and share/gdb are
+  # dropped (see build.sh).  See docs/spikes/2027-01-baked-build-paths.md.
+  cvc_revision: 7
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -47,6 +56,9 @@ patches:
   # either defines CPU_ZERO there or never took that path, so only NetBSD's code
   # changes, and glib was never published for NetBSD: no revision bump.
   - netbsd-cpu-set.patch
+  # GIO module dir, gio-launch-desktop, charset.alias, typelib and GIR dirs
+  # relative to the loaded libglib-2.0 (dladdr), not the build's install dir.
+  - relocatable-module-and-data-dirs.patch
 
 depends:
   build:
