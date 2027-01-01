@@ -1,0 +1,64 @@
+--- a/posix/gawkmisc.c
++++ b/posix/gawkmisc.c
+@@ -58,6 +58,61 @@
+ const char *deflibpath = DEFLIBPATH;
+ const char envsep = ':';
+ 
++#ifdef __linux__
++/*
++ * cvcpkg: relocatable default AWKPATH and AWKLIBPATH.  DEFPATH and DEFLIBPATH
++ * are configure's ".:$(pkgdatadir)" and $(pkgextensiondir): absolute paths
++ * into the prefix gawk was built in, which does not exist once the bundle is
++ * unpacked somewhere else.  Before main() runs, take them from the executable
++ * instead: with gawk at <prefix>/bin/gawk (/proc/self/exe, symlinks
++ * resolved), the awk library files are in <prefix>/share/awk (gawk -i
++ * inplace, @include "getopt") and the extensions in <prefix>/lib/gawk
++ * (@load "filefuncs").  Each is used when that directory exists; otherwise
++ * the baked value stays.  AWKPATH and AWKLIBPATH in the environment still
++ * override both.
++ */
++#ifndef PATH_MAX
++#define PATH_MAX 4096
++#endif
++static char cvc_defpath[PATH_MAX + 32];
++static char cvc_deflibpath[PATH_MAX + 32];
++
++static void cvc_relocate_default_paths(void) __attribute__((constructor));
++
++static void
++cvc_relocate_default_paths(void)
++{
++	char prefix[PATH_MAX];
++	char dir[PATH_MAX + 16];
++	struct stat st;
++	ssize_t n;
++	char *slash;
++
++	n = readlink("/proc/self/exe", prefix, sizeof(prefix) - 1);
++	if (n <= 0 || n >= (ssize_t) sizeof(prefix) - 1)
++		return;
++	prefix[n] = '\0';
++	/* <prefix>/bin/gawk -> <prefix> */
++	if ((slash = strrchr(prefix, '/')) == NULL)
++		return;
++	*slash = '\0';
++	if ((slash = strrchr(prefix, '/')) == NULL)
++		return;
++	*slash = '\0';
++
++	snprintf(dir, sizeof(dir), "%s/share/awk", prefix);
++	if (stat(dir, & st) == 0 && S_ISDIR(st.st_mode)) {
++		snprintf(cvc_defpath, sizeof(cvc_defpath), ".%c%s", envsep, dir);
++		defpath = cvc_defpath;
++	}
++	snprintf(dir, sizeof(dir), "%s/lib/gawk", prefix);
++	if (stat(dir, & st) == 0 && S_ISDIR(st.st_mode)) {
++		snprintf(cvc_deflibpath, sizeof(cvc_deflibpath), "%s", dir);
++		deflibpath = cvc_deflibpath;
++	}
++}
++#endif /* __linux__ */
++
+ #ifndef INVALID_HANDLE
+ /* FIXME: is this value for INVALID_HANDLE correct? */
+ #define INVALID_HANDLE -1

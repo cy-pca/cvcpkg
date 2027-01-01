@@ -1,0 +1,73 @@
+schema_version: 1
+recipe:
+  name: netcat-openbsd-src
+  upstream_version: "1.239"
+  cvc_revision: 1
+  maintainer: cvcpkg group
+  maintainer_email: info@cvcpkg.org
+  maintainer_url: https://cvcpkg.org
+  homepage: https://salsa.debian.org/debian/netcat-openbsd
+  # As Debian's debian/copyright, and the files' own headers: netcat.c and
+  # nc.1 are BSD-3-Clause (Eric Jackson, Bob Beck; David Sacerdote), and
+  # atomicio.c, atomicio.h and socks.c BSD-2-Clause (Damien Miller, Anil
+  # Madhavapeddy, Theo de Raadt; Niklas Hallqvist).  The Makefile is the
+  # OpenBSD project's, BSD-3-Clause in debian/copyright.
+  license: BSD-3-Clause AND BSD-2-Clause
+  tags: [source]
+  description: >-
+    The unmodified upstream source of netcat-openbsd 1.239: Debian's
+    netcat-openbsd_1.239.orig.tar.gz, OpenBSD 8.0's src/usr.bin/nc (nc,
+    netcat.c revision 1.239), verified against the sha256 below and staged at
+    src/netcat-openbsd-src/.  The netcat-openbsd recipe builds from it
+    (source.type package) with Debian's 1.239-1 patch series, so the tarball
+    is fetched once, from deb.debian.org, and every other build of
+    netcat-openbsd -- another arch, a builder that cannot reach Debian's
+    archive, a user building from source -- installs this package from the
+    catalog instead.
+
+source:
+  # netcat-openbsd 1.239-1 (2026-10-20, "New upstream release (from OpenBSD
+  # 8.0)") is the latest Debian upload: unstable and testing (forky) carry it,
+  # trixie 1.229-1, and the newest tag on salsa.debian.org is debian/1.239-1
+  # (checked 2027-01-01).  OpenBSD publishes no tarball of nc alone; Debian's
+  # maintainer extracts src/usr.bin/nc from OpenBSD's signify-verified
+  # src.tar.gz (debian/README.source).  The sha256 was checked four ways on
+  # 2027-01-01: netcat-openbsd_1.239-1.dsc lists it, and the .dsc is a good
+  # OpenPGP signature by the maintainer, Guilhem Moulin
+  # (469CBAA776FDB1FCD475B304D39A499C3C21A552, fetched from
+  # keyring.debian.org); Debian's unstable main/source/Sources.xz lists the
+  # same sha256, and its InRelease is a good signature by the Debian archive
+  # keys 12 and 13 (fetched from ftp-master.debian.org/keys/) over that
+  # Sources.xz's sha256; snapshot.debian.org (the mirror below) serves the
+  # same bytes; and all six files are byte-identical to OpenBSD's own source
+  # on its github.com/openbsd/src mirror (netcat.c at 3f8e93ef, the commit
+  # that made revision 1.239; the other five at the mirror's master, where
+  # netcat.c has since moved on to -current's 1.243).  deb.debian.org
+  # drops the file once a newer upload supersedes it in testing and unstable;
+  # snapshot.debian.org keeps it for good.
+  type: tarball
+  url: https://deb.debian.org/debian/pool/main/n/netcat-openbsd/netcat-openbsd_1.239.orig.tar.gz
+  mirror: https://snapshot.debian.org/archive/debian/20261020T082412Z/pool/main/n/netcat-openbsd/netcat-openbsd_1.239.orig.tar.gz
+  sha256: "8a2e52ea411f68c89952c944c32e4e5efbe901a566fb5fc6bbe92844a49b2a8e"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - src/netcat-openbsd-src/
+  # No package.license_files: the tree has no LICENSE or COPYING file (the
+  # pack says so with a WARNING), and its notices are the headers of the
+  # staged files themselves.  The netcat-openbsd bundle collects them into
+  # share/licenses/netcat-openbsd/COPYRIGHT.

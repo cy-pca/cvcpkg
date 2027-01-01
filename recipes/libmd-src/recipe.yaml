@@ -1,0 +1,55 @@
+schema_version: 1
+recipe:
+  name: libmd-src
+  upstream_version: "1.3.0"
+  cvc_revision: 1
+  maintainer: cvcpkg group
+  maintainer_email: info@cvcpkg.org
+  maintainer_url: https://cvcpkg.org
+  homepage: https://www.hadrons.org/software/libmd/
+  # As libmd's COPYING: BSD-3-Clause (most of it, and sha2 from Aaron D.
+  # Gifford), BSD-2-Clause (rmd160, sha3/keccak, md2), ISC (the rmd160, sha1
+  # and sha2 man pages), Beerware (helper.c, mdX.3), and the public-domain
+  # md4, md5 and sha1 code.
+  license: BSD-3-Clause AND BSD-2-Clause AND ISC AND Beerware AND LicenseRef-Public-Domain
+  tags: [source]
+  description: >-
+    The unmodified upstream source of libmd 1.3.0: its release tarball,
+    verified against the sha256 below and staged at src/libmd-src/.  The
+    libmd recipe builds from it (source.type package), so the tarball is
+    fetched once, from libbsd.freedesktop.org, and every other build of libmd
+    -- another arch, a builder that cannot reach freedesktop.org, a user
+    building from source -- installs this package from the catalog instead.
+
+source:
+  # libmd 1.3.0, released 2026-09-30, the latest release on
+  # libbsd.freedesktop.org/releases/ and archive.hadrons.org (checked
+  # 2026-12-31).  The sha256 was checked three ways on 2026-12-31: upstream's
+  # detached signature (libmd-1.3.0.tar.xz.asc, beside the tarball) is a good
+  # signature by Guillem Jover's key 4F3E74F436050C10F5696574B972BF3EA4AE57A3,
+  # fetched both from keys.openpgp.org and from Debian's
+  # debian/upstream/signing-key.asc (libmd_1.3.0-1.debian.tar.xz); the mirror
+  # serves the same bytes; and Debian's libmd_1.3.0-1.dsc lists the same
+  # sha256 for libmd_1.3.0.orig.tar.xz.
+  type: tarball
+  url: https://libbsd.freedesktop.org/releases/libmd-1.3.0.tar.xz
+  mirror: https://archive.hadrons.org/software/libmd/libmd-1.3.0.tar.xz
+  sha256: "fc0f1eb6b6766470326f2c014693809190e67dba84274a6fbae9d4912d066706"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - src/libmd-src/

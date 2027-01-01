@@ -1,0 +1,215 @@
+schema_version: 1
+recipe:
+  name: netcat-openbsd
+  upstream_version: "1.239"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://salsa.debian.org/debian/netcat-openbsd
+  # As Debian's debian/copyright, and the files' own headers: netcat.c and
+  # nc.1 are BSD-3-Clause (Eric Jackson, Bob Beck; David Sacerdote), and
+  # atomicio.c, atomicio.h and socks.c BSD-2-Clause (Damien Miller, Anil
+  # Madhavapeddy, Theo de Raadt; Niklas Hallqvist).  Debian's patches
+  # (debian/*) are BSD-3-Clause (Decklin Foster, Soren Hansen, Aron Xu,
+  # Guilhem Moulin); debian-copyright is that debian/copyright, and build.sh
+  # appends it to the bundle's COPYRIGHT.  libbsd, which bin/nc links, is its
+  # own package with its own licence.
+  license: BSD-3-Clause AND BSD-2-Clause
+  tags: [networking, tools]
+  description: >-
+    OpenBSD netcat (nc) 1.239 as Debian and Ubuntu ship it: OpenBSD 8.0's nc
+    with Debian's netcat-openbsd 1.239-1 patch series, linked against
+    cvcpkg's libbsd.  It reads and writes TCP, UDP and Unix-domain sockets
+    (abstract ones too), listens (-l, and -k for one client after another),
+    scans ports (-z, with ranges and lists), connects through SOCKS 4, 4A and
+    5 and HTTP CONNECT proxies (-X, -x), and has Debian's -q quit timer, -C
+    CRLF line endings, -b broadcast and -Z DCCP.  Built without TLS, as
+    Debian's is.  Ships bin/nc, bin/netcat (a link to it) and the nc(1) man
+    page; bin/nc needs only libbsd.so.0, found through $ORIGIN/../lib
+    wherever the prefix is unpacked, and glibc.
+
+source:
+  # Built from the source package netcat-openbsd-src, which pins Debian's
+  # orig tarball
+  # (https://deb.debian.org/debian/pool/main/n/netcat-openbsd/netcat-openbsd_1.239.orig.tar.gz).
+  type: package
+  package: netcat-openbsd-src
+
+# Debian's netcat-openbsd 1.239-1 patch series, unchanged and in its order:
+# debian-patches/ is debian/patches/ of netcat-openbsd_1.239-1.debian.tar.xz
+# (sha256 c0cd4380d674ef7e4dc96c2b970735b09a5e02741f50be96e6f5a2efc42e3119,
+# listed in the signed netcat-openbsd_1.239-1.dsc), the series file included,
+# so `diff -r` against that tarball's debian/patches/ is empty.  build.sh
+# fails unless this list is debian-patches/series.
+patches:
+  - debian-patches/port-to-linux-with-libbsd.patch
+  - debian-patches/build-without-TLS-support.patch
+  - debian-patches/connect-timeout.patch
+  - debian-patches/get-sev-by-name.patch
+  - debian-patches/send-crlf.patch
+  - debian-patches/quit-timer.patch
+  - debian-patches/udp-scan-timeout.patch
+  - debian-patches/dccp-support.patch
+  - debian-patches/broadcast-support.patch
+  - debian-patches/serialized-handling-multiple-clients.patch
+  - debian-patches/set-TCP-MD5SIG-correctly-for-client-connections.patch
+  - debian-patches/destination-port-list.patch
+  - debian-patches/use-flags-to-specify-listen-address.patch
+  - debian-patches/make-getnameinfo-errors-nonfatal-in-report_sock.patch
+  - debian-patches/abstract-unix-domain-socket.patch
+  - debian-patches/misc-failures-and-features.patch
+
+depends:
+  build:
+    - name: netcat-openbsd-src
+      version: "==1.239"
+    # build.sh reads libbsd's flags from the deps prefix's libbsd.pc.
+    - pkg-config
+  runtime:
+    # libbsd.so.0 (strlcpy, strtonum, readpassphrase, ...), found through
+    # $ORIGIN/../lib; it brings libmd.so.0, which nc itself does not load by
+    # name.  0.12 is the series built and tested against; the soname has been
+    # libbsd.so.0 throughout.
+    - name: libbsd
+      version: "^0.12"
+  host_tools: []
+
+# Linux only, as libbsd: that is what the Ubuntu 24.04 lab containers need,
+# and what was built and tested.  Debian's patches port OpenBSD's nc to Linux
+# (and kFreeBSD/Hurd) with libbsd; the BSDs and macOS ship their own nc in the
+# base system, the libbsd recipe builds for no other platform, and
+# windows/wasm/wasi/cosmo are not targets of this port, so none of those is
+# built here.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/nc
+    - bin/netcat
+    - share/man/man1/nc.1
+    - share/man/man1/netcat.1
+    - share/licenses/netcat-openbsd/COPYRIGHT
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Why 1.239-1"
+    description: >-
+      The latest Debian upload (2026-10-20, OpenBSD 8.0's nc; unstable and
+      testing carry it, trixie 1.229-1) and the newest debian/ tag on
+      salsa.debian.org (checked 2027-01-01).  Ubuntu 24.04's apt nc is
+      netcat-openbsd 1.226-1ubuntu2.  Since then upstream added SOCKS 4A
+      (-X 4A, with no local lookup of the name it passes on), stopped taking
+      an HTTP CONNECT reply such as "HTTP/1.0 200poo" for success, reads
+      the port -v names with strtonum (a malformed one is an error, not
+      atoi's guess), and accepts the DSCP VA ToS keyword (-T va);
+      Debian 1.234-2 fixed a buffer overread in the -S (TCP MD5 signature)
+      option for client connections.  OpenBSD-current has netcat.c 1.243,
+      in no release or Debian upload, and none of its four commits since
+      1.239 is needed here (checked 2027-01-01).  1.240-1.242 fix TLS
+      code, which Debian does not build: a tls_ctx leak, TLS read and
+      write failures no longer fatal under -k, and timeout_tls given the
+      client's socket instead of the listener's.  1.243 (f659915a,
+      2026-12-10) makes upstream's -k loop open its next listening socket
+      before it closes the last, so another local user cannot take the
+      port in between.  The source packaged here (1.239) has that loop,
+      but the build does not: Debian's
+      serialized-handling-multiple-clients.patch opens the listening
+      socket once, before the loop, and keeps it until nc exits, so
+      there is no such window and nothing to backport.  test.sh checks
+      that a -k listener holds the same socket across its clients.
+  - title: "Debian's patches"
+    description: >-
+      debian-patches/ is Debian's 1.239-1 debian/patches/, unchanged and
+      applied in its series order, with nothing added: the Linux port with
+      libbsd (strlcpy, strtonum, readpassphrase from <bsd/...>, the plain
+      Makefile), the build without libtls, -q (quit timer), -C (CRLF), -b
+      (broadcast), -Z (DCCP), destination ports by name and as lists,
+      -s/-p for the listening address, serialised handling of -k clients
+      (one listening socket for the listener's life),
+      abstract Unix-domain sockets (-U @name), the connect() and UDP scan
+      timeouts, the TCP MD5 signature fix, and misc-failures-and-features
+      (-uU's receiving socket in a private mkdtemp directory, warnings
+      instead of exits when SO_REUSEADDR or SO_REUSEPORT fail, and the man
+      page's note on running a command without -e).  It is the same nc Debian and
+      Ubuntu ship, so scripts written against Ubuntu's nc (-q, -N, -C, -k)
+      behave the same; nc -h prints "OpenBSD netcat (Debian patchlevel
+      1.239-1)", as Debian's build does.  There is no -e or -c: Debian
+      leaves them out on purpose (netcat-openbsd.README.Debian).
+  - title: "Build"
+    description: >-
+      The patched Makefile compiles netcat.c, atomicio.c and socks.c into
+      nc; build.sh gives it the compile and link flags on make's command
+      line, as debian/rules does.  libbsd's flags come from the deps
+      prefix's libbsd.pc, read by the build prefix's pkg-config with only
+      the deps prefix's modules visible, so a libbsd-dev on the build host
+      cannot be taken.  The hardening is Debian's: a PIE, full RELRO with
+      immediate binding, -fstack-protector-strong,
+      -fstack-clash-protection, -Werror=format-security and, in Release,
+      _FORTIFY_SOURCE=3 (2 under GCC 11).  -Wl,--as-needed keeps libmd,
+      which libbsd's ld script offers AS_NEEDED and nc does not call, out
+      of NEEDED.  bin/nc needs libbsd.so.0, libresolv.so.2 (b64_ntop, for
+      -P's proxy credentials) and libc.so.6, with the run path
+      $ORIGIN/../lib; libbsd.so.0 finds libmd.so.0 beside itself.  Release
+      compiles -O2 without debug information and strips any debug
+      information that environment CFLAGS added (symbols kept); Debug
+      compiles -O0 -g.  A static build
+      links libbsd.a and libmd.a.  build.sh fails if the patch list is not
+      debian-patches/series, if the tree lacks the patches, or if nc comes
+      out with other libraries, another run path, debug information that
+      does not match the config, no PIE/RELRO, or (Release) a build, deps
+      or install directory in the binary.
+  - title: "Installed layout"
+    description: >-
+      bin/nc, bin/netcat (a relative link to nc), share/man/man1/nc.1 and
+      netcat.1 (a link to it).  Debian installs the program as nc.openbsd
+      and points nc and netcat at it with update-alternatives; a prefix
+      has no alternatives, so nc is the program itself.  The source tree
+      has no licence file, so build.sh writes
+      share/licenses/netcat-openbsd/COPYRIGHT from the notices at the top
+      of netcat.c, atomicio.c, atomicio.h, socks.c and nc.1, followed by
+      Debian's debian/copyright (debian-copyright here, unchanged from
+      the 1.239-1 debian.tar.xz), whose "Files: debian/*" stanza is the
+      only copyright notice of the Debian patches compiled into nc, as
+      Debian's own binary package ships it.
+  - title: "What test.sh runs"
+    description: >-
+      From a copy of the install tree with the prefix's libbsd and libmd,
+      moved to another directory, with LD_LIBRARY_PATH cleared, and over
+      127.0.0.1, ::1 (when lo has it) and Unix-domain sockets only, on
+      random ports above 20000 retried when taken: nc -h shows the Debian
+      patchlevel and Debian's options and no TLS ones, netcat is the same
+      program, and ldd finds libbsd.so.0 and libmd.so.0 in the moved copy.
+      Over TCP, 64 KiB of random bytes plus every byte value arrive
+      unchanged (-N), a request and a reply cross both ways, -C sends CRLF,
+      -q 1 ends a client whose peer never closes, -s/-p set the listener's
+      address and port and the client's source port, -k serves three
+      clients in turn on the one listening socket it opened first and
+      stays up, -z tells an open port (0) from a closed
+      one (1), -zv scans a list of ports, and a refused connection exits 1.
+      A UDP datagram arrives (-u -l, -q 1); a stream crosses a Unix-domain
+      socket by path and an abstract one (@name); and the proxy client is
+      run against fake SOCKS5 (-X 5, a domain name passed on unresolved)
+      and HTTP CONNECT (-X connect) proxies nc itself plays, checking the
+      handshake byte for byte on the proxy side and the data behind it on
+      the client side.
+  - title: "Checked"
+    description: >-
+      Built, tested and packed locally on Ubuntu 24.04 x86_64 (glibc 2.39,
+      GCC 13.3, binutils 2.42) in three configs (release and debug shared,
+      release static), against libbsd 0.12.2+cvc.1 and libmd 1.3.0+cvc.1
+      built from this worktree's recipes (not yet in the catalog; their
+      bundles unpacked into the prefix, manifests included) and the
+      catalog's pkg-config 3.0.4+cvc.3, with CVCPKG_GLIBC_FLOOR=2.39: glibc
+      2.38+ headers bind strtol to __isoc23_strtol (GLIBC_2.38), which the
+      fleet's glibc 2.35 does not do.  test.sh passed in all three, ::1
+      included, and the pack's relocation check passed.  The release bundle,
+      unpacked with the libmd and libbsd bundles at two other paths (a
+      .../usr/local and a .../opt/cvc), ran test.sh from each with a clean
+      environment (env -i), loading libbsd.so.0 and libmd.so.0 from there.
+      Nothing in the build is arch-specific; arm64 was not built here.

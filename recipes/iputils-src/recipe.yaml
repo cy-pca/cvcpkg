@@ -1,0 +1,59 @@
+schema_version: 1
+recipe:
+  name: iputils-src
+  upstream_version: "20250605"
+  cvc_revision: 1
+  maintainer: cvcpkg group
+  maintainer_email: info@cvcpkg.org
+  maintainer_url: https://cvcpkg.org
+  homepage: https://github.com/iputils/iputils
+  # Upstream's LICENSE: ping and clockdiff BSD-3-Clause, tracepath and arping
+  # GPL-2.0-or-later; md5.c (ping's node info queries) is public domain.
+  license: BSD-3-Clause AND GPL-2.0-or-later
+  tags: [source]
+  description: >-
+    The unmodified upstream source of iputils 20250605: its release tarball,
+    verified against the sha256 below and staged at src/iputils-src/.  The
+    iputils recipe builds from it (source.type package), so the tarball is
+    fetched once, from the project's GitHub release, and every other build of
+    iputils -- another arch, a builder that cannot reach github.com, a user
+    building from source -- installs this package from the catalog instead.
+
+source:
+  # The xz tarball of upstream's 20250605 release (the latest, published
+  # 2025-06-05), as `meson dist` made it: the signed tag's tree (4b9da8db, commit
+  # 6e1cb146) plus the man and HTML pages generated from doc/*.xml.  The sha256
+  # matches sha256sums.asc on the same release, and both that file and
+  # iputils-20250605.tar.xz.asc are good signatures by Petr Vorel's key
+  # 2016FEA4858B1C36B32E833AC0DEC2EE72F33A5F, the maintainer key listed in the
+  # tarball's Documentation/project-keys.gpg; the key was the same from
+  # keys.openpgp.org, keyserver.ubuntu.com and github.com/pevik.gpg.  Every
+  # file the tarball shares with archive/refs/tags/20250605.tar.gz is
+  # identical.  Checked 2026-12-31.
+  type: tarball
+  url: https://github.com/iputils/iputils/releases/download/20250605/iputils-20250605.tar.xz
+  sha256: "6f213700dbf96b5cc4499ca70cb15ecd69c09f405b06785bb4a1a10b572b6276"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - src/iputils-src/
+  # LICENSE says which program is under which licence; the texts are in
+  # Documentation/.
+  license_files:
+    - LICENSE
+    - Documentation/LICENSE.BSD3
+    - Documentation/LICENSE.GPL2

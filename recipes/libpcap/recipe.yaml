@@ -1,0 +1,143 @@
+schema_version: 1
+recipe:
+  name: libpcap
+  upstream_version: "1.11.1"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://www.tcpdump.org/
+  # As Fedora's libpcap 1.11.1 package states it, from the file headers: most
+  # files are BSD-3-Clause (LICENSE) or the University of California's
+  # four-clause texts (BSD-4-Clause-UC, whose advertising clause UC rescinded
+  # in 1999), pcap/nflog.h (installed) is BSD-2-Clause, and
+  # missing/strlcpy.c and missing/strlcat.c (ISC) are compiled in where the C
+  # library lacks strlcpy/strlcat (glibc before 2.38, the fleet's 2.35).
+  license: ISC AND BSD-2-Clause AND BSD-3-Clause AND BSD-4-Clause-UC
+  tags: [networking, capture]
+  description: >-
+    libpcap 1.11.1, the Tcpdump Group's packet capture library, which tcpdump
+    and other capture tools build against: libpcap.so.1, its headers (pcap.h,
+    pcap/*.h), pcap-config, the libpcap pkg-config module and the man pages
+    (pcap(3PCAP), pcap-filter(7), pcap-savefile(5), pcap-linktype(7),
+    pcap-tstamp(7)).  On Linux it captures live from network interfaces
+    (PF_PACKET with TPACKET_V3, the "any" device, usbmon, netfilter
+    NFLOG/NFQUEUE), reads and writes pcap savefiles, reads pcapng, and
+    compiles and runs BPF filter expressions.  Built without the D-Bus,
+    Bluetooth, RDMA, netmap, DAG and SNF capture modules and without libnl,
+    so it needs nothing but libc.
+
+source:
+  # Built from the source package libpcap-src, which pins the upstream tarball
+  # (https://www.tcpdump.org/release/libpcap-1.11.1.tar.xz, PGP-verified).
+  type: package
+  package: libpcap-src
+
+patches: []
+
+depends:
+  build:
+    - name: libpcap-src
+      version: "==1.11.1"
+    # The filter grammar and scanner are generated at build time (the
+    # tarball has grammar.y.in and scanner.l only); bison runs m4.
+    - bison
+    - flex
+    - m4
+    # test.sh builds its consumer with the installed libpcap.pc.
+    - pkg-config
+  runtime: []
+  host_tools: []
+
+# Linux only: that is what the Ubuntu 24.04 lab containers need, and what was
+# built and tested.  macOS and the BSDs ship libpcap in their base systems (BPF
+# devices), Windows captures through Npcap, and wasm/wasi/cosmo have no packet
+# capture, so none of those is built here.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    # libpcap.so, libpcap.so.1 and libpcap.so.1.11.1 (shared), or libpcap.a
+    # (static).
+    - lib/libpcap.*
+    - lib/pkgconfig/libpcap.pc
+    - bin/pcap-config
+    - include/pcap.h
+    - include/pcap-bpf.h
+    - include/pcap-namedb.h
+    - include/pcap/
+    - share/man/man1/pcap-config.1
+    - share/man/man3/pcap*.3pcap
+    - share/man/man5/pcap-savefile.5
+    - share/man/man7/pcap-filter.7
+    - share/man/man7/pcap-linktype.7
+    - share/man/man7/pcap-tstamp.7
+  pkg_config:
+    - libpcap
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Capture modules"
+    description: >-
+      build.sh sets every optional module, since configure otherwise links
+      what the build host has.  In: Linux PF_PACKET capture (TPACKET_V3,
+      with the "any" device), usbmon and netfilter NFLOG/NFQUEUE, which need
+      only the kernel headers, and protochain.  Out: D-Bus, Bluetooth and
+      RDMA capture (libdbus-1, libbluetooth, libibverbs), netmap, Endace DAG,
+      Myricom SNF, rpcap remote capture, and libnl, without which monitor
+      mode (pcap_set_rfmon) is unavailable on mac80211 Wi-Fi devices.  So
+      libpcap.so.1 needs only libc, and test.sh fails if it needs anything
+      else.
+  - title: "Relocatable, and no -rpath for consumers"
+    description: >-
+      libpcap.pc and pcap-config are anchored to their own location
+      (${pcfiledir}, the script's directory), so they name the prefix
+      wherever it is unpacked.  Upstream's versions also hand every consumer
+      -Wl,-rpath,${libdir} when the prefix is not /usr: an absolute RUNPATH
+      to wherever the prefix sat when the consumer was linked, a build job's
+      deps prefix for a cvcpkg recipe such as tcpdump.  build.sh drops it, so
+      --libs is -L<prefix>/lib -lpcap, as a system libpcap's is; a consumer
+      finds libpcap.so.1 through its own $ORIGIN RUNPATH (cvcpkg's pack adds
+      one).  libpcap.so.1 itself loads nothing but libc and has no RUNPATH.
+      test.sh builds a consumer with each, from a copy of the prefix moved
+      elsewhere, and checks it loads that copy's libpcap.
+  - title: "Release and Debug"
+    description: >-
+      Upstream compiles with -g -O2 in both configs.  Release builds with
+      -O2 and no debug information, Debug with -O0 -g; build.sh fails if the
+      library does not match its config.  A shared build ships only the
+      shared library and a static one only libpcap.a (upstream installs
+      libpcap.a in both).
+  - title: "What test.sh runs"
+    description: >-
+      A consumer (check.c) built against the installed headers and library
+      writes a pcap savefile of Ethernet frames (IPv4 UDP, TCP SYN and ICMP
+      echo, IPv6 UDP, ARP, a VLAN-tagged UDP frame), reads it back, runs
+      BPF filters over it with and without the optimizer (pcap_setfilter
+      and pcap_offline_filter), reads a pcapng file it writes by hand,
+      checks that a malformed filter is refused, and lists the devices (the
+      "any" device must be there, no D-Bus or Bluetooth one).  When lo is up
+      and the test may capture (root or CAP_NET_RAW), it also captures a UDP
+      datagram it sends to 127.0.0.1 on lo; otherwise that step says why it
+      was skipped.  test.sh builds the consumer with pkg-config and with
+      pcap-config from a moved copy of the prefix, and checks which capture
+      modules the library carries.
+  - title: "Where it was built"
+    description: >-
+      Built, tested and packed locally on Ubuntu 24.04 x86_64 (glibc 2.39,
+      GCC 13.3) in three configs (release and debug shared, release static),
+      against the catalog's bison 3.8.2+cvc.6, flex 2.6.4+cvc.2, m4
+      1.4.19+cvc.2 and pkg-config 3.0.4+cvc.3, with CVCPKG_GLIBC_FLOOR=2.39:
+      glibc 2.38+ headers bind strtoul, sscanf and friends to __isoc23_*
+      symbols, and configure takes that glibc's own strlcpy (GLIBC_2.38).
+      On the fleet's glibc 2.35 neither happens and missing/strlcpy.c and
+      strlcat.c are compiled in.  The relocation check passed, and the
+      bundle unpacked at another path served a consumer linked with an
+      $ORIGIN RUNPATH.  The live-capture step was skipped there (no
+      CAP_NET_RAW).  Nothing in the build is arch-specific; arm64 was not
+      built here.

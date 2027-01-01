@@ -1,0 +1,204 @@
+schema_version: 1
+recipe:
+  name: libbsd
+  upstream_version: "0.12.2"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://libbsd.freedesktop.org/
+  # As libbsd's COPYING (a Debian copyright-format file), with its labels
+  # mapped to SPDX ids: BSD-3-Clause (most of it: Guillem Jover's code, the
+  # Regents' and other authors' three-clause texts), BSD-2-Clause (the NetBSD
+  # Foundation's and other two-clause texts), BSD-2-Clause-pos-unchanged
+  # (src/flopen.c, "in this position and unchanged"), ISC (the OpenBSD
+  # arc4random, strlcpy, readpassphrase, closefrom ... code, and
+  # inet_net_pton.c), MIT (COPYING's Expat: src/setproctitle.c), Beerware
+  # (man/mdX.3bsd, installed as md5.3bsd), libutil-David-Nugent (COPYING's
+  # BSD-5-clause-Peter-Wemm: setproctitle.3bsd; SPDX lists that page as a
+  # reference text), and public domain (src/explicit_bzero.c,
+  # src/chacha_private.h).  Every one of them is in what this package ships:
+  # the library is built from all of those sources and the man pages are
+  # installed.  Fedora's libbsd 0.12.2 says the same, with flopen.c under
+  # BSD-2-Clause (its review predates the pos-unchanged id).
+  license: BSD-3-Clause AND BSD-2-Clause AND BSD-2-Clause-pos-unchanged AND ISC AND MIT AND Beerware AND libutil-David-Nugent AND LicenseRef-Public-Domain
+  tags: [libraries, system, compat]
+  description: >-
+    libbsd 0.12.2 -- the functions and headers BSD systems have in libc, for
+    Linux, as Debian and Ubuntu ship it for programs ported from the BSDs
+    (OpenBSD's netcat among them): strlcpy/strlcat, strtonum, arc4random,
+    readpassphrase, setproctitle, closefrom, getpeereid, pidfile,
+    flopen, humanize_number and expand_number, fgetln/fparseln, vis/unvis,
+    strmode/setmode, reallocf/reallocarray, the BSD sort functions,
+    stringlist, <sys/queue.h>, <sys/tree.h>, <bitstring.h> and more, under
+    <bsd/...> or as an overlay of the system headers (libbsd-overlay.pc).
+    Its MD5 functions come from cvcpkg's libmd.  Ships lib/libbsd.so.0
+    (needing only libmd.so.0 and libc, with a $ORIGIN RUNPATH), the
+    lib/libbsd.so ld script (naming libbsd.so.0.12.2 and libmd.so.0 beside
+    it, so a link by its full path with no -L works), libbsd-ctor.a, the
+    headers, libbsd.pc, libbsd-overlay.pc (which also puts the prefix's
+    include/ after the overlay, where its md5.h finds libmd's), libbsd-ctor.pc
+    and the man pages.
+
+source:
+  # Built from the source package libbsd-src, which pins the upstream tarball
+  # (https://libbsd.freedesktop.org/releases/libbsd-0.12.2.tar.xz).
+  type: package
+  package: libbsd-src
+
+patches: []
+
+depends:
+  build:
+    - name: libbsd-src
+      version: "==0.12.2"
+    # Not used by the build (./configure finds libmd with -lmd, not
+    # pkg-config): test.sh compiles its consumers with the flags the
+    # installed libbsd.pc, libbsd-overlay.pc and libbsd-ctor.pc give.
+    - pkg-config
+  runtime:
+    # lib/libbsd.so.0 needs libmd.so.0 (MD5, and the deprecated MD5 wrappers
+    # older binaries bind to), and lib/libbsd.so, the ld script consumers link
+    # with, adds AS_NEEDED(libmd.so.0), found beside it, for their own MD5
+    # calls; libbsd-overlay.pc's <md5.h> includes libmd's.  libbsd.so.0 uses
+    # only libmd's MD5 functions (symbol version LIBMD_0.0); 1.3.0 is the one
+    # cvcpkg builds.
+    - name: libmd
+      version: "^1.3"
+  host_tools: []
+
+# Linux only, the platform the lab's Ubuntu 24.04 containers need (and the
+# only one built and tested here).  The BSDs have these functions in their own
+# libc, which is what libbsd reimplements, so they need no bundle.  macOS
+# would build with the same ./configure (upstream selects a much smaller ABI
+# there, without the MD5 functions) but needs its dylib install names made
+# @rpath (cvc_relocate_macos_dylibs) and a test without readelf/ldd; it is not
+# covered here, and neither is libmd on macOS.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - include/bsd/
+    # libbsd.so (an ld script), .so.0, .so.0.12.2 (shared) or .a (static).
+    - lib/libbsd.*
+    - lib/libbsd-ctor.a
+    - lib/pkgconfig/libbsd.pc
+    - lib/pkgconfig/libbsd-overlay.pc
+    - lib/pkgconfig/libbsd-ctor.pc
+    - share/man/man3/
+    - share/man/man7/libbsd.7
+  pkg_config:
+    - libbsd
+    - libbsd-overlay
+    - libbsd-ctor
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Why 0.12.2"
+    description: >-
+      The latest release (2024-03-18; still the latest tag on 2027-01-01).
+      Ubuntu 24.04 ships libbsd0 0.12.1; 0.12.2 fixes strtonum() aborting
+      on EINVAL from strtoi() and closefrom() tripping over dot entries in
+      /proc/self/fd, and stops installing the timeval(3bsd)/timespec(3bsd)
+      pages.  The soname is still libbsd.so.0, so a program linked against
+      Ubuntu's runs against this one.
+  - title: "Build"
+    description: >-
+      Upstream's ./configure from the release tarball, out of tree, shared or
+      static as the link mode asks (both with -fPIC).  libmd comes from the
+      deps prefix: its headers on the system include path (C_INCLUDE_PATH,
+      after libbsd's own -isystem overlay, as /usr/include would be) and -L
+      for -lmd; build.sh fails unless configure took the MD5 functions from
+      libmd.  Upstream's test suite (make check, 29 tests) runs before
+      install, with the deps prefix's libmd.so.0 ahead of any libmd0 the
+      build host has.  Release builds with -O2 and no debug information,
+      Debug with -O0 -g; build.sh fails if the library came out otherwise,
+      if the shared library's soname is not libbsd.so.0, or if it does not
+      link libmd.so.0.  libbsd.so.0 gets the RUNPATH $ORIGIN, which finds
+      libmd.so.0 beside it.
+  - title: "Relocatable ld script"
+    description: >-
+      Upstream installs lib/libbsd.so as a GNU ld script,
+      GROUP(<libdir>/libbsd.so.0.12.2 AS_NEEDED(-lmd)), so a consumer that
+      calls MD5*() links libmd directly (libbsd.so.0 keeps only deprecated
+      wrappers, for old binaries).  <libdir> would be the build's temporary
+      install dir, so build.sh writes GROUP(libbsd.so.0.12.2
+      AS_NEEDED(libmd.so.0)): GNU ld (gold and lld too) looks a bare file
+      name up in the script's own directory first, and cvcpkg installs
+      libmd.so.0 there, beside libbsd, so the script follows the prefix
+      wherever it is unpacked, with or without -L.  -lmd would be looked up
+      only on the library search path, so a consumer linking lib/libbsd.so
+      by its full path with no -L (what Meson makes of libbsd.pc) would fail
+      with "cannot find -lmd", or take a host libmd-dev's libmd.so.
+      AS_NEEDED holds for the file name: a consumer that calls no MD5
+      function does not need libmd.so.0, even linked with --no-as-needed.
+      A static build gets the same install hook with no shared library to
+      name, and that script would shadow libbsd.a, so build.sh removes it.
+      The libtool archive is removed and the three .pc files are rewritten
+      relative to ${pcfiledir}.  Linking a consumer that calls MD5*() prints
+      ld's "deprecated wrapper" warning from libbsd.so.0 even though the
+      symbols bind to libmd; Ubuntu's libbsd.so.0 carries the same
+      .gnu.warning sections.
+  - title: "Overlay and libmd's md5.h"
+    description: >-
+      libbsd-overlay.pc gives -isystem <includedir>/bsd, whose md5.h does
+      #include_next <md5.h>.  On a distribution that finds libmd-dev's
+      header in /usr/include; in a cvcpkg prefix libmd's md5.h is in
+      <includedir>, which upstream's Cflags leave off the search path, so
+      an overlay consumer including <md5.h> failed with "md5.h: No such file
+      or directory" (or took a host libmd-dev's header).  build.sh makes the
+      Cflags -isystem ${includedir}/bsd -isystem ${includedir}
+      -DLIBBSD_OVERLAY, putting the prefix's include/ where /usr/include is
+      on a distribution.  A consumer that also gets -I<includedir> from
+      another .pc file is unaffected: GCC ignores -I for a directory also
+      given with -isystem.
+  - title: "Test"
+    description: >-
+      test.sh copies the installed tree with the deps prefix's libmd, builds
+      three consumers in the copy's bin/ with the flags the copy's
+      libbsd.pc, libbsd-overlay.pc and libbsd-ctor.pc give and a
+      $ORIGIN/../lib RUNPATH, moves the copy, and runs them from there:
+      string, number, mode, vis, allocation, arc4random, stream, fd,
+      pidfile, flopen, sort, stringlist, queue/tree/bitstring/endian,
+      password-cache, readpassphrase, warnc, setproctitle and MD5 checks
+      through <bsd/...>; strlcpy, strtonum, humanize_number, MD5 and
+      TAILQ_FOREACH_SAFE through the overlay's <string.h>, <stdlib.h>,
+      <sys/queue.h> and <md5.h>, compiled with libbsd-overlay.pc's flags
+      alone; and setproctitle() set up by libbsd-ctor.a's constructor.  A
+      shared build adds a fourth consumer (strlcpy and MD5) linked with
+      lib/libbsd.so by its full path and no -L, as Meson links it.  The
+      compiler runs without CPATH, C_INCLUDE_PATH or LIBRARY_PATH.  It
+      checks, from the compiler's -H list of opened headers, that the
+      overlay consumer's <md5.h> is the copy's include/bsd/md5.h and that
+      its #include_next opens the copy's include/md5.h; that the ld script
+      says GROUP(libbsd.so.0.12.2 AS_NEEDED(libmd.so.0)) and led every link
+      to the copy's libbsd.so.0.12.2 and libmd.so.0; that MD5Data binds to
+      libmd.so.0 (LIBMD_0.0), while the ctor consumer, linked with
+      --no-as-needed and calling no MD5 function, does not need libmd.so.0;
+      and that the consumers load libbsd.so.0 and libmd.so.0 from the moved
+      copy rather than the host's libbsd0 and libmd0.
+  - title: "Checked"
+    description: >-
+      Built, tested and packed locally on Ubuntu 24.04 x86_64 (glibc 2.39,
+      GCC 13.3, binutils 2.42) against libmd 1.3.0+cvc.1 built from this
+      worktree's recipe (not yet in the catalog) and the catalog's
+      pkg-config 3.0.4+cvc.3, in three configs (release and debug shared,
+      release static), with CVCPKG_GLIBC_FLOOR=2.39: glibc 2.38+ headers
+      bind strtol, strtoimax and strtoumax to __isoc23_* symbols
+      (GLIBC_2.38), which the fleet's glibc 2.35 does not do.  The pack's
+      relocation check passed, with libmd's bundle manifest in the prefix,
+      and test.sh also passed on the libmd and libbsd bundles unpacked
+      together at another path.  test.sh was also seen to fail with
+      upstream's AS_NEEDED(-lmd) ("cannot find -lmd" for the full-path
+      link), with upstream's libbsd-overlay.pc Cflags ("md5.h: No such file
+      or directory"), with -I<includedir> added to them (the overlay's
+      md5.h not read), and with libmd.so.0 listed outside AS_NEEDED (the
+      ctor consumer then needs it).  A Meson 1.3.2 project using
+      dependency('libbsd') and dependency('libbsd-overlay') against the
+      unpacked bundles links and runs.  Nothing in the build is
+      arch-specific; arm64 was not built here.

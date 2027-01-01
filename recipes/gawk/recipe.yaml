@@ -1,0 +1,146 @@
+schema_version: 1
+recipe:
+  name: gawk
+  upstream_version: "5.4.2"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://www.gnu.org/software/gawk/
+  # gawk and its extensions are GPL-3.0-or-later; compiled in are gnulib's
+  # regex/dfa/getopt files (LGPL-2.1-or-later), Mike Haertel's MinRX matcher
+  # and charset.c (BSD-2-Clause), and random.c and the filefuncs extension's
+  # fts (BSD-3-Clause).  The AGPL-3.0-or-later persistent memory allocator
+  # (support/pma.c) is not built (--disable-pma), and the GFDL manuals
+  # (share/info) are not shipped.  Most of the awk library files in
+  # share/awk say they are in the public domain.
+  license: GPL-3.0-or-later AND LGPL-2.1-or-later AND BSD-2-Clause AND BSD-3-Clause
+  tags: [tools, text-processing, awk, gnu]
+  description: >-
+    GNU Awk (gawk) 5.4.2, the GNU implementation of the AWK pattern-scanning
+    and text-processing language, built minimal and relocatable: bin/gawk and
+    bin/awk, the awk library files in share/awk (gawk -i inplace, @include
+    "getopt") and the bundled dynamic extensions in lib/gawk (inplace,
+    filefuncs, readdir, fork, time, rwarray, ...).  No readline, MPFR,
+    persistent memory or NLS, so it needs nothing but libc and libm; gawk
+    finds share/awk and lib/gawk beside its own executable, at whatever
+    prefix the bundle is unpacked.
+
+source:
+  # Built from the source package gawk-src, which pins the upstream tarball
+  # (https://ftp.gnu.org/gnu/gawk/gawk-5.4.2.tar.xz, signature checked).
+  type: package
+  package: gawk-src
+
+patches:
+  # The default AWKPATH (.:share/awk) and AWKLIBPATH (lib/gawk) are resolved
+  # from /proc/self/exe, not the build prefix configure bakes in.
+  - relocatable-awkpath.patch
+
+# No cvcpkg dependencies: a C compiler and make (the host baseline) build it,
+# the tarball ships its generated parser and configure, and with readline,
+# MPFR/GMP and NLS off it links only libc and libm.
+depends:
+  build:
+    - name: gawk-src
+      version: "==5.4.2"
+  runtime: []
+  host_tools: []
+
+# Linux only (x86_64 and arm64), for the Ubuntu 24.04 lab containers.
+# relocatable-awkpath.patch reads /proc/self/exe, which macOS and the BSDs do
+# not have: built there, gawk would look for its library files and
+# extensions in the build prefix, so those platforms are left out until the
+# patch learns their executable-path calls (_NSGetExecutablePath, sysctl
+# KERN_PROC_PATHNAME).  Windows builds gawk from its own pc/ makefiles.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/gawk
+    - bin/awk
+    - bin/gawkbug
+    - include/gawkapi.h
+    - share/awk/inplace.awk
+    - share/awk/getopt.awk
+    - share/awk/join.awk
+    - share/awk/*.awk
+    - lib/gawk/inplace.so
+    - lib/gawk/filefuncs.so
+    - lib/gawk/readdir.so
+    - lib/gawk/*.so
+    - etc/profile.d/gawk.sh
+    - etc/profile.d/gawk.csh
+    - share/man/man1/gawk.1
+    - share/man/man1/gawkbug.1
+    - share/man/man3/*.3am
+    - share/licenses/gawk/COPYING
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Relocatable AWKPATH and AWKLIBPATH"
+    description: >-
+      gawk searches AWKPATH for -f, -i and @include files and AWKLIBPATH for
+      -l and @load extensions (dlopen'd by the full path it finds there).
+      When they are unset it uses defaults compiled in from configure:
+      ".:$(pkgdatadir)" and $(pkgextensiondir), here
+      .:<build prefix>/share/awk and <build prefix>/lib/gawk, which do not
+      exist once the bundle is unpacked elsewhere. relocatable-awkpath.patch
+      adds a constructor to posix/gawkmisc.c that, before main() runs, takes
+      the executable's path from /proc/self/exe (symlinks resolved, so a
+      /usr/local/bin/awk symlink to /opt/cvc/bin/gawk works), strips bin/gawk
+      and uses <prefix>/share/awk and <prefix>/lib/gawk, each only when that
+      directory exists; otherwise the compiled-in value stays. AWKPATH and
+      AWKLIBPATH set in the environment still override both, and
+      ENVIRON["AWKPATH"]/ENVIRON["AWKLIBPATH"] show the resolved defaults.
+      The extensions are plain libc-only modules with no RUNPATH, so once
+      gawk finds them nothing else in them depends on the prefix.
+      build.sh fails if the patched lookup is missing from bin/gawk or if any
+      shipped file other than bin/gawk (the compiled-in fallback) names the
+      build prefix; test.sh runs gawk -i inplace, @include and @load from a
+      moved copy of the prefix, and checks they fail once that copy's files
+      are removed.
+  - title: "Configure flags"
+    description: >-
+      Every optional dependency is off, so configure cannot pick one up from
+      the build host: --without-readline (readline only serves the debugger's
+      command line, gawk -D), --disable-mpfr and --without-mpfr (no -M
+      arbitrary precision; 5.4.2 fixed the build without GMP and MPFR),
+      --disable-pma (the persistent memory allocator, gawk --persist and
+      GAWK_PERSIST_FILE, is AGPL-licensed and not needed here) and
+      --disable-nls (English messages only, and no compiled-in locale
+      directory). --enable-extensions builds the bundled extensions. CFLAGS
+      are configure's -g -O2; Release strips the debug information with
+      strip --strip-debug (symbols kept), Debug keeps it. Upstream leaves C
+      assertions on since 5.4.0, and so does this build.
+  - title: "What is left out"
+    description: >-
+      bin/gawk-5.4.2 (a hard link to bin/gawk), the GFDL manuals in
+      share/info (man gawk is kept; the manual is at
+      https://www.gnu.org/software/gawk/manual/), pm-gawk.1 (persistent
+      memory is not built), and the manual's passwd/group example libraries:
+      libexec/awk/pwcat and grcat with share/awk/passwd.awk, group.awk and
+      ns_passwd.awk. passwd.awk and group.awk have the build prefix's
+      libexec/awk compiled into their text, and ns_passwd.awk upstream's
+      unsubstituted /usr/local/libexec/awk, so none of them would work from
+      an unpacked bundle; getent passwd and getent group give the same
+      records.
+  - title: "Not tested: /inet networking"
+    description: >-
+      gawk's /inet/tcp and /inet/udp special files are built, but test.sh
+      does not open a server socket: gawk binds a server to the wildcard
+      address, not the loopback, and the test runs on shared builders. The
+      two-way coprocess I/O they share (|&) is tested with a command.
+  - title: "Local build"
+    description: >-
+      Built and packed locally on Ubuntu 24.04 (x86_64, glibc 2.39) with
+      CVCPKG_GLIBC_FLOOR=2.39, since glibc 2.38+ headers bind strtol and
+      friends to __isoc23_* symbols; the fleet builds against glibc 2.35.
+      Release and Debug both packed, with the relocation gate OK on all 13
+      objects, and upstream's make check passed with the patch applied and
+      these configure flags. linux/arm64 was not built locally.

@@ -1,0 +1,66 @@
+schema_version: 1
+recipe:
+  name: libbsd-src
+  upstream_version: "0.12.2"
+  cvc_revision: 1
+  maintainer: cvcpkg group
+  maintainer_email: info@cvcpkg.org
+  maintainer_url: https://cvcpkg.org
+  homepage: https://libbsd.freedesktop.org/
+  # As libbsd's COPYING (a Debian copyright-format file), with its labels
+  # mapped to SPDX ids: BSD-3-Clause (most of it: Guillem Jover's code, the
+  # Regents' and other authors' three-clause texts), BSD-2-Clause (the NetBSD
+  # Foundation's and other two-clause texts), BSD-2-Clause-pos-unchanged
+  # (src/flopen.c, "in this position and unchanged"), ISC (the OpenBSD
+  # arc4random, strlcpy, readpassphrase, closefrom ... code, and
+  # inet_net_pton.c), MIT (COPYING's Expat: src/setproctitle.c), Beerware
+  # (man/mdX.3bsd, from which md5.3bsd is generated), libutil-David-Nugent
+  # (COPYING's BSD-5-clause-Peter-Wemm: man/setproctitle.3bsd; SPDX lists that
+  # page as a reference text), and public domain (src/explicit_bzero.c,
+  # src/chacha_private.h).  Fedora's libbsd 0.12.2 says the same, with
+  # flopen.c under BSD-2-Clause (its review predates the pos-unchanged id).
+  license: BSD-3-Clause AND BSD-2-Clause AND BSD-2-Clause-pos-unchanged AND ISC AND MIT AND Beerware AND libutil-David-Nugent AND LicenseRef-Public-Domain
+  tags: [source]
+  description: >-
+    The unmodified upstream source of libbsd 0.12.2: its release tarball,
+    verified against the sha256 below and staged at src/libbsd-src/.  The
+    libbsd recipe builds from it (source.type package), so the tarball is
+    fetched once, from libbsd.freedesktop.org, and every other build of
+    libbsd -- another arch, a builder that cannot reach freedesktop.org, a
+    user building from source -- installs this package from the catalog
+    instead.
+
+source:
+  # libbsd 0.12.2, released 2024-03-18, the latest release on
+  # libbsd.freedesktop.org/releases/ and archive.hadrons.org, and the latest
+  # tag in gitlab.freedesktop.org/libbsd/libbsd (checked 2027-01-01).  The
+  # sha256 was checked four ways on 2027-01-01: upstream's detached signature
+  # (libbsd-0.12.2.tar.xz.asc, beside the tarball) is a good signature by
+  # Guillem Jover's key 4F3E74F436050C10F5696574B972BF3EA4AE57A3, fetched from
+  # keys.openpgp.org and also in Debian's debian/upstream/signing-key.asc
+  # (libbsd_0.12.2-3.debian.tar.xz); upstream's release announcement
+  # (libbsd-0.12.2.announce on the mirror) lists this sha256; the mirror
+  # serves the same bytes; and Debian's libbsd_0.12.2-3.dsc lists the same
+  # sha256 for libbsd_0.12.2.orig.tar.xz.
+  type: tarball
+  url: https://libbsd.freedesktop.org/releases/libbsd-0.12.2.tar.xz
+  mirror: https://archive.hadrons.org/software/libbsd/libbsd-0.12.2.tar.xz
+  sha256: "b88cc9163d0c652aaf39a99991d974ddba1c3a9711db8f1b5838af2a14731014"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - src/libbsd-src/
