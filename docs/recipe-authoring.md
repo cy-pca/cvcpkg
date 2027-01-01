@@ -247,6 +247,23 @@ its own recipes with `cvcpkg validate ./cvcpkg/recipes/<name>` or
   one the consumer supplies, list the value the gate reports
   (`@rpath/libvulkan.1.dylib`, `libX11.so.6`) or a prefix of it. Neither ever
   excuses a build-machine path.
+- **`package.baked_path_allow`** — files whose compiled-in build paths were
+  reviewed as harmless, as `{path: <glob>, reason: <why>}` entries. The pack
+  gate (`check_baked_paths`, `src/cvcpkg/baked_paths.py`) fails a bundle when
+  a staged file holds one of the build's directories (install dir, deps
+  prefix, work dir, TMPDIR) or any cvcpkg scratch dir (`/tmp/cvcpkg-builder/`,
+  `cvcpkg-job-*`) as a string. That is what `--prefix=$CVC_INSTALL_DIR` does to
+  every sysconfdir, datadir, libexecdir and plugin dir a program compiles in:
+  openssh 10.4.1+cvc.1 read `ssh_config` from, and sshd ran `sshd-session` out
+  of, the job's `/tmp/cvcpkg-builder/.../install`, which any local user can
+  create. Debug info, symbol tables, `.dynstr`, a PE's PDB path and
+  compiled-in source file names (`__FILE__`, a `.pyc`'s `co_filename`) are
+  exempt, and so is pip's `direct_url.json`. Fix the recipe for anything a
+  program opens: config and state in a system directory
+  (`--sysconfdir=/etc`, `--localstatedir=/var`, installed through DESTDIR as
+  `recipes/libpq` does), data and modules found relative to the binary
+  (`recipes/openssl`'s `modules-dir-beside-libcrypto.patch`). Only a path that
+  is never opened belongs in the allow-list.
 - **`package.keep_unmodified`** — globs, relative to the install tree, for
   vendor binaries that the post-build relocation passes must not edit: no
   RPATH/RUNPATH, NEEDED or install-name rewrite, no ad hoc re-signing. A glob

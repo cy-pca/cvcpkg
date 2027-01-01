@@ -595,6 +595,25 @@ $defs:
           nor its runtime dependencies ship, because the consumer supplies it.
           It never excuses a builder path (a job's scratch prefix, /tmp, a CI
           workspace).
+      baked_path_allow:
+        type: array
+        minItems: 1
+        items:
+          type: object
+          additionalProperties: false
+          required: [path, reason]
+          properties:
+            path: { type: string, minLength: 1 }
+            reason: { type: string, minLength: 10 }
+        description: >
+          Files, as globs relative to the install tree, whose compiled-in
+          build paths were reviewed as harmless, each with the reason. The
+          pack gate fails a bundle when a staged file holds one of the
+          build's directories (install dir, deps prefix, work dir, TMPDIR) or
+          a cvcpkg scratch dir as a string, outside debug info, symbol tables
+          and compiled-in source file names. List only a file whose path is
+          never opened: documentation that quotes a build log, a test
+          fixture. A path the program reads or runs needs a recipe fix.
       keep_unmodified:
         type: array
         items: { type: string, minLength: 1 }

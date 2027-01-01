@@ -1236,6 +1236,8 @@ def _pack_built(
         temp_prefixes=(ctx.prefix, ctx.build_prefix, ctx.install_dir),
         linkage_allow=ctx.recipe.linkage_allow,
         dep_prefixes=(ctx.prefix,),
+        scratch_dirs=(ctx.work_dir, ctx.host_prefix, ctx.tmp_dir),
+        baked_path_allow=ctx.recipe.baked_path_allow,
     )
     return create_archive(
         staging, output, ctx.recipe.name, ctx.recipe.full_version, plat, arch, config, link

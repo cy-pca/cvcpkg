@@ -30,6 +30,7 @@ from typing import Any, BinaryIO
 
 import yaml
 
+from cvcpkg import baked_paths as _baked_paths
 from cvcpkg import linkage as _linkage
 from cvcpkg import proctree
 from cvcpkg._archive import materialize_symlinks
@@ -297,6 +298,10 @@ class Recipe:
     # files the post-build relocation passes leave exactly as the build script
     # staged them (see _kept_unmodified).
     keep_unmodified: list[str] = field(default_factory=list)
+    # package.baked_path_allow: glob (relative to the install tree) -> reason,
+    # naming files whose build paths were reviewed as harmless (see
+    # check_baked_paths).
+    baked_path_allow: dict[str, str] = field(default_factory=dict)
     # package.license_files: globs, relative to the source root, naming the
     # upstream licence texts when they are not at the top of the tree (see
     # collect_licenses).
@@ -390,6 +395,9 @@ class Recipe:
             archive_format=package_block.get("archive_format") or None,
             linkage_allow=package_block.get("linkage_allow", []) or [],
             keep_unmodified=package_block.get("keep_unmodified", []) or [],
+            baked_path_allow={
+                e["path"]: e["reason"] for e in package_block.get("baked_path_allow", []) or []
+            },
             license_files=package_block.get("license_files", []) or [],
             cross_toolchain_targets=ct_block.get("target_platforms", []) or [],
             cross_toolchain_env=ct_block.get("env", {}) or {},
@@ -3606,6 +3614,9 @@ def stage_bundle(
     temp_prefixes: Sequence[Path | str] = (),
     linkage_allow: Sequence[str] = (),
     dep_prefixes: Sequence[Path | None] = (),
+    scratch_dirs: Sequence[Path | str | None] = (),
+    baked_path_allow: Mapping[str, str] | None = None,
+    check_build_dirs: bool = True,
 ) -> None:
     """Copy the installed tree, manifest, and recipe into a staging directory.
 
@@ -3624,6 +3635,14 @@ def stage_bundle(
     ``package.linkage_allow``; *dep_prefixes* hold the dependencies the bundle
     was built against, and the libraries of those the manifest's
     ``dependencies.required`` installs beside it must be reachable too.
+
+    Raises :class:`PackError` too when a staged file has one of the build's
+    directories compiled in as a string -- *temp_prefixes*, *install_dir* and
+    *scratch_dirs* (the work dir, TMPDIR) -- or any cvcpkg scratch dir
+    (:func:`check_baked_paths`; *baked_path_allow* is the recipe's
+    ``package.baked_path_allow``).  ``pack --from-prefix`` passes
+    *check_build_dirs* False: its prefix is the caller's own, so only cvcpkg's
+    scratch-dir names are looked for.
     """
     # Copy entire install tree (preserve symlinks for toolchains like cosmocc)
     if install_dir.is_dir():
@@ -3643,6 +3662,13 @@ def stage_bundle(
         runtime_deps=runtime_deps,
     )
     check_no_homebrew(staging_dir, manifest["bundle"], allow=linkage_allow)
+    check_baked_paths(
+        staging_dir,
+        manifest["bundle"],
+        install_dirs=(*temp_prefixes, install_dir) if check_build_dirs else (),
+        scratch_dirs=scratch_dirs if check_build_dirs else (),
+        allow=baked_path_allow,
+    )
 
     # Write the manifest under a subdirectory named for the bundle itself.
     # Every bundle installs into the same shared prefix, and extraction is a
@@ -3865,6 +3891,61 @@ def check_relocatable(
         "left is either another build's directory or a library the build host "
         "provides (patchelf / install_name_tool missing also leaves them). See "
         "src/cvcpkg/linkage.py." + undeclared + malformed
+    )
+
+
+def check_baked_paths(
+    root: Path,
+    bundle: Mapping[str, Any],
+    *,
+    install_dirs: Sequence[Path | str | None] = (),
+    scratch_dirs: Sequence[Path | str | None] = (),
+    allow: Mapping[str, str] | None = None,
+) -> None:
+    """Fail packing when a staged file has a build directory compiled in.
+
+    check_relocatable judges what the loader follows; this is every other path
+    a program opens.  openssh 10.4.1+cvc.1 was configured with
+    ``--sysconfdir=$CVC_INSTALL_DIR/etc/ssh``, so ssh read its config from, and
+    sshd ran ``libexec/sshd-session`` out of, the job's
+    ``/tmp/cvcpkg-builder/.../install``, which any local user can create.
+    *install_dirs* are the install dir and the deps / build-tool / host-tool
+    prefixes, *scratch_dirs* the rest of the job (work dir, TMPDIR); cvcpkg's
+    scratch-dir names are matched whatever the dirs
+    (:mod:`cvcpkg.baked_paths`).  Debug info, symbol tables, compiled-in
+    source file names and the files in :data:`cvcpkg.baked_paths.HARMLESS_FILES`
+    are exempt; *allow* is the recipe's ``package.baked_path_allow``.
+    """
+    dirs = _baked_paths.BuildDirs.of(install_dirs, scratch_dirs)
+    result = _baked_paths.audit_tree(root, dirs, allow)
+    exempt = _baked_paths.summarize_exempt(result)
+    if result.ok:
+        print(
+            f"cvcpkg: no build paths compiled in — {result.files} file(s) checked"
+            + (f" (exempt: {exempt})" if exempt else "")
+        )
+        return
+    files = len({h.rel for h in result.hits})
+    libtool = ""
+    if any(h.rel.endswith(".la") for h in result.hits):
+        libtool = (
+            "\nA libtool archive (.la) names its libdir and its dependencies' -L dirs; "
+            "a consumer's libtool link would search them and record them as RPATH. "
+            "Delete them in the build script, as most recipes do: "
+            "find \"$CVC_INSTALL_DIR\" -name '*.la' -delete."
+        )
+    raise PackError(
+        f"{bundle.get('name', '?')} ({bundle.get('platform', '?')}/{bundle.get('arch', '?')}): "
+        f"{files} file(s) have this build's directories compiled in, which exist on no "
+        "consumer machine; under /tmp any local user can create them and plant what "
+        "the program reads or runs there:\n"
+        + _baked_paths.format_hits(result.hits)
+        + "\nConfigure the runtime paths for where the bundle is installed: a system "
+        "directory for config and state (--sysconfdir=/etc, --localstatedir=/var), or "
+        "a path the program finds relative to itself (see recipes/openssl's "
+        "modules-dir-beside-libcrypto.patch). A file whose paths are only ever "
+        "printed goes in package.baked_path_allow, with the reason. See "
+        "src/cvcpkg/baked_paths.py." + libtool
     )
 
 
@@ -5009,6 +5090,8 @@ def pack_recipe(
         temp_prefixes=(ctx.prefix, ctx.build_prefix, ctx.host_prefix, ctx.install_dir),
         linkage_allow=ctx.recipe.linkage_allow,
         dep_prefixes=(ctx.prefix,),
+        scratch_dirs=(ctx.work_dir, ctx.tmp_dir),
+        baked_path_allow=ctx.recipe.baked_path_allow,
     )
 
     archive_path, sha256, size = create_archive(
@@ -5197,6 +5280,8 @@ def pack_from_prefix(
             recipe_dir=recipe.recipe_dir,
             temp_prefixes=(prefix,),
             linkage_allow=recipe.linkage_allow,
+            baked_path_allow=recipe.baked_path_allow,
+            check_build_dirs=False,
         )
         for src_file, rel in extra_licenses:
             target = staging / rel
