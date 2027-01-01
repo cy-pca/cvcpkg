@@ -36,9 +36,19 @@ if [ "$(uname -s)" = OpenBSD ]; then _extra+=(--disable-pkinit); fi
 # krb5 ships its configure inside the src/ subdirectory.
 cd "${CVC_SOURCE_DIR}/src"
 
+# No build directory may be compiled in: /tmp is world-writable, and cvc.3's
+# programs read krb5.conf (merged with /etc/krb5.conf), kdc.conf, kadm5.acl and
+# /etc/gss/mech's modules, and loaded plugins, from the job's
+# /tmp/cvcpkg-builder/.../install.  Configuration and state are the system's
+# (root-owned), and the package's own plugins, GSS modules and helpers are
+# found beside its libraries (relocatable-plugin-and-helper-dirs.patch).
+# make install writes nothing under these three.
 ./configure \
     ${_extra[@]+"${_extra[@]}"} \
     --prefix="${CVC_INSTALL_DIR}" \
+    --sysconfdir=/etc \
+    --localstatedir=/var \
+    --runstatedir=/run \
     --enable-shared \
     --disable-static \
     --disable-dependency-tracking \
@@ -50,6 +60,11 @@ cd "${CVC_SOURCE_DIR}/src"
 
 make -j "${CVC_JOBS}"
 make install
+
+# compile_et reads its awk scripts from share/et: find them beside the script.
+sed -i.bak 's|^DIR=.*$|DIR="$(cd "$(dirname "$0")/../share/et" \&\& pwd)"|' \
+    "${CVC_INSTALL_DIR}/bin/compile_et"
+rm -f "${CVC_INSTALL_DIR}/bin/compile_et.bak"
 
 # Ensure installed .pc/.cmake files are relocatable.  Without this the
 # krb5*.pc files kept the builder's temporary install dir as prefix=, so a

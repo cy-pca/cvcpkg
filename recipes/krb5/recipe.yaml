@@ -7,7 +7,15 @@ recipe:
   # kept build-machine paths (/tmp/cvcpkg-builder/...) in them, so pkg-config,
   # find_package or the -config script handed consumers dead -I/-L paths
   # (2026-10-13 scan of every published linux bundle).
-  cvc_revision: 3
+  # cvc.4: no build directory compiled in.  cvc.3's programs read krb5.conf
+  # (merged with /etc/krb5.conf), kdc.conf, kadm5.acl and the GSS mech config,
+  # loaded their plugins, and ran kdb5_util/kprop, from the job's
+  # /tmp/cvcpkg-builder/.../install, which any local user can create; its
+  # bin/ and sbin/ programs also kept that dir as RUNPATH.  Configuration and
+  # state are /etc, /var and /run; plugins, GSS modules and helpers are found
+  # beside the libraries (relocatable-plugin-and-helper-dirs.patch).  See
+  # docs/spikes/2027-01-baked-build-paths.md.
+  cvc_revision: 4
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -32,6 +40,8 @@ patches:
   # FreeBSD/OpenBSD: shlib.conf's `ld -Bshareable` gets -L/usr/lib (lld has no default
   # search path; "unable to find library -lm" linking libverto).
   - bsd-ldcombine-libpath.patch
+  # Plugin, KDB, GSS module and helper dirs relative to the loaded libraries.
+  - relocatable-plugin-and-helper-dirs.patch
 
 depends:
   build:

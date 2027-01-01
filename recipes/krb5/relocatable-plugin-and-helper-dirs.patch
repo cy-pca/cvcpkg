@@ -1,0 +1,495 @@
+Find krb5's own plugins, GSS modules and helpers beside its libraries.
+
+cvcpkg builds krb5 with --prefix set to the job's scratch install dir
+(/tmp/cvcpkg-builder/cvcpkg-job-krb5-<id>/.../install) and unpacks the bundle
+somewhere else.  Every directory configure derived from the prefix was
+compiled in: the plugin base dir (%{LIBDIR}/krb5/plugins), the KDB module dir,
+the old-style locate and authdata plugin dirs, the GSS mechanism library dir,
+the profile module dir, %{LIBDIR}/%{BINDIR}/%{SBINDIR}, and the kdb5_util and
+kprop that kadmind and kpropd run.  /tmp is world-writable, so any local user
+could create that directory and have a KDC, kadmind or any GSSAPI client load
+a plugin or run a program from it.
+
+k5_cvc_libdir() (util/support/path.c) returns the directory libkrb5support was
+loaded from (dladdr + realpath; "/usr/lib" if that fails), and every one of
+those defaults is now relative to it:
+
+- DEFAULT_PLUGIN_BASE_DIR is "%{LIBDIR}/krb5/plugins", and %{LIBDIR},
+  %{BINDIR}, %{SBINDIR} expand to <libdir>, <libdir>/../bin, <libdir>/../sbin.
+- The KDB modules are found in <plugin_base_dir>/kdb, the locate plugins in
+  <plugin_base_dir>/libkrb5 and the authdata plugins in
+  <plugin_base_dir>/authdata, so plugin_base_dir in krb5.conf moves them all.
+- A relative GSS mechanism library in /etc/gss/mech is <libdir>/gss/<lib>.
+- A relative profile module path is joined to <libdir>.
+- kadmind and kpropd run <libdir>/../sbin/kdb5_util and kprop unless -p/-K
+  name others.
+
+The configuration and state dirs are set by configure (build.sh):
+--sysconfdir=/etc, --localstatedir=/var, --runstatedir=/run.
+
+diff --git a/src/include/k5-platform.h b/src/include/k5-platform.h
+index 1124931..cd28944 100644
+--- a/src/include/k5-platform.h
++++ b/src/include/k5-platform.h
+@@ -1076,6 +1076,15 @@ long k5_path_join(const char *path1, const char *path2, char **path_out);
+ /* Return 1 if path is absolute, 0 if it is relative. */
+ int k5_path_isabs(const char *path);
+ 
++/*
++ * cvcpkg: the directory the krb5 libraries were loaded from, found from
++ * libkrb5support's own address, in a new string the caller frees.  The
++ * package is unpacked into an arbitrary prefix, so its plugin, GSS module and
++ * program directories are found under this one instead of the build's
++ * install dir.  "/usr/lib" if it cannot be determined.  Returns 0 or ENOMEM.
++ */
++long k5_cvc_libdir(char **path_out);
++
+ /*
+  * Localization macros.  If we have gettext, define _ appropriately for
+  * translating a string.  If we do not have gettext, define _ and
+diff --git a/src/include/osconf.hin b/src/include/osconf.hin
+index c24717b..3410dfa 100644
+--- a/src/include/osconf.hin
++++ b/src/include/osconf.hin
+@@ -58,7 +58,8 @@
+ #ifdef _WIN32
+ #define DEFAULT_PLUGIN_BASE_DIR "%{LIBDIR}\\plugins"
+ #else
+-#define DEFAULT_PLUGIN_BASE_DIR "@LIBDIR/krb5/plugins"
++/* cvcpkg: %{LIBDIR} is the directory the krb5 libraries were loaded from. */
++#define DEFAULT_PLUGIN_BASE_DIR "%{LIBDIR}/krb5/plugins"
+ #endif
+ 
+ #if defined(_WIN64)
+@@ -81,11 +82,7 @@
+ #define DEFAULT_KDC_PROFILE     KDC_DIR "/kdc.conf"
+ #define KDC_PROFILE_ENV         "KRB5_KDC_PROFILE"
+ 
+-#if TARGET_OS_MAC
+-#define DEFAULT_KDB_LIB_PATH    { KDB5_PLUGIN_BUNDLE_DIR, "@MODULEDIR/kdb", NULL }
+-#else
+-#define DEFAULT_KDB_LIB_PATH    { "@MODULEDIR/kdb", NULL }
+-#endif
++/* cvcpkg: the KDB modules are found under the context's plugin_base_dir. */
+ 
+ #define DEFAULT_KDC_ENCTYPE     ENCTYPE_AES256_CTS_HMAC_SHA1_96
+ #define KDCRCACHE               "dfl:krb5kdc_rcache"
+@@ -116,8 +113,8 @@
+ #define RCTMPDIR        "@KRB5RCTMPDIR" /* directory to store replay caches */
+ 
+ #define KRB5_PATH_TTY   "/dev/tty"
+-#define KRB5_PATH_LOGIN "@SBINDIR/login.krb5"
+-#define KRB5_PATH_RLOGIN "@BINDIR/rlogin"
++#define KRB5_PATH_LOGIN "/usr/sbin/login.krb5"
++#define KRB5_PATH_RLOGIN "/usr/bin/rlogin"
+ 
+ #define KRB5_ENV_CCNAME "KRB5CCNAME"
+ 
+@@ -127,8 +124,8 @@
+ 
+ #define KPROP_DEFAULT_FILE KDC_DIR "/replica_datatrans"
+ #define KPROPD_DEFAULT_FILE KDC_DIR "/from_master"
+-#define KPROPD_DEFAULT_KDB5_UTIL "@SBINDIR/kdb5_util"
+-#define KPROPD_DEFAULT_KPROP "@SBINDIR/kprop"
++/* cvcpkg: kadmind and kpropd run the kdb5_util and kprop in <libdir>/../sbin
++ * (see k5_cvc_libdir), not the build's SBINDIR. */
+ #define KPROPD_DEFAULT_KRB_DB DEFAULT_KDB_FILE
+ #define KPROPD_ACL_FILE KDC_DIR "/kpropd.acl"
+ 
+@@ -136,6 +133,7 @@
+  * GSS mechglue
+  */
+ #define MECH_CONF "@SYSCONFDIR/gss/mech"
+-#define MECH_LIB_PREFIX "@GSSMODULEDIR/"
++/* cvcpkg: relative mechanism libraries are found in <libdir>/gss (see
++ * k5_cvc_libdir), not in the build's GSSMODULEDIR. */
+ 
+ #endif /* KRB5_OSCONF__ */
+diff --git a/src/kadmin/server/ovsec_kadmd.c b/src/kadmin/server/ovsec_kadmd.c
+index b29a0f5..57a0096 100644
+--- a/src/kadmin/server/ovsec_kadmd.c
++++ b/src/kadmin/server/ovsec_kadmd.c
+@@ -68,8 +68,22 @@ int daemon(int, int);
+ gss_name_t gss_changepw_name = NULL, gss_oldchangepw_name = NULL;
+ void *global_server_handle;
+ int nofork = 0;
+-char *kdb5_util = KPROPD_DEFAULT_KDB5_UTIL;
+-char *kprop = KPROPD_DEFAULT_KPROP;
++char *kdb5_util = NULL;        /* cvcpkg: see cvc_sbin_path() */
++char *kprop = NULL;
++
++/* cvcpkg: <libdir>/../sbin/<name>, beside this package's libraries. */
++static char *
++cvc_sbin_path(const char *name)
++{
++    char *libdir, *path;
++
++    if (k5_cvc_libdir(&libdir) != 0)
++        return NULL;
++    if (asprintf(&path, "%s/../sbin/%s", libdir, name) < 0)
++        path = NULL;
++    free(libdir);
++    return path;
++}
+ char *dump_file = KPROP_DEFAULT_FILE;
+ char *kprop_port = NULL;
+ 
+@@ -438,6 +452,15 @@ main(int argc, char *argv[])
+     if (argc != 0)
+         usage();
+ 
++    if (kdb5_util == NULL)
++        kdb5_util = cvc_sbin_path("kdb5_util");
++    if (kprop == NULL)
++        kprop = cvc_sbin_path("kprop");
++    if (kdb5_util == NULL || kprop == NULL) {
++        fprintf(stderr, _("%s: out of memory\n"), progname);
++        exit(1);
++    }
++
+     ret = kadm5_init_krb5_context(&context);
+     if (ret) {
+         fprintf(stderr, _("%s: %s while initializing context, aborting\n"),
+diff --git a/src/kprop/kpropd.c b/src/kprop/kpropd.c
+index aa3c81e..bd3ff69 100644
+--- a/src/kprop/kpropd.c
++++ b/src/kprop/kpropd.c
+@@ -132,7 +132,21 @@ static char *realm = NULL;      /* Our realm */
+ static char *def_realm = NULL;  /* Ref pointer for default realm */
+ static char *file = KPROPD_DEFAULT_FILE;
+ static char *temp_file_name;
+-static char *kdb5_util = KPROPD_DEFAULT_KDB5_UTIL;
++static char *kdb5_util = NULL;        /* cvcpkg: see cvc_sbin_path() */
++
++/* cvcpkg: <libdir>/../sbin/<name>, beside this package's libraries. */
++static char *
++cvc_sbin_path(const char *name)
++{
++    char *libdir, *path;
++
++    if (k5_cvc_libdir(&libdir) != 0)
++        return NULL;
++    if (asprintf(&path, "%s/../sbin/%s", libdir, name) < 0)
++        path = NULL;
++    free(libdir);
++    return path;
++}
+ static char *kerb_database = NULL;
+ static char *acl_file_name = KPROPD_ACL_FILE;
+ 
+@@ -1124,6 +1138,13 @@ parse_args(int argc, char **argv)
+     if (optind != argc)
+         usage();
+ 
++    if (kdb5_util == NULL)
++        kdb5_util = cvc_sbin_path("kdb5_util");
++    if (kdb5_util == NULL) {
++        com_err(progname, ENOMEM, _("while finding kdb5_util"));
++        exit(1);
++    }
++
+     openlog("kpropd", LOG_PID | LOG_ODELAY, SYSLOG_CLASS);
+     if (!debug)
+         set_com_err_hook(kpropd_com_err_proc);
+diff --git a/src/lib/gssapi/mechglue/g_initialize.c b/src/lib/gssapi/mechglue/g_initialize.c
+index 22f6c61..a43dcfa 100644
+--- a/src/lib/gssapi/mechglue/g_initialize.c
++++ b/src/lib/gssapi/mechglue/g_initialize.c
+@@ -1495,7 +1495,8 @@ addConfigEntry(const char *oidStr, const char *oid, const char *sharedLib,
+ #if defined(_WIN32)
+ 	const char *sharedPath;
+ #else
+-	char sharedPath[sizeof (MECH_LIB_PREFIX) + BUFSIZ];
++	char sharedPath[PATH_MAX + BUFSIZ];
++	char *libdir;
+ #endif
+ 	char *tmpStr;
+ 	gss_OID mechOid;
+@@ -1536,9 +1537,16 @@ addConfigEntry(const char *oidStr, const char *oid, const char *sharedLib,
+ #else
+ 	if (sharedLib[0] == '/')
+ 		snprintf(sharedPath, sizeof(sharedPath), "%s", sharedLib);
+-	else
+-		snprintf(sharedPath, sizeof(sharedPath), "%s%s",
+-			 MECH_LIB_PREFIX, sharedLib);
++	else {
++		/* cvcpkg: <libdir>/gss/, found at run time (k5_cvc_libdir). */
++		if (k5_cvc_libdir(&libdir) != 0) {
++			generic_gss_release_oid(&minor, &mechOid);
++			return;
++		}
++		snprintf(sharedPath, sizeof(sharedPath), "%s/gss/%s",
++			 libdir, sharedLib);
++		free(libdir);
++	}
+ #endif
+ 	/*
+ 	 * are we creating a new mechanism entry or
+diff --git a/src/lib/kdb/kdb5.c b/src/lib/kdb/kdb5.c
+index 415ae64..9f34da8 100644
+--- a/src/lib/kdb/kdb5.c
++++ b/src/lib/kdb/kdb5.c
+@@ -392,8 +392,6 @@ cleanup:
+ 
+ #else /* KDB5_STATIC_LINK*/
+ 
+-static char *db_dl_location[] = DEFAULT_KDB_LIB_PATH;
+-#define db_dl_n_locations (sizeof(db_dl_location) / sizeof(db_dl_location[0]))
+ 
+ static krb5_error_code
+ kdb_load_library(krb5_context kcontext, char *lib_name, db_library *lib)
+@@ -412,6 +410,7 @@ kdb_load_library(krb5_context kcontext, char *lib_name, db_library *lib)
+     const char *filebases[2];
+     char **profpath = NULL;
+     char **path = NULL;
++    char *kdbdir = NULL;
+ 
+     filebases[0] = lib_name;
+     filebases[1] = NULL;
+@@ -432,14 +431,19 @@ kdb_load_library(krb5_context kcontext, char *lib_name, db_library *lib)
+         while (profpath[ndx] != NULL)
+             ndx++;
+ 
+-    path = calloc(ndx + db_dl_n_locations, sizeof (char *));
++    /* cvcpkg: the default KDB module directory is <plugin_base_dir>/kdb,
++     * found at run time (DEFAULT_PLUGIN_BASE_DIR), not the build's MODULEDIR. */
++    status = k5_path_join(kcontext->plugin_base_dir, "kdb", &kdbdir);
++    if (status)
++        goto clean_n_exit;
++    path = calloc(ndx + 2, sizeof (char *));
+     if (path == NULL) {
+         status = ENOMEM;
+         goto clean_n_exit;
+     }
+     if (ndx)
+         memcpy(path, profpath, ndx * sizeof(profpath[0]));
+-    memcpy(path + ndx, db_dl_location, db_dl_n_locations * sizeof(char *));
++    path[ndx] = kdbdir;
+     status = 0;
+ 
+     if ((status = krb5int_open_plugin_dirs ((const char **) path,
+@@ -484,6 +488,7 @@ clean_n_exit:
+     /* Both of these DTRT with NULL.  */
+     profile_free_list(profpath);
+     free(path);
++    free(kdbdir);
+     if (status && *lib) {
+         if (PLUGIN_DIR_OPEN((&(*lib)->dl_dir_handle)))
+             krb5int_close_plugin_dirs (&(*lib)->dl_dir_handle);
+diff --git a/src/lib/krb5/krb/authdata.c b/src/lib/krb5/krb/authdata.c
+index a9023b0..330281b 100644
+--- a/src/lib/krb5/krb/authdata.c
++++ b/src/lib/krb5/krb/authdata.c
+@@ -33,13 +33,6 @@
+ 
+ #define IS_PRIMARY_INSTANCE(_module) ((_module)->client_req_init != NULL)
+ 
+-static const char *objdirs[] = {
+-#if TARGET_OS_MAC
+-    KRB5_AUTHDATA_PLUGIN_BUNDLE_DIR,
+-#endif
+-    LIBDIR "/krb5/plugins/authdata",
+-    NULL
+-}; /* should be a list */
+ 
+ /* Internal authdata systems */
+ static krb5plugin_authdata_client_ftable_v0 *authdata_systems[] = {
+@@ -380,9 +373,16 @@ krb5_authdata_context_init(krb5_context kcontext,
+     int internal_count = 0;
+     struct plugin_dir_handle plugins;
+     krb5_error_code code;
++    /* cvcpkg: <plugin_base_dir>/authdata, not the build's LIBDIR. */
++    const char *objdirs[2] = { NULL, NULL };
++    char *objdir = NULL;
+ 
+     *pcontext = NULL;
+     memset(&plugins, 0, sizeof(plugins));
++    code = k5_path_join(kcontext->plugin_base_dir, "authdata", &objdir);
++    if (code != 0)
++        return code;
++    objdirs[0] = objdir;
+ 
+     n_modules = 0;
+     for (n_tables = 0; authdata_systems[n_tables] != NULL; n_tables++) {
+@@ -435,6 +435,7 @@ krb5_authdata_context_init(krb5_context kcontext,
+     context->plugins = plugins;
+ 
+ cleanup:
++    free(objdir);
+     if (tables != NULL)
+         krb5int_free_plugin_dir_data(tables);
+ 
+diff --git a/src/lib/krb5/os/expand_path.c b/src/lib/krb5/os/expand_path.c
+index 5cbccf0..0f27678 100644
+--- a/src/lib/krb5/os/expand_path.c
++++ b/src/lib/krb5/os/expand_path.c
+@@ -264,15 +264,6 @@ expand_csidl(krb5_context context, PTYPE folder, const char *postfix,
+ #else /* not _WIN32 */
+ #include <pwd.h>
+ 
+-static krb5_error_code
+-expand_path(krb5_context context, PTYPE param, const char *postfix, char **ret)
+-{
+-    *ret = strdup(postfix);
+-    if (*ret == NULL)
+-        return ENOMEM;
+-    return 0;
+-}
+-
+ static krb5_error_code
+ expand_temp_folder(krb5_context context, PTYPE param, const char *postfix,
+                    char **ret)
+@@ -342,6 +333,30 @@ expand_extra_token(krb5_context context, const char *value, char **ret)
+  *
+  * The expansion of a %{null} token is always the empty string.
+  */
++#ifndef _WIN32
++/*
++ * cvcpkg: expand %{LIBDIR}, %{BINDIR} and %{SBINDIR} relative to the directory
++ * the krb5 libraries were loaded from (postfix "", "/../bin", "/../sbin").
++ */
++static krb5_error_code
++expand_cvc_dir(krb5_context context, PTYPE param, const char *postfix,
++               char **ret)
++{
++    char *libdir;
++
++    *ret = NULL;
++    if (k5_cvc_libdir(&libdir) != 0)
++        return ENOMEM;
++    if (asprintf(ret, "%s%s", libdir, postfix) < 0) {
++        *ret = NULL;
++        free(libdir);
++        return ENOMEM;
++    }
++    free(libdir);
++    return 0;
++}
++#endif
++
+ static krb5_error_code
+ expand_null(krb5_context context, PTYPE param, const char *postfix, char **ret)
+ {
+@@ -379,9 +394,9 @@ static const struct {
+     {"SBINDIR", 0, NULL, expand_bin_dir},
+     {"euid", 0, NULL, expand_userid},
+ #else
+-    {"LIBDIR", 0, LIBDIR, expand_path},
+-    {"BINDIR", 0, BINDIR, expand_path},
+-    {"SBINDIR", 0, SBINDIR, expand_path},
++    {"LIBDIR", 0, "", expand_cvc_dir},
++    {"BINDIR", 0, "/../bin", expand_cvc_dir},
++    {"SBINDIR", 0, "/../sbin", expand_cvc_dir},
+     {"euid", 0, NULL, expand_euid},
+     {"username", 0, NULL, expand_username},
+ #endif
+diff --git a/src/lib/krb5/os/locate_kdc.c b/src/lib/krb5/os/locate_kdc.c
+index edca5ac..6c48831 100644
+--- a/src/lib/krb5/os/locate_kdc.c
++++ b/src/lib/krb5/os/locate_kdc.c
+@@ -347,13 +347,6 @@ cleanup:
+ 
+ #include <krb5/locate_plugin.h>
+ 
+-#if TARGET_OS_MAC
+-static const char *objdirs[] = { KRB5_PLUGIN_BUNDLE_DIR,
+-                                 LIBDIR "/krb5/plugins/libkrb5",
+-                                 NULL }; /* should be a list */
+-#else
+-static const char *objdirs[] = { LIBDIR "/krb5/plugins/libkrb5", NULL };
+-#endif
+ 
+ struct module_callback_data {
+     int out_of_mem;
+@@ -402,9 +395,16 @@ module_locate_server(krb5_context ctx, const krb5_data *realm,
+     Tprintf("in module_locate_server\n");
+     cbdata.list = serverlist;
+     if (!PLUGIN_DIR_OPEN(&ctx->libkrb5_plugins)) {
++        /* cvcpkg: <plugin_base_dir>/libkrb5, not the build's LIBDIR. */
++        const char *objdirs[2] = { NULL, NULL };
++        char *dir;
+ 
++        if (k5_path_join(ctx->plugin_base_dir, "libkrb5", &dir) != 0)
++            return KRB5_PLUGIN_NO_HANDLE;
++        objdirs[0] = dir;
+         code = krb5int_open_plugin_dirs(objdirs, NULL, &ctx->libkrb5_plugins,
+                                         &ctx->err);
++        free(dir);
+         if (code)
+             return KRB5_PLUGIN_NO_HANDLE;
+     }
+diff --git a/src/util/profile/prof_init.c b/src/util/profile/prof_init.c
+index cc92248..ba8fceb 100644
+--- a/src/util/profile/prof_init.c
++++ b/src/util/profile/prof_init.c
+@@ -77,8 +77,17 @@ parse_modspec(const char *modspec, char **ret_path, char **ret_residual)
+     memcpy(path, modspec, p - modspec);
+     path[p - modspec] = '\0';
+ 
+-    /* Compose the path with LIBDIR if it's not absolute. */
+-    ret = k5_path_join(LIBDIR, path, &fullpath);
++    /* Compose the path with LIBDIR if it's not absolute.  cvcpkg: the
++     * directory the krb5 libraries were loaded from, not the build's. */
++    {
++        char *libdir;
++
++        ret = k5_cvc_libdir(&libdir);
++        if (ret == 0) {
++            ret = k5_path_join(libdir, path, &fullpath);
++            free(libdir);
++        }
++    }
+     free(path);
+     if (ret)
+         return ret;
+diff --git a/src/util/support/libkrb5support-fixed.exports b/src/util/support/libkrb5support-fixed.exports
+index 0158024..0d65792 100644
+--- a/src/util/support/libkrb5support-fixed.exports
++++ b/src/util/support/libkrb5support-fixed.exports
+@@ -60,6 +60,7 @@ k5_os_mutex_unlock
+ k5_once
+ k5_path_isabs
+ k5_path_join
++k5_cvc_libdir
+ k5_path_split
+ k5_siphash24
+ k5_strerror_r
+diff --git a/src/util/support/path.c b/src/util/support/path.c
+index 7a051ab..cda76df 100644
+--- a/src/util/support/path.c
++++ b/src/util/support/path.c
+@@ -25,6 +25,10 @@
+  */
+ 
+ #include <k5-platform.h>
++#ifndef _WIN32
++#include <dlfcn.h>
++#include <limits.h>
++#endif
+ 
+ /* For testing purposes, use a different symbol for Windows path semantics. */
+ #ifdef _WIN32
+@@ -159,3 +163,23 @@ k5_path_isabs(const char *path)
+     return (*path == '/');
+ #endif
+ }
++
++#ifndef _WIN32
++long
++k5_cvc_libdir(char **path_out)
++{
++    Dl_info info;
++    char real[PATH_MAX], *slash;
++
++    *path_out = NULL;
++    if (dladdr((void *)&k5_cvc_libdir, &info) != 0 && info.dli_fname != NULL &&
++        realpath(info.dli_fname, real) != NULL &&
++        (slash = strrchr(real, '/')) != NULL && slash != real) {
++        *slash = '\0';
++        *path_out = strdup(real);
++    } else {
++        *path_out = strdup("/usr/lib");
++    }
++    return (*path_out == NULL) ? ENOMEM : 0;
++}
++#endif
