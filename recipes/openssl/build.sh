@@ -92,11 +92,33 @@ OPENSSLDIR=/etc/ssl
     ${OPENSSL_OPTS[@]+"${OPENSSL_OPTS[@]}"} \
     no-tests
 
-make -j "${CVC_JOBS}"
+# MODULESDIR and ENGINESDIR are compiled into libcrypto as the fallback for the
+# directories beside it (modules-dir-beside-libcrypto.patch), and as the only
+# ones a static libcrypto knows.  Left to Configure they are
+# ${CVC_INSTALL_DIR}/lib/{ossl-modules,engines-3}: this job's
+# /tmp/cvcpkg-builder/... tree, which any local user can create and fill with
+# a provider every consumer of a static libcrypto would load.  Compile in the
+# system's root-owned directories instead.  They are only passed to the build:
+# install_sw, without them, still installs into ${CVC_INSTALL_DIR}/lib.
+make -j "${CVC_JOBS}" MODULESDIR=/usr/lib/ossl-modules ENGINESDIR=/usr/lib/engines-3
 # install_sw = libraries, headers, binaries only; no ssl dirs / no cert stubs.
 # We deliberately omit install_ssldirs: we are not providing CA certificates
 # and do not want to create or own /etc/ssl entries.
 make install_sw
+
+# c_rehash puts "$prefix/bin" first on PATH and runs the openssl it finds
+# there.  $prefix was ${CVC_INSTALL_DIR}, so on every machine c_rehash (often
+# run as root over a CA directory) ran /tmp/cvcpkg-builder/.../bin/openssl if
+# anyone had created it.  Find the prefix from the script's own location, as
+# build.ps1 does for c_rehash.pl.
+_rehash="${CVC_INSTALL_DIR}/bin/c_rehash"
+if [[ "$(grep -c '^my \$prefix = "[^"]*";$' "${_rehash}")" != 1 ]]; then
+    echo "openssl build.sh: bin/c_rehash does not have exactly one 'my \$prefix = \"...\";' line" >&2
+    exit 1
+fi
+sed -i.bak 's|^my \$prefix = "[^"]*";$|use FindBin (); my $prefix = "$FindBin::RealBin/..";|' "${_rehash}"
+rm -f "${_rehash}.bak"
+unset _rehash
 
 # Linux and FreeBSD run paths. Configure links nothing with an RPATH:
 # bin/openssl would load the HOST's libssl.so.3/libcrypto.so.3 (any distro with
@@ -201,3 +223,14 @@ esac
 
 # Ensure installed .pc/.cmake files are relocatable.
 cvc_rewrite_install_paths
+
+# libcrypto's module and engine dirs and c_rehash's prefix named this job's
+# install dir (above); fail here if one still does.  The pack gate checks every
+# file.  (Not libcrypto as a whole: a macOS dylib's install name is the install
+# dir until cvcpkg's packager rewrites it.)
+if grep -l -F "${CVC_INSTALL_DIR}" "${CVC_INSTALL_DIR}/bin/c_rehash" \
+    || grep -l -a -F -e "${CVC_INSTALL_DIR}/lib/ossl-modules" -e "${CVC_INSTALL_DIR}/lib/engines-3" \
+        "${CVC_INSTALL_DIR}"/lib/libcrypto.*; then
+    echo "openssl build.sh: the files above still name ${CVC_INSTALL_DIR}" >&2
+    exit 1
+fi
