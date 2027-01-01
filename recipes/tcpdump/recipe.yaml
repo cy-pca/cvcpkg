@@ -1,0 +1,161 @@
+schema_version: 1
+recipe:
+  name: tcpdump
+  upstream_version: "4.99.7"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://www.tcpdump.org/
+  # As Fedora's tcpdump 4.99.7 package states it; tcpdump's own tree has a
+  # notice of each kind (see tcpdump-src's recipe for which files).  Every
+  # printer is compiled into bin/tcpdump, so the binary carries all of them.
+  # Only upstream's LICENSE ships, in share/licenses/tcpdump/, as in Fedora's
+  # package: a three-clause text headed "License: BSD", with no copyright
+  # line.  The copyright notices that the advertising-clause, CMU and ISC
+  # terms ask a binary distribution to reproduce are in the source files'
+  # headers only (some 150 different texts across about 240 files), which are
+  # not collected here; the tcpdump-src package carries them unmodified in
+  # src/tcpdump-src/.
+  license: BSD-2-Clause AND BSD-3-Clause AND BSD-4-Clause AND BSD-4-Clause-UC AND ISC AND NTP
+  tags: [networking, tools, capture]
+  description: >-
+    tcpdump 4.99.7, the Tcpdump Group's command-line packet analyzer: it
+    captures from network interfaces through libpcap (Linux PF_PACKET,
+    including the "any" device, usbmon and netfilter NFLOG/NFQUEUE) or reads
+    pcap and pcapng savefiles, selects packets with BPF filter expressions,
+    decodes some hundreds of protocols (Ethernet, 802.1Q, ARP, IPv4/IPv6, TCP,
+    UDP, ICMP, DNS, NTP, BGP, OSPF, VRRP, CARP, LLDP, ...), and writes
+    savefiles (-w, with -C/-G/-W rotation).  Ships bin/tcpdump and tcpdump(1).
+    Built against this prefix's libpcap, without libcrypto (so no ESP
+    decryption with -E and no TCP-MD5 signature check with -M), libsmi or
+    libcap-ng.
+
+source:
+  # Built from the source package tcpdump-src, which pins the upstream tarball
+  # (https://www.tcpdump.org/release/tcpdump-4.99.7.tar.xz, PGP-verified).
+  type: package
+  package: tcpdump-src
+
+patches: []
+
+depends:
+  build:
+    - name: tcpdump-src
+      version: "==4.99.7"
+    # configure reads libpcap's flags from the deps prefix's libpcap.pc.
+    - pkg-config
+  runtime:
+    # libpcap.so.1, found through $ORIGIN/../lib.  1.11 is the series it was
+    # built and tested against, and configure enables tcpdump's options by
+    # what that libpcap has; a later 1.x keeps the libpcap.so.1 ABI, and
+    # test.sh accepts the same range (1.11 or a later 1.x).
+    - name: libpcap
+      version: "^1.11"
+  host_tools: []
+
+# Linux only, as libpcap: that is what the Ubuntu 24.04 lab containers need,
+# and what was built and tested.  macOS and the BSDs ship tcpdump and libpcap
+# in their base systems, the libpcap recipe builds for no other platform,
+# Windows captures through Npcap (tcpdump has no maintained Windows port), and
+# wasm/wasi/cosmo have no packet capture, so none of those is built here.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/tcpdump
+    - share/man/man1/tcpdump.1
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Why 4.99.7"
+    description: >-
+      The latest stable release (2026-09-21), from the maintained 4.99
+      branch; www.tcpdump.org/release/ has no 4.100 or 5.x. Ubuntu 24.04's apt
+      tcpdump is 4.99.4 (4.99.4-3ubuntu4.24.04.1) on libpcap 1.10.4, a series
+      the Tcpdump Group stopped maintaining in November 2026. 4.99.5 to 4.99.7
+      fix undefined behaviour on a too-short BGP packet, validate ISAKMP item
+      lengths, fix a race when a signal arrives during shutdown, and decode
+      the TCP AE (AccECN) flag, BIG TCP and more of MPTCP; 4.99.6 adds -g
+      (IPv4 verbose output on one line) and unit suffixes for -C.
+  - title: "libpcap, and what is left out"
+    description: >-
+      tcpdump links this prefix's libpcap.so.1 and finds it through the run
+      path $ORIGIN/../lib wherever the prefix is unpacked (/usr/local,
+      /opt/cvc, ...). configure reads libpcap's flags with pkg-config, which
+      build.sh lets see only the deps prefix's modules, and its search for a
+      libpcap build tree beside the source is off. It is built without
+      libcrypto (OpenSSL): it still prints ESP, AH and TCP-MD5 option headers,
+      but has no -E (ESP decryption) or -M (TCP-MD5 signature check), which
+      Ubuntu's apt tcpdump has; openssl is in the catalog, so a later
+      revision could add it as socat does. Also without libsmi (no -m to load
+      MIBs; SNMP OIDs outside tcpdump's small built-in table print
+      numerically) and libcap-ng, and without upstream's possibly-buggy SMB
+      printer (its default). No
+      --with-user: tcpdump runs as whoever starts it (Debian's build drops to
+      a "tcpdump" account a container does not have); -Z USER drops
+      privileges after opening the device. build.sh fails if configure took
+      any of these libraries, or if a libpcap API probe (pcap_create,
+      pcap_set_tstamp_type, pcap_set_immediate_mode, ...) failed to link,
+      which would quietly drop -j, -Q, --immediate-mode and
+      --time-stamp-precision.
+  - title: "Capturing"
+    description: >-
+      A live capture needs root or CAP_NET_RAW, as in a container's root
+      shell. The bundle carries no file capabilities, and giving bin/tcpdump
+      some (setcap) or the setuid bit is not a way around that here: such a
+      program runs in glibc's secure-execution mode, which does not follow a
+      $ORIGIN run path into a non-system directory, so it would not find
+      libpcap.so.1.
+  - title: "Release and Debug"
+    description: >-
+      Release compiles with -O2 and strips the debug information (symbols
+      kept); Debug compiles with -O0 -g. build.sh fails if bin/tcpdump's
+      debug information does not match the config. make install's second copy
+      of the program, bin/tcpdump.4.99.7, is deleted, as Debian, Ubuntu and
+      Fedora do. A static build links libpcap.a and needs no libpcap.so.1.
+  - title: "What test.sh runs"
+    description: >-
+      From a copy of the install tree and the prefix's libpcap moved to
+      another directory, with LD_LIBRARY_PATH cleared: tcpdump --version
+      reports 4.99.7 on libpcap 1.11 or a later 1.x and no crypto or SMI
+      library, its usage lists -j, -Q, --immediate-mode and
+      --time-stamp-precision but not -E, -M or -m, and ldd resolves
+      libpcap.so.1 to the moved copy (a static build must link none, and
+      which one it is must match the deps prefix's libpcap). test.sh writes
+      a pcap savefile of Ethernet frames with correct checksums (a DNS query,
+      a TCP SYN, an ICMP echo request, IPv6 NTP, an ARP request, a VLAN 100
+      DNS query, a VRRPv2 and a CARP advertisement) and checks tcpdump -r's
+      exact decode of each; -T carp; -vv, which must find every checksum
+      correct, and report each as bad in a second savefile where one
+      checksum per frame (IPv4 header, ICMP, UDP, UDP over IPv6, TCP, VRRP,
+      CARP) is broken; -e (the 802.1Q tag); -X, whose hex and ASCII dump of
+      the DNS query must match row for row; thirteen BPF filters, each of
+      which must select exactly the expected frames; -d, which must print
+      the program for that filter; and the refusal of a malformed filter.
+      tcpdump -w writes a filtered savefile that must hold the selected
+      records byte for byte, and passes one through a pipe to tcpdump -r;
+      -D lists the "any" device. Where the test may capture (root or
+      CAP_NET_RAW) and lo is up, it also captures a UDP datagram it sends to
+      127.0.0.1 and reads it back; otherwise that step says why it was
+      skipped. Each check compares against what only a working feature
+      prints, so it fails when that feature is broken.
+  - title: "Where it was built"
+    description: >-
+      Built, tested and packed locally on Ubuntu 24.04 x86_64 (glibc 2.39,
+      GCC 13.3) in three configs (release and debug shared, release static),
+      against libpcap 1.11.1+cvc.1 built from its recipe (not yet in the
+      catalog) and the catalog's pkg-config 3.0.4+cvc.3, with
+      CVCPKG_GLIBC_FLOOR=2.39: glibc 2.38+ headers bind strtol, sscanf and
+      friends to __isoc23_* symbols (GLIBC_2.38), which the fleet's glibc
+      2.35 does not do. The relocation check passed, and the release bundle
+      unpacked beside libpcap's at two other paths ran from each with a
+      clean environment. The live-capture step is skipped in those builds
+      (no CAP_NET_RAW); it was run, and passed, by running test.sh in an
+      unprivileged network namespace (unshare -rn, with its lo brought up).
+      Nothing in the build is arch-specific; arm64 was not built here.

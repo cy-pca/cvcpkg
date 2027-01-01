@@ -1,0 +1,211 @@
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -36,14 +36,14 @@
+ COMPATINCLUDES="$(BUILDDIR)/@COMPATINCLUDES@"
+ 
+ PATHS= -DSSHDIR=\"$(sysconfdir)\" \
+-	-D_PATH_SSH_PROGRAM=\"$(SSH_PROGRAM)\" \
+-	-D_PATH_SSH_ASKPASS_DEFAULT=\"$(ASKPASS_PROGRAM)\" \
++	-D_PATH_SSH_PROGRAM_CONFIGURED=\"$(SSH_PROGRAM)\" \
++	-D_PATH_SSH_ASKPASS_DEFAULT_CONFIGURED=\"$(ASKPASS_PROGRAM)\" \
+ 	-D_PATH_SFTP_SERVER=\"$(SFTP_SERVER)\" \
+-	-D_PATH_SSH_KEY_SIGN=\"$(SSH_KEYSIGN)\" \
+-	-D_PATH_SSHD_SESSION=\"$(SSHD_SESSION)\" \
+-	-D_PATH_SSHD_AUTH=\"$(SSHD_AUTH)\" \
+-	-D_PATH_SSH_PKCS11_HELPER=\"$(SSH_PKCS11_HELPER)\" \
+-	-D_PATH_SSH_SK_HELPER=\"$(SSH_SK_HELPER)\" \
++	-D_PATH_SSH_KEY_SIGN_CONFIGURED=\"$(SSH_KEYSIGN)\" \
++	-D_PATH_SSHD_SESSION_CONFIGURED=\"$(SSHD_SESSION)\" \
++	-D_PATH_SSHD_AUTH_CONFIGURED=\"$(SSHD_AUTH)\" \
++	-D_PATH_SSH_PKCS11_HELPER_CONFIGURED=\"$(SSH_PKCS11_HELPER)\" \
++	-D_PATH_SSH_SK_HELPER_CONFIGURED=\"$(SSH_SK_HELPER)\" \
+ 	-D_PATH_SSH_PIDDIR=\"$(piddir)\" \
+ 	-D_PATH_PRIVSEP_CHROOT_DIR=\"$(PRIVSEP_PATH)\"
+ 
+--- a/misc.c
++++ b/misc.c
+@@ -60,6 +60,7 @@
+ 
+ #include "xmalloc.h"
+ #include "misc.h"
++#include "pathnames.h"
+ #include "log.h"
+ #include "ssh.h"
+ #include "sshbuf.h"
+@@ -3227,3 +3228,57 @@
+ 
+ 	return NULL;
+ }
++
++#ifdef __linux__
++/*
++ * cvcpkg: <prefix>/<rel>, where <prefix> is the parent of the directory that
++ * holds this executable (see pathnames.h), or the configured path when
++ * /proc/self/exe cannot be read.  Each result is computed once and kept, so
++ * callers may keep the pointer and never free it.
++ */
++char *
++cvc_path_beside_exe(const char *rel, const char *configured)
++{
++	static struct {
++		const char *rel;
++		char *path;
++	} cache[16];
++	static char prefix[PATH_MAX];
++	static int have_prefix = -1;
++	char exe[PATH_MAX], *cp, *path;
++	ssize_t len;
++	size_t i;
++
++	for (i = 0; i < sizeof(cache) / sizeof(cache[0]) &&
++	    cache[i].rel != NULL; i++) {
++		if (strcmp(cache[i].rel, rel) == 0)
++			return cache[i].path;
++	}
++	if (have_prefix == -1) {
++		have_prefix = 0;
++		len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
++		if (len > 0 && (size_t)len < sizeof(exe) - 1 && exe[0] == '/') {
++			exe[len] = '\0';
++			/* Drop the file name, then its directory (bin, sbin, libexec). */
++			if ((cp = strrchr(exe, '/')) != NULL) {
++				*cp = '\0';
++				if ((cp = strrchr(exe, '/')) != NULL) {
++					*cp = '\0';
++					if (strlcpy(prefix, exe, sizeof(prefix)) <
++					    sizeof(prefix))
++						have_prefix = 1;
++				}
++			}
++		}
++	}
++	if (have_prefix)
++		xasprintf(&path, "%s/%s", prefix, rel);
++	else
++		path = xstrdup(configured);
++	if (i < sizeof(cache) / sizeof(cache[0])) {
++		cache[i].rel = rel;
++		cache[i].path = path;
++	}
++	return path;
++}
++#endif /* __linux__ */
+--- a/pathnames.h
++++ b/pathnames.h
+@@ -23,6 +23,25 @@
+ #endif
+ 
+ /*
++ * cvcpkg: the programs OpenSSH starts from its own package -- sshd-session and
++ * sshd-auth (sshd), ssh-keysign, ssh-pkcs11-helper, ssh-sk-helper and
++ * ssh-askpass, and the ssh that scp and sftp run -- are found beside the
++ * running executable, not at the absolute path configure built in (the
++ * Makefile's _PATH_*_CONFIGURED).  The package is installed at any prefix, and
++ * a built-in path into the directory it was built in (under /tmp) could be
++ * created by another user.  On Linux the prefix is the parent of the directory
++ * holding /proc/self/exe (bin/, sbin/ and libexec/ are all one level below
++ * it); elsewhere, or when /proc/self/exe cannot be read, the configured path
++ * is used.  The config files stay at SSHDIR.
++ */
++#ifdef __linux__
++char	*cvc_path_beside_exe(const char *, const char *);
++# define CVC_PATH_BESIDE_EXE(rel, configured)	cvc_path_beside_exe(rel, configured)
++#else
++# define CVC_PATH_BESIDE_EXE(rel, configured)	(configured)
++#endif
++
++/*
+  * System-wide file containing host keys of known hosts.  This file should be
+  * world-readable.
+  */
+@@ -42,17 +61,23 @@
+ #define _PATH_HOST_MLDSA44_ED25519_KEY_FILE SSHDIR "/ssh_host_mldsa44_ed25519_key"
+ #define _PATH_DH_MODULI			SSHDIR "/moduli"
+ 
+-#ifndef _PATH_SSH_PROGRAM
+-#define _PATH_SSH_PROGRAM		"/usr/bin/ssh"
++#ifndef _PATH_SSH_PROGRAM_CONFIGURED
++#define _PATH_SSH_PROGRAM_CONFIGURED	"/usr/bin/ssh"
+ #endif
++#define _PATH_SSH_PROGRAM \
++	CVC_PATH_BESIDE_EXE("bin/ssh", _PATH_SSH_PROGRAM_CONFIGURED)
+ 
+ /* Binary paths for the sshd components */
+-#ifndef _PATH_SSHD_SESSION
+-#define _PATH_SSHD_SESSION		"/usr/libexec/sshd-session"
++#ifndef _PATH_SSHD_SESSION_CONFIGURED
++#define _PATH_SSHD_SESSION_CONFIGURED	"/usr/libexec/sshd-session"
+ #endif
+-#ifndef _PATH_SSHD_AUTH
+-#define _PATH_SSHD_AUTH			"/usr/libexec/sshd-auth"
++#define _PATH_SSHD_SESSION \
++	CVC_PATH_BESIDE_EXE("libexec/sshd-session", _PATH_SSHD_SESSION_CONFIGURED)
++#ifndef _PATH_SSHD_AUTH_CONFIGURED
++#define _PATH_SSHD_AUTH_CONFIGURED	"/usr/libexec/sshd-auth"
+ #endif
++#define _PATH_SSHD_AUTH \
++	CVC_PATH_BESIDE_EXE("libexec/sshd-auth", _PATH_SSHD_AUTH_CONFIGURED)
+ 
+ /*
+  * The process id of the daemon listening for connections is saved here to
+@@ -133,24 +158,32 @@
+ /*
+  * Default location of askpass
+  */
+-#ifndef _PATH_SSH_ASKPASS_DEFAULT
+-#define _PATH_SSH_ASKPASS_DEFAULT	"/usr/X11R6/bin/ssh-askpass"
++#ifndef _PATH_SSH_ASKPASS_DEFAULT_CONFIGURED
++#define _PATH_SSH_ASKPASS_DEFAULT_CONFIGURED	"/usr/X11R6/bin/ssh-askpass"
+ #endif
++#define _PATH_SSH_ASKPASS_DEFAULT \
++	CVC_PATH_BESIDE_EXE("libexec/ssh-askpass", _PATH_SSH_ASKPASS_DEFAULT_CONFIGURED)
+ 
+ /* Location of ssh-keysign for hostbased authentication */
+-#ifndef _PATH_SSH_KEY_SIGN
+-#define _PATH_SSH_KEY_SIGN		"/usr/libexec/ssh-keysign"
++#ifndef _PATH_SSH_KEY_SIGN_CONFIGURED
++#define _PATH_SSH_KEY_SIGN_CONFIGURED	"/usr/libexec/ssh-keysign"
+ #endif
++#define _PATH_SSH_KEY_SIGN \
++	CVC_PATH_BESIDE_EXE("libexec/ssh-keysign", _PATH_SSH_KEY_SIGN_CONFIGURED)
+ 
+ /* Location of ssh-pkcs11-helper to support keys in tokens */
+-#ifndef _PATH_SSH_PKCS11_HELPER
+-#define _PATH_SSH_PKCS11_HELPER		"/usr/libexec/ssh-pkcs11-helper"
++#ifndef _PATH_SSH_PKCS11_HELPER_CONFIGURED
++#define _PATH_SSH_PKCS11_HELPER_CONFIGURED	"/usr/libexec/ssh-pkcs11-helper"
+ #endif
++#define _PATH_SSH_PKCS11_HELPER \
++	CVC_PATH_BESIDE_EXE("libexec/ssh-pkcs11-helper", _PATH_SSH_PKCS11_HELPER_CONFIGURED)
+ 
+ /* Location of ssh-sk-helper to support keys in security keys */
+-#ifndef _PATH_SSH_SK_HELPER
+-#define _PATH_SSH_SK_HELPER		"/usr/libexec/ssh-sk-helper"
++#ifndef _PATH_SSH_SK_HELPER_CONFIGURED
++#define _PATH_SSH_SK_HELPER_CONFIGURED	"/usr/libexec/ssh-sk-helper"
+ #endif
++#define _PATH_SSH_SK_HELPER \
++	CVC_PATH_BESIDE_EXE("libexec/ssh-sk-helper", _PATH_SSH_SK_HELPER_CONFIGURED)
+ 
+ /* xauth for X11 forwarding */
+ #ifndef _PATH_XAUTH
+--- a/scp.c
++++ b/scp.c
+@@ -153,7 +153,7 @@
+ int sshport = -1;
+ 
+ /* This is the program to execute for the secure connection. ("ssh" or -S) */
+-char *ssh_program = _PATH_SSH_PROGRAM;
++char *ssh_program = NULL;	/* cvcpkg: _PATH_SSH_PROGRAM, set in main() */
+ 
+ /* This is used to store the pid of ssh_program */
+ pid_t do_cmd_pid = -1;
+@@ -478,6 +478,8 @@
+ 	memset(&args, '\0', sizeof(args));
+ 	memset(&remote_remote_args, '\0', sizeof(remote_remote_args));
+ 	args.list = remote_remote_args.list = NULL;
++	/* cvcpkg: found beside scp at run time (pathnames.h), not a constant. */
++	ssh_program = _PATH_SSH_PROGRAM;
+ 	addargs(&args, "%s", ssh_program);
+ 	addargs(&args, "-x");
+ 	addargs(&args, "-oPermitLocalCommand=no");

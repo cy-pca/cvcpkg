@@ -1,0 +1,57 @@
+schema_version: 1
+recipe:
+  name: socat-src
+  # Upstream's version is 1.8.1.3; cvcpkg versions are three-part SemVer
+  # (a fourth number does not order), so the fourth is pinned by the source URL
+  # and sha256 below, as openimageio does.  A later 1.8.1.x is a cvc_revision
+  # bump here, and socat pins the revision it was built from.
+  upstream_version: "1.8.1"
+  cvc_revision: 1
+  maintainer: cvcpkg group
+  maintainer_email: info@cvcpkg.org
+  maintainer_url: https://cvcpkg.org
+  homepage: http://www.dest-unreach.org/socat/
+  # socat's licence (README: GPLv2 only, with a special exception for linking
+  # OpenSSL), as for the socat recipe.  The tree also holds install-sh (MIT) and
+  # socat_buildscript_for_android.sh (LGPL-2.1-or-later), which nothing builds.
+  license: GPL-2.0-only
+  tags: [source]
+  description: >-
+    The unmodified upstream source of socat 1.8.1.3: its release tarball,
+    verified against the sha256 below and staged at src/socat-src/.  The socat
+    recipe builds from it (source.type package), so the tarball is fetched
+    once, from www.dest-unreach.org, and every other build of socat -- another
+    architecture, a builder that cannot reach www.dest-unreach.org, a user
+    building from source -- installs this package from the catalog instead.
+
+source:
+  # 1.8.1.3 (2026-06-26) is the latest release; the 2.0.0 line is still at
+  # beta 9 (2016).  dest-unreach.org serves it over plain http only (its https
+  # certificate is self-signed) and signs nothing, so the sha256 is what
+  # authenticates it.  It matches the list upstream publishes beside the
+  # tarballs (http://www.dest-unreach.org/socat/download.sha256sum, which also
+  # gives 25bc6476...2418 for the .tar.bz2) and Arch Linux's socat 1.8.1.3
+  # PKGBUILD, which pins this .tar.gz; Debian's signed socat_1.8.1.3-2.dsc
+  # lists the same 25bc6476...2418 for its orig.tar.bz2.  Checked 2026-12-31.
+  # www.socat.org redirects to the same host; there is no other mirror.
+  type: tarball
+  url: http://www.dest-unreach.org/socat/download/socat-1.8.1.3.tar.gz
+  sha256: "06602ffd591e98c75b3dc1d66f0f19136cc666b0b2d95caad987d6ab2cb28097"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - src/socat-src/

@@ -1,0 +1,56 @@
+schema_version: 1
+recipe:
+  name: libpcap-src
+  upstream_version: "1.11.1"
+  cvc_revision: 1
+  maintainer: cvcpkg group
+  maintainer_email: info@cvcpkg.org
+  maintainer_url: https://cvcpkg.org
+  homepage: https://www.tcpdump.org/
+  # As Fedora's libpcap 1.11.1 package states it, from the file headers: most
+  # files are BSD-3-Clause (LICENSE) or the University of California's
+  # four-clause texts (BSD-4-Clause-UC, whose advertising clause UC rescinded
+  # in 1999), pcap/nflog.h is BSD-2-Clause, and missing/strlcpy.c and
+  # missing/strlcat.c are ISC.
+  license: ISC AND BSD-2-Clause AND BSD-3-Clause AND BSD-4-Clause-UC
+  tags: [source]
+  description: >-
+    The unmodified upstream source of libpcap 1.11.1: its release tarball,
+    verified against the sha256 below and staged at src/libpcap-src/.  The
+    libpcap recipe builds from it (source.type package), so the tarball is
+    fetched once, from www.tcpdump.org, and every other build of libpcap --
+    another platform or arch, a builder that cannot reach www.tcpdump.org, a
+    user building from source -- installs this package from the catalog
+    instead.
+
+source:
+  # The release tarball the Tcpdump Group links from https://www.tcpdump.org/
+  # (libpcap 1.11.1, 2026-11-24).  Checked 2026-12-31: its detached PGP
+  # signature (release/libpcap-1.11.1.tar.xz.sig) is a good signature by The
+  # Tcpdump Group's package signing key, fingerprint
+  # 1F16 6A57 42AB B9E0 249A 8D30 E089 DEF1 D9C1 5D0D
+  # (release/signing-key-RSA-E089DEF1D9C15D0D.asc; keyserver.ubuntu.com serves
+  # the same key).  The tarball ships a generated ./configure, but not the
+  # filter grammar and scanner generated from grammar.y.in and scanner.l: the
+  # build runs bison and flex.
+  type: tarball
+  url: https://www.tcpdump.org/release/libpcap-1.11.1.tar.xz
+  sha256: "ac3b1ee6c6b3a52f77d530b4b54d08f8adcb9929c2c47ac5bfd3db70e73df6da"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - src/libpcap-src/

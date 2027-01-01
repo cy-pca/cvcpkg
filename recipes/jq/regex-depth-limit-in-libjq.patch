@@ -1,0 +1,75 @@
+cvcpkg: set oniguruma's regex parse depth limit in libjq (jq_init), not in
+jq's main().
+
+jq 1.8.1 added onig_set_parse_depth_limit(1024) to main() for
+GHSA-f946-j5j2-4w5m (a stack overflow in oniguruma's parser on deeply nested
+regexes).  That reaches the oniguruma libjq compiles regexes with only when
+bin/jq and libjq share one: a system libonig.so, or an all-static build.  With
+--with-oniguruma=builtin and a shared libjq, the vendored oniguruma is static
+inside libjq.so.1, which exports only jq_*/jv_*, so the linker took
+onig_set_parse_depth_limit (and regparse.o with the rest it pulls in) from
+libonig.a into bin/jq: the 1024 landed in that unused copy, and libjq's stayed
+at 4096.  In jq_init() the call resolves inside libjq, bin/jq references no
+oniguruma symbol at all, and C API users get the limit too.
+
+--- a/src/execute.c
++++ b/src/execute.c
+@@ -5,6 +5,9 @@
+ #include <stdlib.h>
+ #include <stdint.h>
+ #include <sys/stat.h>
++#ifdef HAVE_LIBONIG
++#include <oniguruma.h>
++#endif
+ 
+ #include "exec_stack.h"
+ #include "bytecode.h"
+@@ -1057,6 +1060,18 @@
+   if (jq == NULL)
+     return NULL;
+ 
++#ifdef HAVE_LIBONIG
++  // use a lower regex parse depth limit than the default (4096) to protect
++  // from stack-overflows
++  // https://github.com/jqlang/jq/security/advisories/GHSA-f946-j5j2-4w5m
++  // cvcpkg: moved here from main(), so that it applies to the oniguruma
++  // libjq itself uses, whether that is linked into libjq or shared with the
++  // program, and to every libjq user, not only bin/jq.  Only ever lowered,
++  // so a program that set a stricter limit on a shared oniguruma keeps it.
++  if (onig_get_parse_depth_limit() > 1024)
++    onig_set_parse_depth_limit(1024);
++#endif
++
+   jq->bc = 0;
+   jq->next_label = 0;
+ 
+--- a/src/main.c
++++ b/src/main.c
+@@ -21,10 +21,6 @@
+ extern void jv_tsd_dtoa_ctx_init();
+ #endif
+ 
+-#ifdef HAVE_LIBONIG
+-#include <oniguruma.h>
+-#endif
+-
+ #if !defined(HAVE_ISATTY) && defined(HAVE__ISATTY)
+ #undef isatty
+ #define isatty _isatty
+@@ -302,12 +298,10 @@
+   (void) setlocale(LC_ALL, "");
+ #endif
+ 
+-#ifdef HAVE_LIBONIG
+-  // use a lower regex parse depth limit than the default (4096) to protect
+-  // from stack-overflows
+-  // https://github.com/jqlang/jq/security/advisories/GHSA-f946-j5j2-4w5m
+-  onig_set_parse_depth_limit(1024);
+-#endif
++  // cvcpkg: the regex parse depth limit (GHSA-f946-j5j2-4w5m) is set in
++  // jq_init(), in libjq, so that it reaches the oniguruma libjq compiles
++  // regexes with.  Set here, it pulled a second, unused oniguruma into a
++  // jq linked against a shared libjq with a private (static) oniguruma.
+ 
+ #ifdef __OpenBSD__
+   if (pledge("stdio rpath", NULL) == -1) {

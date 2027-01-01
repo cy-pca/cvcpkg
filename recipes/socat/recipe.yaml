@@ -1,0 +1,131 @@
+schema_version: 1
+recipe:
+  name: socat
+  # socat 1.8.1.3: cvcpkg versions are three-part SemVer (a fourth number does
+  # not order), so the fourth is pinned by socat-src's URL and sha256, as
+  # openimageio does for 3.1.13.1.
+  upstream_version: "1.8.1"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: http://www.dest-unreach.org/socat/
+  # README: "socat is distributed under the terms of the GNU GPLv2", version 2
+  # only, with a special exception permitting linking with OpenSSL (see the
+  # notes).  install-sh, the one MIT file, is not installed.  Fedora records
+  # socat as GPL-2.0-only too.
+  license: GPL-2.0-only
+  tags: [networking, tools, crypto]
+  description: >-
+    socat 1.8.1.3, the multipurpose relay: it opens two byte streams of almost
+    any kind (TCP and UDP over IPv4 and IPv6, UNIX domain sockets, SCTP and
+    DCCP, raw IP, TLS and DTLS via OpenSSL, SOCKS4/4a/5 and HTTP CONNECT
+    proxies, pipes, ptys, files, TUN/TAP devices, exec'd programs) and copies
+    data between them.  Ships bin/socat (a symlink to socat1, as upstream
+    installs it), the procan and filan diagnostics, the socat-chain.sh,
+    socat-mux.sh and socat-broker.sh helpers and the man page.  Built against
+    this prefix's OpenSSL, without readline or libwrap.
+
+source:
+  # Built from the source package socat-src, which pins the upstream tarball
+  # (http://www.dest-unreach.org/socat/download/socat-1.8.1.3.tar.gz).
+  type: package
+  package: socat-src
+
+patches: []
+
+depends:
+  build:
+    # The exact revision: socat-src 1.8.1+cvc.1 is the 1.8.1.3 tarball, and a
+    # later 1.8.1.x would be a later socat-src revision.
+    - name: socat-src
+      version: "==1.8.1+cvc.1"
+  runtime:
+    # libssl.so.3 and libcrypto.so.3, found through $ORIGIN/../lib.
+    - name: openssl
+      version: "^3.0"
+  host_tools: []
+
+# Linux only (every architecture the fleet builds; configure detects it).
+# Upstream also builds on the BSDs and macOS, and openssh and curl build the
+# same way there, but no socat build has been tried on any of them, so none is
+# listed; adding one means running this build.sh and test.sh there first.
+# Windows (native), wasm, wasi and cosmo have none of the sockets, ptys and
+# fork/exec socat is made of.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/socat
+    - bin/socat1
+    - bin/procan
+    - bin/filan
+    - bin/socat-chain.sh
+    - bin/socat-mux.sh
+    - bin/socat-broker.sh
+    - share/man/man1/socat.1
+    - share/man/man1/socat1.1
+  # COPYING (GPL-2.0) and COPYING.OpenSSL are picked up by default; README is
+  # where socat states its licence and the OpenSSL linking exception, so the
+  # list names all three.
+  license_files:
+    - COPYING
+    - COPYING.OpenSSL
+    - README
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Why 1.8.1.3"
+    description: >-
+      The latest release (2026-06-26). 1.8.1.2 fixed a heap buffer overflow
+      in the SOCKS5 reply parser (socat security advisory 10,
+      CVE-2026-56123); 1.8.1.3 only fixes that fix's test on systems whose
+      /bin/sh is not bash. Ubuntu 24.04's apt socat is 1.8.0.0
+      (1.8.0.0-4ubuntu0.1, with both CVE fixes backported), the release whose
+      regressions upstream lists and 1.8.0.1 fixed: TCP-LISTEN, UDP, OPENSSL
+      and the like with bind= or range= and no explicit IP version fail with
+      errors such as 'syntax error in "localhost"'.
+  - title: "OpenSSL, no readline, no libwrap"
+    description: >-
+      socat links this prefix's OpenSSL 3 (the OPENSSL, OPENSSL-LISTEN, DTLS
+      addresses), found through the run path $ORIGIN/../lib wherever the
+      prefix is unpacked (/usr/local, /opt/cvc, ...). It is built without
+      readline (no READLINE address, so no libreadline or ncurses to ship)
+      and without libwrap (no tcp_wrappers options); configure is told not to
+      take openpty() and flock() from libbsd (glibc has both), so a build
+      host's libbsd-dev is not linked either. configure silently leaves
+      OpenSSL out when it finds no usable copy, so build.sh fails unless
+      config.h has WITH_OPENSSL, the compiler reads the prefix's OpenSSL
+      headers, and bin/socat1 needs only libssl.so.3, libcrypto.so.3 and
+      glibc's libraries, with the run path $ORIGIN/../lib.
+  - title: "Licence and OpenSSL"
+    description: >-
+      socat is GPL-2.0-only, with a special exception (README) that permits
+      linking with OpenSSL under the licence in COPYING.OpenSSL, the OpenSSL
+      and SSLeay licences of OpenSSL 1.x. OpenSSL 3 is under Apache-2.0; the
+      exception does not name that licence. Debian and Ubuntu ship socat
+      linked against OpenSSL 3, Fedora and Arch against OpenSSL 3 or later.
+      Here openssl is its own package (a runtime dependency), not part of
+      this bundle.
+      share/licenses/socat/ carries COPYING, COPYING.OpenSSL and README.
+  - title: "Release and Debug"
+    description: >-
+      Release compiles with -O2 and strips any debug information (symbols
+      kept); Debug compiles with -O0 -g. build.sh fails if a program's debug
+      information does not match the config.
+  - title: "Tested from a moved prefix"
+    description: >-
+      test.sh copies the install tree, with the prefix's libssl and
+      libcrypto, to another directory, clears LD_LIBRARY_PATH and checks
+      there that socat1 loads both libraries from that copy (the host's
+      libssl.so.3 is never taken). It then relays a 1 MiB random file through
+      a UNIX socket to a TCP echo server on 127.0.0.1 and back, runs a TLS
+      echo (OPENSSL-LISTEN with a certificate the prefix's openssl makes,
+      client verifying it) and checks that a client expecting another name
+      is refused, passes text through EXEC, and runs procan and
+      filan. It uses only loopback sockets and ports the kernel assigns.

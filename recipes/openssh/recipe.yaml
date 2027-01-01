@@ -5,7 +5,18 @@ recipe:
   # Bumped 1 -> 2: every program's RUNPATH was "RIGIN/../lib:RIGIN" -- make read the $ORIGIN that build.sh
   # put in LDFLAGS as $O + "RIGIN". build.sh now spells it for make
   # (cvc_make_origin_rpath), so the RPATH is $ORIGIN.
-  cvc_revision: 2
+  # Bumped 2 -> 3: every program had the builder's install directory compiled in
+  # (configure's --prefix and --sysconfdir were CVC_INSTALL_DIR, under
+  # /tmp/cvcpkg-builder/): ssh read <that>/etc/ssh/ssh_config, sshd its
+  # sshd_config and host keys, and sshd ran <that>/libexec/sshd-session. /tmp is
+  # world-writable and the path is readable in the binary, so another local
+  # user could create it: a planted ssh_config runs commands as every user of
+  # this ssh (ProxyCommand, Match exec), a planted sshd_config or sshd-session
+  # runs as root under an sshd started without -f. The configuration is now
+  # /etc/ssh, the helpers are found beside the running program
+  # (relocatable-helper-paths.patch), and build.sh fails if any installed file
+  # names a build or install directory.
+  cvc_revision: 3
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -24,7 +35,12 @@ source:
   type: package
   package: openssh-src
 
-patches: []
+patches:
+  # sshd-session, sshd-auth, ssh-keysign, ssh-pkcs11-helper, ssh-sk-helper,
+  # ssh-askpass and the ssh that scp/sftp run are found at <prefix>/libexec/
+  # (<prefix>/bin/ssh), <prefix> being the parent of the running program's
+  # directory (/proc/self/exe, Linux), not at a path configure compiled in.
+  - relocatable-helper-paths.patch
 
 depends:
   build:
@@ -86,7 +102,48 @@ package:
 abi:
   cxx_std: 17
 
+test:
+  script: test.sh
+
 notes:
+  - title: "Configuration in /etc/ssh; helpers beside the programs"
+    description: >-
+      Nothing the build ran in is compiled in: build.sh fails if an
+      installed file names CVC_INSTALL_DIR, the builder's work directory
+      (its parent, holding the source and build trees), CVC_SOURCE_DIR,
+      CVC_BUILD_DIR or /tmp/cvcpkg-builder, and checks configure's
+      directories before compiling. ssh and sshd read the system's
+      configuration, /etc/ssh (ssh_config, ssh_known_hosts, sshd_config,
+      host keys, moduli, sshrc, shosts.equiv), like every distribution's
+      OpenSSH; the prefix's etc/ssh holds only the ssh_config.sample,
+      sshd_config.sample and moduli, which are never read unless named
+      (sshd -f, ssh -F, ModuliFile). The programs OpenSSH starts from its
+      own package are found beside the running program on Linux
+      (relocatable-helper-paths.patch, /proc/self/exe): sshd runs
+      <prefix>/libexec/sshd-session and sshd-auth (SshdSessionPath and
+      SshdAuthPath default to them; sshd -G shows them), ssh runs
+      libexec/ssh-keysign, ssh/ssh-agent/ssh-add libexec/ssh-pkcs11-helper,
+      and scp and sftp run <prefix>/bin/ssh. An sshd_config's sftp
+      Subsystem names its server itself (the sample's
+      /usr/libexec/sftp-server is upstream's; use
+      <prefix>/libexec/sftp-server or internal-sftp); no sftp-server path
+      is compiled into a program. The sshd login PATH is the system's
+      (/usr/bin:/bin:/usr/sbin:/sbin), without the prefix's bin/: only the
+      legacy scp protocol (scp -O) to this sshd needs scp there.
+  - title: "Other platforms: fixed system paths and sshd_config options"
+    platforms: [macos, freebsd, openbsd, netbsd, haiku]
+    description: >-
+      Only Linux has /proc/self/exe. Elsewhere (and on Linux when /proc
+      cannot be read) the helpers are configure's system paths:
+      /usr/libexec/sshd-session, sshd-auth, ssh-keysign,
+      ssh-pkcs11-helper, ssh-sk-helper and ssh-askpass, and /usr/bin/ssh
+      for scp and sftp -- root-owned, but the base system's OpenSSH, of
+      another version, where it has one. So an sshd from this package
+      there must be given its own helpers in sshd_config:
+      SshdSessionPath <prefix>/libexec/sshd-session and SshdAuthPath
+      <prefix>/libexec/sshd-auth; scp and sftp take -S <prefix>/bin/ssh,
+      and SSH_PKCS11_HELPER / SSH_ASKPASS name those helpers. The
+      configuration is /etc/ssh on every platform.
   - title: "Platform scope — all POSIX natives; arch auto-detected"
     platforms: [linux, macos, freebsd, openbsd, netbsd]
     description: >-

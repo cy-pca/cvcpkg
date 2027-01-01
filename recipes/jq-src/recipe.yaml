@@ -1,0 +1,60 @@
+schema_version: 1
+recipe:
+  name: jq-src
+  upstream_version: "1.8.2"
+  cvc_revision: 1
+  maintainer: cvcpkg group
+  maintainer_email: info@cvcpkg.org
+  maintainer_url: https://cvcpkg.org
+  homepage: https://jqlang.org/
+  # The members' licence (the jq recipe's): jq's own MIT, decNumber's ICU,
+  # David M. Gay's dtoa.c/g_fmt.c, the BSD-2-Clause Heimdal and NetBSD
+  # portions and the vendored oniguruma, the manual (docs/, and the jq.1 built
+  # from it) under CC-BY-3.0, and the Bison-generated src/parser.c.
+  license: MIT AND ICU AND dtoa AND BSD-2-Clause AND CC-BY-3.0 AND GPL-3.0-or-later WITH Bison-exception-2.2
+  tags: [source]
+  description: >-
+    The unmodified upstream source of jq 1.8.2: its release tarball (which
+    carries the oniguruma 6.9.10 and decNumber sources jq builds with, in
+    vendor/), verified against the sha256 below and staged at src/jq-src/.
+    The jq recipe builds from it (source.type package), so the tarball is
+    fetched once, from jq's GitHub release, and every other build of jq --
+    another platform or arch, a builder that cannot reach github.com, a user
+    building from source -- installs this package from the catalog instead.
+
+source:
+  # jq's release tarball for the jq-1.8.2 tag (2026-06-20), from the GitHub
+  # release, the project's download location (https://jqlang.org/download/).
+  # Checked 2026-12-31: the sha256 matches the release's sha256sum.txt and the
+  # copy committed at sig/v1.8.2/sha256sum.txt in jqlang/jq, and
+  # sig/v1.8.2/jq-1.8.2.tar.gz.asc is a good signature by the jq Release
+  # Signing Key, rsa4096 9307 9A95 11EF C0B7 D6CD BFB5 B0DA 60FB 454B AF18
+  # (sig/jq-release-new.key, the same at the tag and on master). That key
+  # replaced the 2015 key 4FD7 01D6 FA9B 3D2D F5AC 935D AF19 040C 7152 3402 in
+  # 0ff997f7 (July 2025) and carries no signature from it, so the signature
+  # and its key both come from the project's GitHub repository.
+  type: tarball
+  url: https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-1.8.2.tar.gz
+  sha256: "71b8d6e8f5fe81f6c6d0d110e3892251f6ce76ed095abd315e26e6e1193af3af"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - src/jq-src/
+  # The vendored oniguruma's licence is not at the top of the tree.
+  license_files:
+    - COPYING
+    - vendor/oniguruma/COPYING

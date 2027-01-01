@@ -1,0 +1,62 @@
+schema_version: 1
+recipe:
+  name: tcpdump-src
+  upstream_version: "4.99.7"
+  cvc_revision: 1
+  maintainer: cvcpkg group
+  maintainer_email: info@cvcpkg.org
+  maintainer_url: https://cvcpkg.org
+  homepage: https://www.tcpdump.org/
+  # As Fedora's tcpdump 4.99.7 package states it.  Fedora's package also
+  # carries tcpslice, but tcpdump's own tree has a notice of each kind:
+  # LICENSE is a three-clause BSD text; most printers carry the Lawrence
+  # Berkeley Laboratory form of the University of California's
+  # advertising-clause licence; ip.h, tcp.h, udp.h, nfs.h, nameser.h and a few
+  # more carry UC Berkeley's four-clause text (BSD-4-Clause-UC); the NetBSD,
+  # KTH and other advertising-clause files are BSD-4-Clause; the
+  # two-condition files (nlpid.c, gmpls.c, ...) BSD-2-Clause; strtoaddr.[ch]
+  # and missing/getopt_long.c ISC; and the Carnegie Mellon notices of ppp.h
+  # and print-bootp.c NTP.
+  license: BSD-2-Clause AND BSD-3-Clause AND BSD-4-Clause AND BSD-4-Clause-UC AND ISC AND NTP
+  tags: [source]
+  description: >-
+    The unmodified upstream source of tcpdump 4.99.7: its release tarball,
+    verified against the sha256 below and staged at src/tcpdump-src/.  The
+    tcpdump recipe builds from it (source.type package), so the tarball is
+    fetched once, from www.tcpdump.org, and every other build of tcpdump --
+    another platform or arch, a builder that cannot reach www.tcpdump.org, a
+    user building from source -- installs this package from the catalog
+    instead.
+
+source:
+  # The release tarball the Tcpdump Group links from https://www.tcpdump.org/
+  # (tcpdump 4.99.7, 2026-09-21, the latest stable release; release/ has no
+  # 4.100 or 5.x).  Checked 2027-01-01: its detached PGP signature
+  # (release/tcpdump-4.99.7.tar.xz.sig) is a good signature, made 2026-09-21,
+  # by The Tcpdump Group's package signing key, fingerprint
+  # 1F16 6A57 42AB B9E0 249A 8D30 E089 DEF1 D9C1 5D0D, the key that signs
+  # libpcap-src's 1.11.1 (release/signing-key-RSA-E089DEF1D9C15D0D.asc;
+  # keyserver.ubuntu.com serves the same key, and it verifies the signature
+  # too).  The tarball ships a generated ./configure; nothing is generated at
+  # build time.
+  type: tarball
+  url: https://www.tcpdump.org/release/tcpdump-4.99.7.tar.xz
+  sha256: "39675dfa06fb0e99be8da5d4a1784acbaab58ae0870231d956ff7870cb99eec1"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - src/tcpdump-src/

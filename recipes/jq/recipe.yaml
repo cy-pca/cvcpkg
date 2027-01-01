@@ -1,0 +1,181 @@
+schema_version: 1
+recipe:
+  name: jq
+  upstream_version: "1.8.2"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://jqlang.org/
+  # jq is MIT; compiled in with it are decNumber (ICU), David M. Gay's dtoa.c
+  # and g_fmt.c (dtoa), the Heimdal and NetBSD portions in jv.c and util.c and
+  # the vendored oniguruma (all BSD-2-Clause), and the Bison-generated
+  # src/parser.c (GPL-3.0-or-later with the Bison exception, which lets it be
+  # distributed on jq's terms). The man page is built from the manual in
+  # docs/, CC-BY-3.0.
+  license: MIT AND ICU AND dtoa AND BSD-2-Clause AND CC-BY-3.0 AND GPL-3.0-or-later WITH Bison-exception-2.2
+  tags: [tools, json, cli]
+  description: >-
+    jq 1.8.2, the command-line JSON processor: filters, transforms and
+    queries JSON with its own language (paths, map/select/reduce, string
+    interpolation, @csv/@tsv/@sh/@base64/@uri formats, dates, streaming,
+    modules), with regular expressions (test, match, capture, sub, gsub) from
+    the oniguruma 6.9.10 it carries compiled in, and arbitrary-precision
+    number literals (decNumber). Ships bin/jq, libjq (jq.h, jv.h, libjq.pc)
+    and the man page, and needs nothing but the C library.
+
+source:
+  # Built from the source package jq-src, which pins the upstream tarball
+  # (https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-1.8.2.tar.gz).
+  type: package
+  package: jq-src
+
+patches:
+  # jq's main() sets oniguruma's regex parse depth limit (the 1.8.1 fix for
+  # GHSA-f946-j5j2-4w5m); against a shared libjq with the builtin oniguruma
+  # inside it, that pulled a second oniguruma into bin/jq and the limit never
+  # reached libjq's. Set it in jq_init() instead. See the "Oniguruma inside
+  # libjq" note.
+  - regex-depth-limit-in-libjq.patch
+
+# No runtime dependencies: oniguruma and decNumber are compiled in from the
+# tarball's vendor/. No cvcpkg build tools either: a C compiler and make are
+# the host baseline, and the tarball's generated configure, parser, lexer and
+# man page mean no autotools, bison, flex or Python.
+depends:
+  build:
+    - name: jq-src
+      version: "==1.8.2"
+  runtime: []
+  host_tools: []
+
+# Linux is what the network lab's Ubuntu 24.04 containers install, and the one
+# platform built and tested here. jq itself also builds on macOS, the BSDs and
+# Windows (MinGW), but build.sh and test.sh are ELF/GNU-specific (readelf,
+# nm -D, sed -i, lib/libjq.so.1) and no neighbour recipe builds jq there, so
+# those platforms are left out until someone builds and tests them.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/jq
+    - include/jq.h
+    - include/jv.h
+    - lib/pkgconfig/libjq.pc
+    - share/man/man1/jq.1
+    # shared: libjq.so.1 with oniguruma inside; static: libjq.a with
+    # libonig.a's members added.
+    - lib/libjq.*
+  pkg_config:
+    - libjq
+  # jq's COPYING carries the MIT, dtoa, ICU (decNumber), Heimdal and NetBSD
+  # texts; the vendored oniguruma's is its own.
+  license_files:
+    - COPYING
+    - vendor/oniguruma/COPYING
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Why 1.8.2"
+    description: >-
+      The latest jq release (2026-06-20), a security and bug-fix release
+      over 1.8.1 with sixteen CVEs fixed (heap overflows in string handling
+      and raw file loading, NUL truncation in the JSON parser and in -f
+      program files, stack overflows from deep paths, containment, object
+      merges, comparisons and circular module imports, an out-of-bounds read
+      in jv_parse_sized, a randomized hash seed against hash-collision DoS)
+      and two GHSAs (a use-after-free in args2obj, an overflow in tokenadd).
+      Ubuntu 24.04's jq is 1.7.1.
+  - title: "Oniguruma inside libjq"
+    description: >-
+      --with-oniguruma=builtin compiles the oniguruma 6.9.10 in the
+      tarball's vendor/ instead of linking a libonig from the build host or
+      the prefix. In the shared build libtool's package lists
+      (--enable-shared=jq --enable-static=onig --with-pic=onig) build it
+      static and PIC and link it into lib/libjq.so.1, whose
+      -export-symbols-regex '^j[qv]_' keeps it private; bin/jq needs
+      libjq.so.1 and the C library only. In the static build bin/jq links
+      libjq.a and libonig.a, and build.sh adds libonig.a's members to
+      lib/libjq.a, so -ljq (with -lm) is enough for a static consumer too.
+      Either way the bundle ships no libonig.so.5, oniguruma.h, onig-config
+      or oniguruma.pc: a prefix at /usr/local puts nothing in front of a
+      system libonig5, and the bundle is no oniguruma provider. Upstream's
+      main() calls onig_set_parse_depth_limit(1024), jq 1.8.1's fix for
+      GHSA-f946-j5j2-4w5m (oniguruma's parser recurses once per nesting
+      level and overflows the stack on a deeply nested regex; its default
+      limit is 4096). libjq.so.1 does not export that symbol, so unpatched
+      the linker took it, and most of oniguruma with it (about 250 symbols,
+      0.6 MB), from libonig.a into bin/jq: the limit was set on that unused
+      copy, and libjq's kept 4096, so the shared jq parsed 2047 nested groups
+      and crashed on 2000 with a 1 MB stack. regex-depth-limit-in-libjq.patch
+      moves the call into jq_init() (lowering the limit, never raising it), so
+      it reaches the one oniguruma in the process, libjq's, in either link
+      mode, and every libjq C API user gets it too. build.sh fails if anything
+      needs libonig, if the engine (onig_new) is missing from libjq, if
+      libjq.so.1 exports an onig symbol, or if the shared build's bin/jq
+      defines one. test.sh requires a regex of 600 nested groups to be refused
+      with "parse depth limit over" (500 still parse), by bin/jq and through
+      the C API, and 2000 to be refused, not crash, under a 1 MB stack.
+  - title: "Configure flags"
+    description: >-
+      The release tarball carries a generated configure, parser (Bison
+      3.8.2), lexer and man page (jq.1.prebuilt), so with maintainer mode
+      and the docs off (--disable-maintainer-mode, --disable-docs: no pipenv
+      probe) the build needs only a C compiler and make. valgrind, ASan,
+      UBSan, gcov, error injection and --enable-all-static (a static glibc)
+      are off; decNumber is on (the default, from vendor/). `jq
+      --build-configuration` prints configure's arguments; build.sh leaves
+      out --prefix, the build's scratch install dir, and the shared build's
+      LDFLAGS, which holds only the $ORIGIN rpath in make's escaping
+      (-Wl,-rpath,\$$ORIGIN/../lib). The hash seed comes
+      from arc4random where the build host's glibc has it (2.36+) and from
+      getentropy otherwise (the fleet's 2.35), both the kernel's CSPRNG.
+  - title: "Release and Debug"
+    description: >-
+      Release is -O2 without debug information (on x86_64, bin/jq 35 KB
+      and libjq.so.1 1.0 MB in the shared build, bin/jq 1.0 MB in the static
+      one); Debug is -g -O0. build.sh fails if an object's debug information
+      does not match the config.
+  - title: "Relocatable"
+    description: >-
+      bin/jq finds libjq.so.1 through RUNPATH $ORIGIN/../lib (libjq.so.1:
+      $ORIGIN:$ORIGIN/../lib), after cvcpkg's relocation pass replaces the
+      install-dir entries libtool and upstream's -Wl,-rpath,${libdir} put
+      in. That matters on Ubuntu 24.04, whose libjq1 is libjq.so.1 too: a
+      jq that fell back to it would run 1.7.1's builtins under 1.8.2's
+      --version. libjq.pc is rewritten to ${pcfiledir}. jq's default module
+      path (~/.jq, $ORIGIN/../lib/jq, $ORIGIN/../lib) is not resolved from
+      the executable: jq sets its $ORIGIN to dirname(argv[0]) (src/main.c),
+      the directory it was invoked through. Run by its path
+      (<prefix>/bin/jq), jq finds modules in <prefix>/lib/jq wherever the
+      prefix is. Run as plain `jq` through PATH, the usual way in the
+      containers, $ORIGIN is "." and the search is ./../lib/jq and ./../lib
+      from the current directory: the prefix's modules are not found, and a
+      ../lib/jq beside the current directory is searched instead. Through a
+      symlink in another directory (/usr/local/bin/jq pointing into the
+      prefix), the search is relative to the symlink's directory. The
+      package ships no modules; for one of your own, use -L <dir> or ~/.jq,
+      or run jq by its path. libjq.so.1 itself is found through the
+      symlink too: the loader's $ORIGIN is the executable's directory.
+      test.sh runs everything from a moved copy of the prefix: the 1.8-only
+      builtins (trimstr, toboolean, skip, have_decnum, add(f)), ldd's
+      resolution of libjq.so.1 into the copy, the module path (found by
+      path; not found through a symlink elsewhere or through PATH, where the
+      current directory's ../lib/jq is loaded instead; -L either way), and a
+      C program built against the copy's libjq.pc that runs a regex filter
+      through libjq.
+  - title: "Where it was built"
+    description: >-
+      Built, tested and packed locally on Ubuntu 24.04 x86_64 (glibc 2.39,
+      GCC 13.3) in three configs (release shared, release static, debug
+      shared), with CVCPKG_GLIBC_FLOOR=2.39: glibc 2.38+ headers bind strtol
+      to __isoc23_strtol, fmod and exp10 get that glibc's newer symbol
+      versions (2.38, 2.39), and configure takes its arc4random (2.36). On
+      the fleet's glibc 2.35 none of that happens. The relocation check
+      passed. Nothing in the build is arch-specific; arm64 was not built
+      here.

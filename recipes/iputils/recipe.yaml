@@ -1,0 +1,166 @@
+schema_version: 1
+recipe:
+  name: iputils
+  upstream_version: "20250605"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://github.com/iputils/iputils
+  # Upstream's LICENSE: ping is BSD-3-Clause, tracepath and arping
+  # GPL-2.0-or-later.  md5.c, compiled into ping for IPv6 node info queries,
+  # is public domain.
+  license: BSD-3-Clause AND GPL-2.0-or-later
+  tags: [networking, tools, diagnostics]
+  description: >-
+    iputils 20250605's Linux ping, tracepath and arping, with ping4 and ping6
+    as links to ping (IPv4-only and IPv6-only), and man pages for all five
+    (ping4.8 and ping6.8 link to ping.8).  clockdiff is not built.  ping sends ICMP echo over IPv4 and IPv6 with ICMP
+    datagram sockets, so an unprivileged user can ping wherever
+    net.ipv4.ping_group_range covers their group; otherwise it falls back to a
+    raw socket, which needs CAP_NET_RAW (root).  Built without libcap, libidn2
+    or gettext, so the tools need only the C library, and without setuid or
+    file capabilities, so the prefix can be unpacked anywhere.
+
+source:
+  # Built from the source package iputils-src, which pins the upstream tarball
+  # (https://github.com/iputils/iputils/releases/download/20250605/iputils-20250605.tar.xz).
+  type: package
+  package: iputils-src
+
+patches: []
+
+depends:
+  build:
+    - name: iputils-src
+      version: "==20250605"
+    - meson
+    - ninja
+  # The tools load nothing but the C library (build.sh fails otherwise).
+  # Declared explicitly: without a runtime key, publish records the build deps
+  # above as the bundle's runtime deps.
+  runtime: []
+  host_tools: []
+
+# Linux only: iputils is written for the Linux socket API (ICMP datagram
+# sockets, IP_RECVERR, AF_PACKET) and upstream builds nowhere else.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - bin/ping
+    # Relative links to ping, as Ubuntu's iputils-ping has them.
+    - bin/ping4
+    - bin/ping6
+    - bin/tracepath
+    - bin/arping
+    - share/man/man8/ping.8
+    - share/man/man8/ping4.8
+    - share/man/man8/ping6.8
+    - share/man/man8/tracepath.8
+    - share/man/man8/arping.8
+  # LICENSE says which program is under which licence; the texts are in
+  # Documentation/.
+  license_files:
+    - LICENSE
+    - Documentation/LICENSE.BSD3
+    - Documentation/LICENSE.GPL2
+
+test:
+  script: test.sh
+
+notes:
+  - title: "ping without setuid or capabilities"
+    description: >-
+      A relocatable bundle cannot carry a setuid bit or file capabilities (they
+      do not survive unpacking, and the meson option that would set them runs
+      setcap or chmod on the build machine), so none are set
+      (NO_SETCAP_OR_SUID, the default).  ping does not need them.  It opens an
+      ICMP datagram socket (SOCK_DGRAM, IPPROTO_ICMP / IPPROTO_ICMPV6) first,
+      which the kernel allows a process whose group is inside
+      net.ipv4.ping_group_range (the sysctl is per network namespace, and
+      covers IPv6 too); when that is refused (EACCES) it falls back to a raw
+      socket, which needs CAP_NET_RAW, as root in a container normally has.  So
+      `ping -D -O -i 0.2 -W 1 [-I SRC]` works as an unprivileged user when the
+      container sets ping_group_range to include that user's group, and as
+      root either way.  ping's own limits for a user other than root go by the
+      real user ID, not by capabilities (MIN_USER_INTERVAL_MS and
+      MIN_MULTICAST_USER_INTERVAL_MS in ping/ping.h): -i may not be below
+      0.002 (2 ms), so -f without -i is refused as well; a
+      broadcast (-b) or multicast ping needs -i 1 or more; -l preloads at
+      most 3; -A never goes below 2 ms.  None of these stops the lab's
+      -i 0.2.  Options that need a raw socket (-N, or -e 0) still need
+      CAP_NET_RAW.  tracepath uses plain UDP sockets and needs nothing.
+      arping opens an AF_PACKET socket and needs CAP_NET_RAW (root).
+  - title: "Options"
+    description: >-
+      USE_CAP=false: without libcap, ping keeps no capability state of its own
+      and runs with whatever the process has (upstream's non-libcap path,
+      seteuid-based, which is a no-op when ping is not setuid).  USE_IDN=false:
+      no libidn2, so host names must be ASCII (the lab uses addresses).
+      USE_GETTEXT=false: messages are English only; a message catalogue would
+      be read from a LOCALEDIR baked at the build prefix.  BUILD_CLOCKDIFF=false:
+      clockdiff needs a raw ICMP socket (root) for every use and is not part of
+      what the lab runs.  BUILD_MANS=true installs the man pages the release
+      tarball ships pre-generated (doc/*.8, made by `meson dist`); doc/meson.build
+      uses them and never looks for xsltproc, and build.sh fails if an
+      installed page differs from the tarball's.  The HTML copies it installs
+      are removed.  SKIP_TESTS=true: upstream's meson tests ping the build
+      host's loopback, which an unprivileged builder usually may not, and read
+      the host's addresses with `ip -6 a` at configure time; test.sh tests the
+      tools in a network namespace of their own instead.  pkg-config reads
+      only the prefix, so a host systemd.pc does not change the configuration
+      (no unit is installed either way), and git's search stops at the source
+      tree, so -V reports 20250605 and not the describe output of a checkout
+      the build tree happens to sit in.
+  - title: "Release and Debug"
+    description: >-
+      Release is meson's release buildtype at -O2 (-O2 as Debian and Ubuntu
+      build it, not meson's default -O3), without debug information; the
+      symbol table is kept.  Debug is meson's debug buildtype (-O0 -g).
+      build.sh fails if a binary's debug information does not match the
+      config.
+  - title: "Test"
+    description: >-
+      test.sh checks that the installed tools carry no setuid bit or file
+      capabilities and that ping4 and ping6 are links to ping, then runs every
+      other check from a copy of the prefix moved to another directory: -V
+      must report iputils 20250605 without libcap, IDN or NLS, and the tools
+      must load only the C library.  The live checks run in a user and network
+      namespace of the test's own (unshare -rn, which has none of the host's
+      interfaces), where the test brings the loopback up.  There it pings
+      127.0.0.1 and ::1 with the lab's options (-D -O -i 0.2 -W 1, with -I as
+      an address and as an interface) and checks every timestamped reply:
+      first as root over a raw socket, with ping_group_range at the
+      namespace's empty default; then, with CAP_NET_RAW dropped (setpriv), it
+      must be refused; then, with ping_group_range covering the group, over
+      ICMP datagram sockets, with CAP_NET_RAW and without it.  With the
+      namespace ignoring echo requests, -O must report each unanswered request
+      and ping exit 1.  ping4 must open only an IPv4 socket and refuse ::1,
+      ping6 only an IPv6 one and refuse 127.0.0.1.  Root, with CAP_NET_RAW and
+      without, may ping at -i 0.001; uid 1 with no capabilities (a nested user
+      namespace) pings with the lab's options over a datagram socket and at
+      -i 0.002, and is refused -i 0.001, -f without -i, multicast at -i 0.2
+      and -l 4.  tracepath must reach 127.0.0.1 in one hop.  arping must refuse lo as not ARPable, and
+      on a TAP interface whose other end (a small Python responder) answers
+      ARP for 192.0.2.2, it must get both replies.  Where the namespace cannot
+      be made or given its loopback (a container's seccomp filter, AppArmor's
+      userns restriction), tracepath runs on the host's loopback, and ping
+      does too when this process may ping there (CAP_NET_RAW, or a group inside
+      ping_group_range), and must refuse -i 0.001 to a user other than root;
+      otherwise ping must be refused and the live ping is reported as
+      skipped.
+  - title: "glibc"
+    description: >-
+      Built on glibc 2.38 or later, the tools need GLIBC_2.38 symbols (the C23
+      strtol, strtoul and sscanf, which _GNU_SOURCE selects), so a local pack
+      on Ubuntu 24.04 needs CVCPKG_GLIBC_FLOOR=2.39.  The fleet's Ubuntu 22.04
+      builders build them for its 2.35 floor; either runs on Ubuntu 24.04.
+  - title: "Linux only"
+    description: >-
+      Built for linux only.  iputils uses Linux-only socket options and is
+      not built for the BSDs or macOS, which have their own ping and
+      traceroute.
