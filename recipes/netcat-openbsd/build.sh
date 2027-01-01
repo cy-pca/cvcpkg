@@ -76,6 +76,11 @@ esac
 _bsd_cflags="$("${PKG_CONFIG}" --cflags libbsd)"
 _cflags="${_opt} -fPIE -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security"
 _cflags+=" -DDEBIAN_VERSION=\\\"1.239-1\\\" ${_bsd_cflags}${CFLAGS:+ ${CFLAGS}}"
+# netcat.c names IPTOS_DSCP_VA (DSCP 44, Voice-Admit, RFC 5865), which <netinet/ip.h> has only from glibc
+# 2.38: the builders' 2.35 failed at netcat.c:2134. Where the header lacks it, define it with glibc's value.
+if ! printf '#include <netinet/ip.h>\nint x = IPTOS_DSCP_VA;\n' | "${CC}" -x c -c -o /dev/null - 2>/dev/null; then
+    _cflags+=" -DIPTOS_DSCP_VA=0xb0"
+fi
 
 # nc finds libbsd.so.0 through $ORIGIN/../lib wherever the prefix is unpacked
 # (/usr/local, /opt/cvc, ...); libbsd.so.0 finds libmd.so.0 beside itself.  The
