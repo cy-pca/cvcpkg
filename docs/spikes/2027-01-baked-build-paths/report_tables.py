@@ -48,7 +48,7 @@ SEV = {
     "audio-cpp": ("medium", "espeak-ng data dir compiled in from a local build's /tmp/cvcpkg-audio-cpp-* tree", "S"),
     "audio-cpp-cuda": ("medium", "as audio-cpp", "S"),
     "swig": ("low", "SWIG library dir share/swig (built in /home/joe/cvcpkg-work)", "S"),
-    "openssl": ("medium", "static libcrypto.a keeps MODULESDIR/ENGINESDIR (a static consumer loading the legacy provider or an engine by name dlopens from /tmp); shared libcrypto uses the dirs beside itself", "R (no lookups, shared)"),
+    "openssl": ("high", "bin/c_rehash puts install/bin first on PATH and runs the openssl it finds there (c_rehash is often run as root over a CA dir); libcrypto's compiled-in MODULESDIR/ENGINESDIR, which a static libcrypto uses (the shared one uses the dirs beside itself)", "R (no provider lookups, shared); S (c_rehash)"),
     "libx11": ("medium", "XLOCALEDIR (Compose, locale DB), XErrorDB, XKeysymDB, Xcms.txt", "S"),
     "libxt": ("medium", "app-defaults search path (etc/X11, share/X11)", "S"),
     "aspell": ("medium", "dictionary and filter dir lib/aspell-0.60", "S"),

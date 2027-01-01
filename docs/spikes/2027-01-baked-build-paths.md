@@ -98,6 +98,7 @@ Severity, then name. "Files" counts the bundle's files the gate refuses.
 | high | gtk4 4.16.7+cvc.4 | 4 | etc (settings.ini), lib (module dirs), share | S |
 | high | libtasn1 4.20.0+cvc.1 | 1 | libtasn1 via a /tmp RUNPATH in asn1Coding/asn1Decoding/asn1Parser; .la | R (asn1Coding) |
 | high | libxml2 2.12.9+cvc.6 | 1 | the default XML catalog (etc/xml/catalog), consulted when resolving external DTDs and entities | S |
+| high | openssl 3.4.1+cvc.14 | 3 | bin/c_rehash puts install/bin first on PATH and runs the openssl it finds there (c_rehash is often run as root over a CA dir); libcrypto's compiled-in MODULESDIR/ENGINESDIR, which a static libcrypto uses (the shared one uses the dirs beside itself) | R (no provider lookups, shared); S (c_rehash) |
 | high | pkg-config 3.0.4+cvc.3 | 6 | the default .pc search path (lib/pkgconfig, share/pkgconfig): a planted .pc injects flags into any build | R (pkg-config, pkgconf) |
 | high | shiboken6 6.8.2+cvc.1 | 2 | a /tmp RUNPATH in bin/shiboken6 (also in the -cp311/-cp312/-cp313 columns); deps paths in its .pc and CMake targets | S |
 | medium | aspell 0.60.8+cvc.4 | 11 | dictionary and filter dir lib/aspell-0.60 | S |
@@ -117,7 +118,6 @@ Severity, then name. "Files" counts the bundle's files the gate refuses.
 | medium | make 4.4.1+cvc.2 | 1 | default include dir (a missing `include` is looked for there) and lib dir | S |
 | medium | ncurses 6.5+cvc.4 | 286 | terminfo search dir share/terminfo (entries can name init programs and files) | R (tput stats it) |
 | medium | opencolorio 2.5.0+cvc.1 | 1 | share/ocio/setup_ocio.sh puts install/bin and install/lib on PATH and LD_LIBRARY_PATH when sourced | S |
-| medium | openssl 3.4.1+cvc.14 | 3 | static libcrypto.a keeps MODULESDIR/ENGINESDIR (a static consumer loading the legacy provider or an engine by name dlopens from /tmp); shared libcrypto uses the dirs beside itself | R (no lookups, shared) |
 | medium | qt6 6.8.2+cvc.9 | 20 | qt-cmake/qt-cmake-create run the deps prefix's bin/cmake; .prl and CMake files name the deps prefix and source tree | S |
 | medium | xz 5.6.4+cvc.7 | 2 | message catalogs (share/locale) | S |
 | low | alsa-lib 1.2.16+cvc.4 | 1 | compiled-in config and plugin dirs behind relocatable-*.patch | R (aplay -L: no lookups) |
@@ -284,7 +284,8 @@ waits for Joe.
 6. **mariadb-connector-c**, **mariadb-server**: a plugin dir relative to the library; `/etc/mysql`.
 7. **libpulse**: an `$ORIGIN` RUNPATH; `/etc/pulse`; `/run`.
 8. **jack**, **mesa** (GBM backends): relative module dirs.
-9. **high:** libtasn1 and shiboken6 (RUNPATH; a rebuild may be enough), fontconfig (`/etc/fonts`),
+9. **high:** openssl (`c_rehash`'s prefix and the compiled-in module dirs: cvc.15), libtasn1 and
+   shiboken6 (RUNPATH; a rebuild may be enough), fontconfig (`/etc/fonts`),
    pkg-config (a default search path relative to the program), libxml2 (`/etc/xml/catalog`), gtk4,
    gstreamer (gst-ptp-helper), gdk-pixbuf (the `.thumbnailer` Exec line), cairo (cairo-trace).
 10. **medium and low**, then allow-list entries for the harmless files, as each recipe is next
