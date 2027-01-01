@@ -75,7 +75,13 @@ recipe:
   # /etc/ssl (NetBSD /etc/openssl; Windows the admin-only default), on
   # purpose: it holds the CA certificates.  Static builds keep the
   # compiled-in dirs.
-  cvc_revision: 14
+  # cvc.15 (build.sh platforms): the compiled-in MODULESDIR/ENGINESDIR are
+  # /usr/lib/{ossl-modules,engines-3}, not the job's /tmp/cvcpkg-builder/...
+  # install dir, which any local user can create (a static libcrypto loaded
+  # providers from there), and bin/c_rehash finds its prefix beside itself
+  # (it put <install dir>/bin first on PATH and ran the openssl there).  See
+  # docs/spikes/2027-01-baked-build-paths.md.
+  cvc_revision: 15
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
