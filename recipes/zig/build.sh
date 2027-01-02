@@ -11,7 +11,7 @@ set -euo pipefail
 : "${CVC_INSTALL_DIR:?CVC_INSTALL_DIR must be set}"
 : "${CVC_BUILD_DIR:?CVC_BUILD_DIR must be set}"
 
-ZIG_VER="0.15.2"
+ZIG_VER="0.17.1"
 BASE="https://ziglang.org/download/${ZIG_VER}"
 
 case "$(uname -m)" in
@@ -26,16 +26,16 @@ case "$(uname -s)" in
     *) echo "Unsupported host OS: $(uname -s)" >&2; exit 1 ;;
 esac
 
-# From https://ziglang.org/download/index.json for 0.15.2 (each file's minisign
+# From https://ziglang.org/download/index.json for 0.17.1 (each file's minisign
 # signature checked, see recipe.yaml). Keep in step with recipe.yaml's
 # source.artifacts and build.ps1's $expected.
 sha_for() {
     case "$1" in
-        x86_64-linux)   echo "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239" ;;
-        aarch64-linux)  echo "958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f" ;;
-        x86_64-macos)   echo "375b6909fc1495d16fc2c7db9538f707456bfc3373b14ee83fdd3e22b3d43f7f" ;;
-        aarch64-macos)  echo "3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b" ;;
-        x86_64-freebsd) echo "5509ff57cd3f219165caed0da10221739af82742b9edfcda3f7bfaf4da7212dd" ;;
+        x86_64-linux)   echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a" ;;
+        aarch64-linux)  echo "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795" ;;
+        x86_64-macos)   echo "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7" ;;
+        aarch64-macos)  echo "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d" ;;
+        x86_64-freebsd) echo "fd8b9728f05db2a9942fc1f18087c0e0d6dfccb7a51557b06cf026d3e4c78542" ;;
         *) echo "" ;;
     esac
 }
