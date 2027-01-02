@@ -106,7 +106,7 @@ notes:
     description: >-
       test.sh builds a consumer against a moved copy of the prefix with the
       flags atk.pc, atspi-2.pc and atk-bridge-2.0.pc give and runs it with no
-      session bus: ATK's version and role and state names, atspi's version
-      and role names, and atk-bridge's entry points.  It checks each library
+      session bus: ATK's version, a role name ("button" in 2.62) both ways and
+      state names, atspi's version and role name, and atk-bridge's entry points.  It checks each library
       loads from the moved copy, needs only what the recipe declares, and has
       only $ORIGIN RUNPATH entries.

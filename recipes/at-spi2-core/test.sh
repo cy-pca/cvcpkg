@@ -105,9 +105,10 @@ int main(void)
     CHECK(amaj == 2 && amin == 62 && amic == 2, "atk is not 2.62.2");
     CHECK(smaj == 2 && smin == 62 && smic == 2, "atspi is not 2.62.2");
 
+    /* 2.62 names the push button role "button" (ARIA's name), in ATK and atspi alike. */
     const gchar *r = atk_role_get_name(ATK_ROLE_PUSH_BUTTON);
-    CHECK(r && strcmp(r, "push button") == 0, "atk_role_get_name(PUSH_BUTTON) = %s", r ? r : "(null)");
-    CHECK(atk_role_for_name("push button") == ATK_ROLE_PUSH_BUTTON, "atk_role_for_name(push button)");
+    CHECK(r && strcmp(r, "button") == 0, "atk_role_get_name(PUSH_BUTTON) = %s", r ? r : "(null)");
+    CHECK(r && atk_role_for_name(r) == ATK_ROLE_PUSH_BUTTON, "atk_role_for_name(%s)", r ? r : "(null)");
     CHECK(atk_role_for_name("no such role") == ATK_ROLE_INVALID, "atk_role_for_name(no such role)");
     const gchar *st = atk_state_type_get_name(ATK_STATE_FOCUSED);
     CHECK(st && strcmp(st, "focused") == 0, "atk_state_type_get_name(FOCUSED) = %s", st ? st : "(null)");
@@ -120,7 +121,7 @@ int main(void)
     g_object_unref(set);
 
     gchar *sr = atspi_role_get_name(ATSPI_ROLE_PUSH_BUTTON);
-    CHECK(sr && strcmp(sr, "push button") == 0, "atspi_role_get_name(PUSH_BUTTON) = %s", sr ? sr : "(null)");
+    CHECK(sr && strcmp(sr, "button") == 0, "atspi_role_get_name(PUSH_BUTTON) = %s", sr ? sr : "(null)");
     g_free(sr);
 
     /* atk-bridge's entry points resolve (calling init would look for a session bus). */
