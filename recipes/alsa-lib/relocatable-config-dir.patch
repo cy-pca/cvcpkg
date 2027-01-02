@@ -1,5 +1,5 @@
 diff --git a/src/conf.c b/src/conf.c
-index b0dd629..e91698c 100644
+index b0dd629..dd41699 100644
 --- a/src/conf.c
 +++ b/src/conf.c
 @@ -586,6 +586,58 @@ static void free_include_paths(struct filedesc *fd)
@@ -21,9 +21,9 @@ index b0dd629..e91698c 100644
 + * build time.
 + *
 + * cvcpkg builds under an ephemeral sandbox prefix and relocates the package
-+ * into each consumer's prefix, so the compiled-in ALSA_CONFIG_DIR (e.g.
-+ * /tmp/cvcpkg-builder/.../install/share/alsa) is a dead path on the consumer
-+ * and snd_config_update_r() fails with "Cannot access file .../alsa.conf".
++ * into each consumer's prefix, where --prefix's config dir (the sandbox's
++ * .../install/share/alsa) does not exist, so build.sh compiles in the system's
++ * /usr/share/alsa as ALSA_CONFIG_DIR instead, which is not the package's tree.
 + * libasound installs at <prefix>/lib/libasound.so.2 with its config tree at
 + * <prefix>/share/alsa, so <origin>/../share/alsa points back at it wherever the
 + * prefix lands.  This mirrors snd_dlinfo_origin() in dlmisc.c, which already
