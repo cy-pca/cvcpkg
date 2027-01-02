@@ -1,0 +1,112 @@
+schema_version: 1
+recipe:
+  name: at-spi2-core
+  upstream_version: "2.62.2"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://gitlab.gnome.org/GNOME/at-spi2-core
+  license: LGPL-2.1-or-later
+  tags: [libraries, accessibility, gui]
+  description: >-
+    The GNOME accessibility libraries from at-spi2-core 2.62.2 (the current
+    stable series): ATK (libatk-1.0), the AT-SPI client library
+    (libatspi), and the ATK-to-AT-SPI bridge (libatk-bridge-2.0), which
+    at-spi2-core has shipped together since 2.45.  Chromium's Linux builds
+    link all three, headless shell included.  The libraries only: no
+    accessibility bus launcher, registry daemon or session files; a
+    distribution's at-spi2-core provides those where a desktop runs them.
+
+source:
+  # Built from the source package at-spi2-core-src, which pins the upstream tarball
+  # (https://download.gnome.org/sources/at-spi2-core/2.62/at-spi2-core-2.62.2.tar.xz).
+  type: package
+  package: at-spi2-core-src
+
+patches:
+  # ATSPI_LOCALEDIR is the system's /usr/share/locale, not <prefix>/share/locale,
+  # which is the build job's scratch dir under /tmp.
+  - system-locale-dir.patch
+
+depends:
+  build:
+    - name: at-spi2-core-src
+      version: "==2.62.2"
+    - meson
+    - ninja
+    - pkg-config
+    # meson.build's python.find_installation('python3'), xml/'s
+    # generate-introspection.py, and glib's glib-mkenums/glib-genmarshal
+    # (#!/usr/bin/env python3 scripts): build.sh puts the build prefix first on
+    # PATH, so they run on cvcpkg's python.
+    - name: python3
+      platforms: [linux]
+    # meson.build requires libxml-2.0 (>= 2.9.1) but nothing here links it.
+    - name: libxml2
+  runtime:
+    - name: glib
+      version: "^2.80"
+    - name: dbus
+      version: "^1.16"
+    # -Dx11=enabled: libatspi's X11 device event code (atspi-device-x11.c).
+    - name: libx11
+    - name: libxi
+    - name: libxtst
+  host_tools: []
+
+# Linux only: what Chromium's Linux builds need.  at-spi2-core also builds on
+# the BSDs and (atk only) macOS and Windows; not covered here.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - lib/libatk-1.0.*              # .so, .so.0, .so.0.x.y (shared) or .a (static)
+    - lib/libatspi.*
+    - lib/libatk-bridge-2.0.*
+    - include/atk-1.0/
+    - include/at-spi-2.0/
+    - include/at-spi2-atk/
+    - lib/pkgconfig/atk.pc
+    - lib/pkgconfig/atspi-2.pc
+    - lib/pkgconfig/atk-bridge-2.0.pc
+  pkg_config:
+    - atk
+    - atspi-2
+    - atk-bridge-2.0
+
+test:
+  script: test.sh
+
+notes:
+  - title: "What is built"
+    description: >-
+      Meson with introspection, docs, the GTK 2 module and systemd off, and
+      X11 on.  pkg-config sees only the cvcpkg prefixes (PKG_CONFIG_LIBDIR),
+      so the optional XRes, libsystemd and dbus-glib dependencies can never
+      come from the builder's /usr.  at-spi-bus-launcher, at-spi2-registryd,
+      their D-Bus service, autostart and systemd files, the GTK module
+      .desktop file and the Python GI override are built or installed by
+      upstream's meson but removed before packaging: they compile in or
+      name the build's libexec, data and config dirs, and a session that
+      wants an accessibility bus gets it from the distribution.  Without
+      one, libatspi and libatk-bridge find no bus and stay inactive, as on
+      a distribution with no accessibility bus running.
+  - title: "Paths"
+    description: >-
+      system-locale-dir.patch makes libatspi bind its text domain to
+      /usr/share/locale, the system's, and no catalogs are shipped.  No
+      other directory is compiled into the three libraries; build.sh fails
+      if any of them names the install dir.  $ORIGIN RUNPATH; the .pc files
+      are rewritten to be relocatable.
+  - title: "Test"
+    description: >-
+      test.sh builds a consumer against a moved copy of the prefix with the
+      flags atk.pc, atspi-2.pc and atk-bridge-2.0.pc give and runs it with no
+      session bus: ATK's version and role and state names, atspi's version
+      and role names, and atk-bridge's entry points.  It checks each library
+      loads from the moved copy, needs only what the recipe declares, and has
+      only $ORIGIN RUNPATH entries.

@@ -1,0 +1,29 @@
+cvcpkg: compile the system's locale dir into libatspi, not the build's.
+
+ATSPI_LOCALEDIR was <prefix>/share/locale, and cvcpkg's prefix is the build
+job's scratch install dir (/tmp/cvcpkg-builder/cvcpkg-job-at-spi2-core-<id>/
+.../install), which does not exist where the bundle is unpacked.  /tmp is
+world-writable, so any local user could create that directory and supply the
+message catalogs libatspi binds its text domain to (bindtextdomain in
+atspi/atspi-misc.c).  The pack gate refuses such a bundle.  (atk's own
+bindtextdomain in atk/atkprivate.c is under ENABLE_NLS, which this meson build
+never defines.)
+
+The bundle ships no catalogs (build.sh removes share/locale), so the system's
+/usr/share/locale is the one place translations can come from: a
+distribution's at-spi2-core catalogs, when installed.
+
+--- a/meson.build
++++ b/meson.build
+@@ -121,7 +121,10 @@
+   systemd_user_dir = join_paths(get_option('prefix'), 'lib/systemd/user')
+ endif
+ 
+-at_spi_conf.set_quoted('ATSPI_LOCALEDIR', join_paths(atspi_datadir, 'locale'))
++# cvcpkg: libatspi binds its text domain to the system's locale dir, not one
++# under the prefix: meson's prefix is the build job's scratch install dir,
++# which would otherwise be compiled in, and the bundle ships no catalogs.
++at_spi_conf.set_quoted('ATSPI_LOCALEDIR', '/usr/share/locale')
+ 
+ # Dependencies
+ libdbus_req_version = '>= 1.5'

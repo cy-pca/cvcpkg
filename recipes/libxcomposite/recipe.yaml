@@ -1,0 +1,70 @@
+schema_version: 1
+recipe:
+  name: libxcomposite
+  upstream_version: "0.4.7"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://www.x.org/
+  license: MIT
+  tags: [libraries, x11, graphics]
+  description: >-
+    X Composite extension client library (Xcomposite).  Chromium's Linux
+    builds need it (libXcomposite.so.1), headless shell included.
+
+source:
+  # Built from the source package libxcomposite-src, which pins the upstream tarball
+  # (https://xorg.freedesktop.org/releases/individual/lib/libXcomposite-0.4.7.tar.xz).
+  type: package
+  package: libxcomposite-src
+
+patches: []
+
+depends:
+  build:
+    - name: libxcomposite-src
+      version: "==0.4.7"
+    - pkg-config
+    # compositeproto and fixesproto.  (libx11 brings xorgproto at runtime too,
+    # for consumers of xcomposite.pc's Requires: xproto compositeproto.)
+    - name: xorgproto
+  runtime:
+    - name: libx11
+    - name: libxfixes
+  host_tools: []
+
+# Linux only: the platform Chromium's headless shell runs on in CI.  The BSDs
+# would build with the same ./configure, as libxdamage does, but are not
+# checked here.
+build:
+  matrix:
+    - platform: linux
+      script: build.sh
+
+package:
+  files:
+    - lib/libXcomposite.*           # .so, .so.1, .so.1.0.0 (shared) or .a (static)
+    - lib/pkgconfig/xcomposite.pc
+    - include/X11/extensions/Xcomposite.h
+    - share/man/man3/
+  pkg_config:
+    - xcomposite
+
+test:
+  script: test.sh
+
+notes:
+  - title: "Build"
+    description: >-
+      Upstream's ./configure from the release tarball, shared or static as the
+      link mode asks, with a $ORIGIN RUNPATH; the libtool archive is removed
+      and xcomposite.pc is rewritten relative to ${pcfiledir}.
+  - title: "Test"
+    description: >-
+      test.sh builds a consumer against a moved copy of the prefix with the
+      flags its xcomposite.pc gives and runs it with no X server: the
+      library's XCompositeVersion() must equal the header's (0.4.x).  It
+      checks the consumer loads the moved copy's libXcomposite.so.1, that the
+      library needs only libX11, libXfixes and libc, and that its RUNPATH is
+      $ORIGIN-relative.
