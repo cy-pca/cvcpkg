@@ -8,10 +8,10 @@ $ErrorActionPreference = 'Stop'
 
 # Keep in step with build.sh's ZIG_VER/sha_for() and recipe.yaml's
 # source.artifacts -- three places, one release.
-$ver = '0.15.2'
+$ver = '0.17.1'
 $dist = "zig-x86_64-windows-$ver"
 $file = "$dist.zip"
-$expected = '3a0ed1e8799a2f8ce2a6e6290a9ff22e6906f8227865911fb7ddedc3cc14cb0c'
+$expected = 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e'
 
 $zip = Join-Path $env:CVC_BUILD_DIR $file
 Write-Host "Downloading https://ziglang.org/download/$ver/$file ..."
