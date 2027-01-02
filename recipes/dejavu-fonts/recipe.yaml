@@ -1,0 +1,66 @@
+schema_version: 1
+recipe:
+  name: dejavu-fonts
+  upstream_version: "2.37"
+  cvc_revision: 1
+  maintainer: "cvcpkg group"
+  maintainer_email: "info@cvcpkg.org"
+  maintainer_url: "https://cvcpkg.org"
+  homepage: https://dejavu-fonts.github.io/
+  # The Bitstream Vera Fonts licence for the Vera-derived glyphs, the Arev
+  # Fonts licence (SPDX has no id for it) for the Greek, Cyrillic and other
+  # glyphs taken from Tavmjong Bah's Arev fonts, and DejaVu's own changes in
+  # the public domain. The text of all three is in upstream's LICENSE.
+  license: "Bitstream-Vera AND LicenseRef-Arev-Fonts AND LicenseRef-Public-Domain"
+  tags: [fonts, data]
+  description: >-
+    DejaVu Sans, Serif and Sans Mono 2.37 (TrueType), with their condensed,
+    ExtraLight and Math TeX Gyre faces: the Bitstream Vera fonts extended to
+    a wide Unicode coverage (Latin, Greek, Cyrillic, Armenian, Georgian,
+    Hebrew, Arabic, arrows, mathematical symbols, box drawing). Installed
+    into share/fonts/truetype/dejavu where the cvcpkg fontconfig (cvc.4+)
+    finds them; also a fallback font for symbols a UI font lacks.
+
+# Upstream's own TrueType release tarball, attached to the 2.37 release
+# (https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37).
+# The .ttf files ARE upstream's build output: the source tarball needs
+# FontForge to generate them, which cvcpkg does not package. Fonts are
+# platform-independent data, so nothing here is machine code. The sha256 is
+# the one on https://dejavu-fonts.github.io/Download.html.
+source:
+  type: tarball
+  url: https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2
+  sha256: "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
+  strip_components: 1
+
+patches: []
+
+depends:
+  build: []
+  runtime: []
+  host_tools: []
+
+build:
+  build_type_independent: true
+  matrix:
+    # noarch: twenty-two .ttf files and the licence, identical on every
+    # platform. Built once, installed everywhere (the same shape as
+    # liberation-fonts and ca-bundle).
+    - platform: any
+      script: build.sh
+
+package:
+  files:
+    - share/fonts/truetype/dejavu/
+    - share/doc/dejavu-fonts/
+
+notes:
+  - title: "Discovery"
+    description: >-
+      fontconfig cvc.4 and later lists <prefix>/share/fonts in its
+      fonts.conf, so pango, cairo, WeasyPrint and LibreOffice in the same
+      prefix pick these fonts up with no configuration. A program that
+      loads a font file directly (FreeType, Dear ImGui) finds them at
+      <prefix>/share/fonts/truetype/dejavu/DejaVuSansMono.ttf and so on.
+      Upstream's optional fontconfig snippets (fontconfig/*.conf in the
+      tarball) are not installed.
