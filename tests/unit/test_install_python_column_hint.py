@@ -7,6 +7,13 @@ is named ``openpyxl``.  `cvcpkg install openpyxl` failed with "no bundles found
 in catalog for this platform tuple.", which reads like a platform problem.  It
 now lists the columns and gives an example command; a name with no columns keeps
 the old error.
+
+With ``--fallback-to-source`` the bare name was queued for a source build, so
+every catalog bundle was installed before it failed with "no prebuilt binary and
+no recipe found for 'openpyxl'"; it now fails first, with the same hint, unless
+a recipe has the bare name.  `cvcpkg download openpyxl` failed with the
+resolver's "no candidate for 'openpyxl'" and now gives the hint too, with
+``cvcpkg download`` examples.
 """
 
 from __future__ import annotations
@@ -18,7 +25,7 @@ import yaml
 
 from cvcpkg.catalog import catalog_entries
 from cvcpkg.cli import main
-from cvcpkg.cli._install import _python_column_hints
+from cvcpkg.cli._helpers import _python_column_hints
 from cvcpkg.manifest import ComponentReq
 
 _INTERPRETERS = ("311", "312", "313", "313t")
@@ -180,3 +187,183 @@ def test_org_qualified_request_only_counts_that_orgs_columns():
     assert "published once per interpreter as openpyxl-cp312;" in hints["openpyxl"]
     assert "cvcpkg install acme/openpyxl-cp312    (installs python312 with it)" in hints["openpyxl"]
     assert _python_column_hints([req], entries[1:], {"openpyxl": "acme"}, {}) == {}
+
+
+# ── install --fallback-to-source ────────────────────────────────
+
+
+def _install_from_source(tmp_path, cat, *args, recipes=()):
+    """`cvcpkg install --fallback-to-source` with only *recipes* on the recipe path.
+
+    Returns (exit code, events), events being "install X" / "build X" in order.
+    The source build is the real one unless a recipe in *recipes* matches.
+    """
+    from cvcpkg import installer
+
+    root = tmp_path / "recipes"
+    root.mkdir()
+    for name in recipes:
+        (root / name).mkdir()
+        recipe = {
+            "schema_version": 1,
+            "recipe": {
+                "name": name,
+                "upstream_version": "1.0.0",
+                "cvc_revision": 1,
+                "license": "MIT",
+            },
+            "source": {"type": "none"},
+            "depends": {"build": []},
+            "build": {"matrix": [{"platform": "linux", "script": "build.sh"}]},
+            "package": {"files": ["lib/"]},
+        }
+        (root / name / "recipe.yaml").write_text(yaml.safe_dump(recipe))
+    events: list[str] = []
+    real_build = installer.build_from_source_fallback
+
+    def build(name, *a, **kw):
+        events.append(f"build {name}")
+        if name not in recipes:
+            real_build(name, *a, **kw)
+
+    with (
+        mock.patch(
+            "cvcpkg.installer.install_entry",
+            side_effect=lambda entry, *a, **kw: events.append(f"install {entry.name}"),
+        ),
+        mock.patch("cvcpkg.installer.build_from_source_fallback", side_effect=build),
+    ):
+        ret = main(
+            [
+                "install",
+                *args,
+                "--catalog",
+                str(cat),
+                "--prefix",
+                str(tmp_path / "prefix"),
+                "--platform",
+                "linux",
+                "--arch",
+                "x86_64",
+                "--recipes-dir",
+                str(root),
+                "--no-default-recipes",
+                "--fallback-to-source",
+            ]
+        )
+    return ret, events
+
+
+def test_fallback_to_source_names_the_columns_before_installing_anything(tmp_path, capsys):
+    ret, events = _install_from_source(tmp_path, _python_catalog(tmp_path), "python3", "openpyxl")
+    assert ret != 0
+    # Not python3 and python313 first, then the doomed openpyxl build.
+    assert events == []
+    out, err = capsys.readouterr()
+    assert "will be built from source" not in out
+    assert "no recipe found" not in err
+    assert (
+        "requested component(s) not found in the catalog for this platform tuple: openpyxl "
+        "(and no recipe has that name, so --fallback-to-source cannot build it)\n" in err
+    )
+    assert (
+        "published once per interpreter as "
+        "openpyxl-cp311, openpyxl-cp312, openpyxl-cp313, openpyxl-cp313t;" in err
+    )
+    assert "    cvcpkg install openpyxl-cp313    (installs python313 with it)" in err
+    assert "cvcpkg install python3 openpyxl-cp313" in err
+
+
+def test_fallback_to_source_alone_says_columns_not_no_bundles(tmp_path, capsys):
+    ret, events = _install_from_source(tmp_path, _python_catalog(tmp_path), "openpyxl")
+    assert ret != 0
+    assert events == []
+    err = capsys.readouterr().err
+    assert "no bundles found in catalog" not in err
+    assert "openpyxl is a Python library" in err
+
+
+def test_fallback_to_source_still_builds_a_recipe_with_the_bare_name(tmp_path, capsys):
+    ret, events = _install_from_source(
+        tmp_path, _python_catalog(tmp_path), "openpyxl", recipes=("openpyxl",)
+    )
+    assert ret == 0
+    assert events == ["build openpyxl"]
+    assert "Python library" not in capsys.readouterr().err
+
+
+def test_fallback_to_source_with_a_name_matching_nothing_is_unchanged(tmp_path, capsys):
+    ret, events = _install_from_source(tmp_path, _python_catalog(tmp_path), "python3", "openpyx")
+    assert ret != 0
+    # No columns, so the name is still queued for a source build, after the bundles.
+    assert events == ["install python3", "install python313", "build openpyx"]
+    err = capsys.readouterr().err
+    assert "no prebuilt binary and no recipe found for 'openpyx'" in err
+    assert "Python library" not in err
+
+
+# ── download ────────────────────────────────────────────────────
+
+
+def _download(tmp_path, cat, *args):
+    """Run `cvcpkg download` for linux/x86_64 against *cat*; return (exit code, names)."""
+
+    def fetch(entry, cache_dir):
+        archive = tmp_path / "cache" / f"{entry.name}.tar.gz"
+        archive.parent.mkdir(exist_ok=True)
+        archive.write_bytes(b"")
+        return archive
+
+    with mock.patch("cvcpkg.installer.download_bundle", side_effect=fetch) as dl:
+        ret = main(
+            [
+                "download",
+                *args,
+                "--catalog",
+                str(cat),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--platform",
+                "linux",
+                "--arch",
+                "x86_64",
+            ]
+        )
+    return ret, sorted(c.args[0].name for c in dl.call_args_list)
+
+
+def test_download_bare_library_name_lists_its_columns(tmp_path, capsys):
+    ret, downloaded = _download(tmp_path, _python_catalog(tmp_path), "python3", "openpyxl==3.1.5")
+    assert ret != 0
+    assert downloaded == []
+    err = capsys.readouterr().err
+    assert "no candidate for 'openpyxl'" not in err
+    assert (
+        "requested component(s) not found in the catalog for this platform tuple: openpyxl\n" in err
+    )
+    assert (
+        "published once per interpreter as "
+        "openpyxl-cp311, openpyxl-cp312, openpyxl-cp313, openpyxl-cp313t; "
+        "no package is named openpyxl itself. Download the column for your interpreter" in err
+    )
+    assert "    cvcpkg download openpyxl-cp313==3.1.5    (downloads python313 with it)" in err
+    assert (
+        "    cvcpkg download python3 openpyxl-cp313==3.1.5    "
+        "(for a bare python3, which runs python313)" in err
+    )
+    assert "cvcpkg install" not in err
+
+
+def test_download_name_matching_nothing_keeps_the_resolver_error(tmp_path, capsys):
+    ret, downloaded = _download(tmp_path, _python_catalog(tmp_path), "openpyx")
+    assert ret != 0
+    assert downloaded == []
+    err = capsys.readouterr().err
+    assert "no candidate for 'openpyx'" in err
+    assert "Python library" not in err
+
+
+def test_download_of_a_column_is_unchanged(tmp_path):
+    ret, downloaded = _download(tmp_path, _python_catalog(tmp_path), "openpyxl-cp312")
+    assert ret == 0
+    assert downloaded == ["et-xmlfile-cp312", "openpyxl-cp312", "python312"]

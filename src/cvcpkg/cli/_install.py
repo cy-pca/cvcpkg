@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import os
-import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -23,6 +22,8 @@ from cvcpkg.cli._helpers import (
     _no_default_recipes_opt,
     _platform_opt,
     _prefix_opt,
+    _python_column_hints,
+    _python_columns,
     _recipes_dir_opt,
     _resolve_recipes_dirs,
     _validate_org_slug,
@@ -287,6 +288,7 @@ def install(
     )
     from cvcpkg.errors import InstallError, IntegrityError, ResolveError, SchemaError
     from cvcpkg.installer import (
+        _find_recipe_dir,
         build_from_source_fallback,
         install_entry,
         license_gated_components,
@@ -644,6 +646,20 @@ def install(
     # Built after every catalog bundle is in place (the source loop runs last),
     # so a local build finds its catalog deps -- a wheel, its interpreter.
     source_only = local_built + [n for n in source_only if n not in local_built]
+    # With --fallback-to-source a bare Python library name (`install openpyxl`)
+    # has no bundle, so it is queued for a source build -- but no recipe has the
+    # bare name either, and that build failed only after every catalog bundle
+    # was installed.  Leave such a name unresolved, so the check below names its
+    # columns before anything is installed.  The recipe lookup is the one
+    # build_from_source_fallback makes.
+    source_only = [
+        n
+        for n in source_only
+        if not (
+            _python_columns(n, entries, requested_org.get(n))
+            and _find_recipe_dir(n, _local_rdirs) is None
+        )
+    ]
 
     # A recipe with `license_acceptance:` (msvc: Microsoft's Build Tools and
     # Windows SDK licenses) downloads its payload under terms only the user can
@@ -754,7 +770,11 @@ def install(
             "no bundles found in catalog for this platform tuple." + root_hint
         )
     if unresolved:
-        if fallback_to_source or all(c.name in column_hints for c in unresolved):
+        if fallback_to_source and column_hints:
+            # Only a bare library with no recipe is left unresolved here (see
+            # the source_only filter above).
+            hint = " (and no recipe has that name, so --fallback-to-source cannot build it)"
+        elif fallback_to_source or all(c.name in column_hints for c in unresolved):
             # No recipe is named after the bare library either, so
             # --fallback-to-source would not build it.
             hint = ""
@@ -1166,73 +1186,6 @@ def _installed_bundles(prefix_path: Path | None) -> dict[str, str]:
         return {b.name: b.version for b in Lockfile.read(lock_path).bundles}
     except Exception:
         return {}
-
-
-# `<name>-cp311` / `-cp312` / `-cp313` / `-cp313t`: one column per CPython
-# recipe (tools/gen_python_recipes.py).  Script-less library columns declare no
-# `provides: [<name>]`, so the bare name is no package at all.
-_PYTHON_COLUMN = re.compile(r"-cp(\d+)(t?)$")
-
-
-def _python_column_hints(
-    unresolved: list[ComponentReq],
-    entries: list[CatalogEntry],
-    requested_org: dict[str, str],
-    installed: dict[str, str],
-) -> dict[str, str]:
-    """``{name: hint}`` for each unresolved name with ``<name>-cpNN[t]`` columns.
-
-    The hint lists the columns *entries* (this platform tuple) has and gives
-    example commands: the column of an interpreter already in the prefix, else
-    of the newest one with the GIL, and the column of the interpreter the
-    ``python3`` meta runs.  A name with no column is left out, so its error
-    stays as it was.
-    """
-    from cvcpkg.semver import version_sort_key
-
-    python3 = [e for e in entries if e.name == "python3"]
-    python3_runs = ""
-    if python3:
-        newest = max(python3, key=lambda e: version_sort_key(e.version))
-        python3_runs = next(
-            (d.name for d in newest.required_deps if re.fullmatch(r"python\d+t?", d.name)), ""
-        )
-
-    hints: dict[str, str] = {}
-    for req in unresolved:
-        org = requested_org.get(req.name)
-        # column name -> (cpython version, "t" when free-threaded)
-        columns: dict[str, tuple[int, str]] = {}
-        for e in entries:
-            m = _PYTHON_COLUMN.search(e.name)
-            if m and e.name[: m.start()] == req.name and not (org and e.org != org):
-                columns[e.name] = (int(m.group(1)), m.group(2))
-        if not columns:
-            continue
-        order = sorted(columns, key=columns.__getitem__)
-        interp = {col: f"python{v}{t}" for col, (v, t) in columns.items()}
-        qual = f"{req.org}/" if req.org else ""
-        in_prefix = [col for col in order if interp[col] in installed]
-        if in_prefix:
-            example = in_prefix[-1]
-            why = f"{interp[example]} is already in this prefix"
-        else:
-            example = ([col for col in order if not columns[col][1]] or order)[-1]
-            why = f"installs {interp[example]} with it"
-        lines = [
-            f"  {req.name} is a Python library, published once per interpreter as "
-            f"{', '.join(order)}; no package is named {req.name} itself. "
-            f"Install the column for your interpreter, e.g.:",
-            f"    cvcpkg install {qual}{example}{req.version}    ({why})",
-        ]
-        python3_col = next((col for col in order if interp[col] == python3_runs), "")
-        if python3_col:
-            lines.append(
-                f"    cvcpkg install python3 {qual}{python3_col}{req.version}    "
-                f"(for a bare python3, which runs {python3_runs})"
-            )
-        hints[req.name] = "\n".join(lines)
-    return hints
 
 
 def _installed_exclusivity(
