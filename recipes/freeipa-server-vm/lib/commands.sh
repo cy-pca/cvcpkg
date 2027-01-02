@@ -127,6 +127,8 @@ cmd_init() {
     done
     [[ $domain =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || die "--domain: give a DNS domain with at least two labels"
     [ -n "$realm" ] || realm=$(printf '%s' "$domain" | tr '[:lower:]' '[:upper:]')
+    # ipa-server-install refuses a one-label realm ("single label realms are not supported").
+    [[ $realm =~ ^[A-Z0-9-]+(\.[A-Z0-9-]+)+$ ]] || die "--realm: give an upper-case realm with at least two labels, e.g. ${domain^^} (FreeIPA refuses a single-label realm such as ${realm%%.*})"
     valid_name "$server" || die "--server: bad host name $server"
     [[ $dns =~ ^(yes|no)$ && $ca =~ ^(yes|no)$ ]] || die "--dns and --ca take yes or no"
     [ "$ca" = yes ] || [ -d "$certs" ] || die "--ca no needs --certs DIR (http.p12, dirsrv.p12, ca.crt, http.pin, dirsrv.pin)"

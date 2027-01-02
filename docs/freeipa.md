@@ -164,7 +164,7 @@ VXLAN. On such a network the hosts and the VMs reach each other, which VMs on ma
 can't. freeipa-vm creates nothing on that network and changes nothing there:
 
 ```bash
-$F init corp --cli lxc --target node1 --pool bulk --domain corp.example.internal --realm CORP \
+$F init corp --cli lxc --target node1 --pool bulk --domain corp.example.internal --realm CORP.EXAMPLE.INTERNAL \
     --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.30.0.10 --mtu 1450 \
     --egress macvlan:eno3 --forwarder 10.30.0.16 \
     --mac 00:16:3e:aa:00:10 --egress-mac 00:16:3e:aa:01:10

@@ -79,11 +79,11 @@ fi
 
 # 3b. --parent: a host bridge we don't manage (static addresses from the seed,
 #     an egress NIC by DHCP); nothing is created, nothing is filtered by an ACL.
-"$F" init t5 --domain cypca.example.test --realm CYPCA --parent br-mgmt --subnet 10.30.0.0/24 \
+"$F" init t5 --domain cypca.example.test --realm CYPCA.EXAMPLE.TEST --parent br-mgmt --subnet 10.30.0.0/24 \
     --ip 10.30.0.10 --mtu 1450 --egress macvlan:eno3 --mac 00:16:3e:aa:00:10 --egress-mac 00:16:3e:aa:01:10 \
     --target m0 --forwarder 10.30.0.16 --cli lxc --pool p1 2>/dev/null || { echo "FAIL: init --parent"; exit 1; }
 E5="$FREEIPA_VM_HOME/t5/deployment.env"
-for l in 'NIC_MODE=parent' 'BRIDGE=br-mgmt' 'BRIDGE_CREATE=no' 'MTU=1450' 'EGRESS=macvlan:eno3' 'REALM=CYPCA' \
+for l in 'NIC_MODE=parent' 'BRIDGE=br-mgmt' 'BRIDGE_CREATE=no' 'MTU=1450' 'EGRESS=macvlan:eno3' 'REALM=CYPCA.EXAMPLE.TEST' \
          'IP_ipa1=10.30.0.10' 'MAC_ipa1=00:16:3e:aa:00:10' 'EGRESS_MAC_ipa1=00:16:3e:aa:01:10' 'ISOLATE=no' \
          'NAT=on' 'FORWARDERS=10.30.0.16' 'DRILL_SUBNET=10.30.1.0/24' 'TARGET=m0'; do
     grep -qx "$l" "$E5" || { echo "FAIL: --parent: no $l"; cat "$E5"; exit 1; }
@@ -95,6 +95,8 @@ refused_init() { # refused_init WHY ARGS...: init must refuse ARGS
     fi
     rm -rf "$FREEIPA_VM_HOME/tx"
 }
+refused_init "a single-label realm" --subnet 10.20.30.0/24 --realm CYPCA
+refused_init "a lower-case realm" --subnet 10.20.30.0/24 --realm cypca.example.test
 refused_init "--parent without --egress" --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.30.0.10
 refused_init "--parent without --ip" --parent br-mgmt --subnet 10.30.0.0/24 --egress macvlan:eno3
 refused_init "--parent with --ip outside --subnet" --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.31.0.10 --egress macvlan:eno3
