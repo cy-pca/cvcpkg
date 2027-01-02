@@ -106,7 +106,7 @@ if [[ "${link}" == shared ]]; then
     needed="$(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<<"${dyn}")"
     for n in ${needed}; do
         case "${n}" in
-            libX11.so.6|libXfixes.so.3|libc.so.6) ;;
+            libX11.so.6|libXfixes.so.3|libc.so.6|ld-linux*.so.*) ;;
             *) fail "libXcomposite.so.1 needs ${n}" ;;
         esac
     done

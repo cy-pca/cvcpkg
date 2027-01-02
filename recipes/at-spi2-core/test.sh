@@ -173,6 +173,8 @@ for l in libatk-1.0.so.0 libatspi.so.0 libatk-bridge-2.0.so.0; do
     [[ "${soname}" == "${l}" ]] || fail "${l} has SONAME '${soname}'"
     needed="$(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<<"${dyn}")"
     for n in ${needed}; do
+        # The dynamic loader is NEEDED on aarch64 (ld-linux-aarch64.so.1).
+        case "${n}" in ld-linux*.so.*) continue ;; esac
         case "${allowed}" in *" ${n} "*) ;; *) fail "${l} needs ${n}" ;; esac
     done
     rpath="$(sed -n 's/.*(\(RUNPATH\|RPATH\)).*\[\(.*\)\]/\2/p' <<<"${dyn}")"
