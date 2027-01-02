@@ -1,13 +1,12 @@
 schema_version: 1
 recipe:
   name: pango
-  upstream_version: "1.54.0"
-  # cvc.2: add the windows build (build.ps1, Meson + MSVC) and the MSVC
-  # artifact patterns.  +cvc.1 was POSIX-only, which left gtk4's
-  # `platform: windows` matrix entry a phantom claim.  The file set also
-  # gains libpangowin32, which upstream builds unconditionally on windows
-  # and +cvc.1 had no pattern for, so this is a real content change.
-  cvc_revision: 2
+  # 1.56: GTK 4.18 needs pango >= 1.56 (its meson.build).  1.56.3 is the last
+  # 1.56 release that builds with glib 2.80, cvcpkg's glib; 1.56.4 requires
+  # glib 2.82.  1.56.3 needs what 1.54 did (glib >= 2.80, harfbuzz >= 8.4,
+  # cairo >= 1.18, fontconfig >= 2.15), so the runtime ranges below hold.
+  upstream_version: "1.56.3"
+  cvc_revision: 1
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -20,11 +19,16 @@ recipe:
 
 source:
   # Built from the source package pango-src, which pins the upstream tarball
-  # (https://download.gnome.org/sources/pango/1.54/pango-1.54.0.tar.xz).
+  # (https://download.gnome.org/sources/pango/1.56/pango-1.56.3.tar.xz).
   type: package
   package: pango-src
 
-patches: []
+patches:
+  # The deprecated pango_get_sysconf_subdirectory() / pango_get_lib_subdirectory()
+  # returned paths under the build's install dir, compiled in; they now come
+  # from where libpango-1.0 was loaded (dladdr; the DLL's package dir on
+  # Windows).  See the patch header.
+  - relocatable-sysconf-and-lib-dirs.patch
 
 depends:
   build:
@@ -34,7 +38,7 @@ depends:
     - name: python312
       platforms: [windows]
     - name: pango-src
-      version: "==1.54.0"
+      version: "==1.56.3"
     - ninja
     - meson
     - pkg-config
@@ -98,6 +102,10 @@ package:
     - pangoft2
     # Windows-only; upstream installs it alongside libpangowin32.
     - pangowin32
+
+test:
+  # Unix: a consumer against a moved copy, and the patched deprecated dirs.
+  script: test.sh
 
 abi:
   cxx_std: 17

@@ -1,0 +1,191 @@
+cvcpkg: no build directory compiled into libpango.
+
+cvcpkg builds pango with --prefix set to the job's scratch install dir
+(/tmp/cvcpkg-builder/cvcpkg-job-pango-<id>/.../install) and unpacks the bundle
+somewhere else.  meson passed SYSCONFDIR and LIBDIR, both under that prefix, to
+pango-utils.c, where the deprecated pango_get_sysconf_subdirectory() and
+pango_get_lib_subdirectory() return <SYSCONFDIR>/pango and <LIBDIR>/pango when
+PANGO_SYSCONFDIR / PANGO_LIBDIR are unset.  Pango has read nothing from either
+directory since 1.44 (no pangorc, no modules), and their declarations are in a
+private header now, but libpango still exports both: an old caller could open
+what they return, and /tmp is world-writable.  cvcpkg's pack gate refuses the
+bundle.
+
+Both now come from the loaded libpango-1.0: the directory dladdr() names (the
+real path), or on Windows the package directory of its DLL
+(g_win32_get_package_installation_directory_of_module).  The sysconf dir is
+<prefix>/etc/pango, the lib dir <libdir>/pango; /etc/pango and /usr/lib/pango
+if the library cannot be found.  The environment variables still win.  The two
+-D flags are gone, so nothing else can compile the build's paths in.  libpango
+links libdl where dladdr is not in libc (glibc < 2.34), and pango-utils.c
+drops the project's _POSIX_C_SOURCE outside Linux and Windows, which hides
+dladdr on macOS and the BSDs.
+
+diff --git a/meson.build b/meson.build
+index ba1a2f7..93ce5ac 100644
+--- a/meson.build
++++ b/meson.build
+@@ -232,6 +232,12 @@ gio_dep = dependency('gio-2.0', version: glib_req)
+ fribidi_dep = dependency('fribidi', version: fribidi_req, default_options: ['docs=false'])
+ pango_deps += [mathlib_dep, glib_dep, gobject_dep, gio_dep, fribidi_dep]
+ 
++# cvcpkg: pango-utils.c finds its installation with dladdr, which is in libc
++# except on glibc < 2.34.
++if host_system != 'windows' and not cc.has_function('dladdr', prefix: '#include <dlfcn.h>', args: '-D_GNU_SOURCE')
++  pango_deps += cc.find_library('dl')
++endif
++
+ thai_dep = dependency('libthai', version: libthai_req, required: get_option('libthai'))
+ if thai_dep.found()
+   pango_conf.set('HAVE_LIBTHAI', 1)
+diff --git a/pango/meson.build b/pango/meson.build
+index 674b702..073eec2 100644
+--- a/pango/meson.build
++++ b/pango/meson.build
+@@ -108,8 +108,6 @@ pango_cflags = [
+   '-DG_LOG_DOMAIN="Pango"',
+   '-DG_LOG_USE_STRUCTURED=1',
+   '-DPANGO_COMPILATION',
+-  '-DSYSCONFDIR="@0@"'.format(pango_sysconfdir),
+-  '-DLIBDIR="@0@"'.format(pango_libdir),
+ ]
+ 
+ pango_inc = include_directories('.')
+diff --git a/pango/pango-utils.c b/pango/pango-utils.c
+index 7487a63..e23a620 100644
+--- a/pango/pango-utils.c
++++ b/pango/pango-utils.c
+@@ -19,6 +19,14 @@
+  * Boston, MA 02111-1307, USA.
+  */
+ 
++/* cvcpkg: dladdr() and Dl_info (pango_cvc_libdir below) are extensions that
++ * the project's -D_POSIX_C_SOURCE=200809L hides on macOS and the BSDs; glibc
++ * and musl show them for -D_GNU_SOURCE.  This file takes the system's
++ * default, complete environment instead. */
++#if !defined(_WIN32) && !defined(__linux__)
++#undef _POSIX_C_SOURCE
++#endif
++
+ #include "config.h"
+ #include <errno.h>
+ #include <string.h>
+@@ -45,6 +53,10 @@
+ #define STRICT
+ #include <windows.h>
+ 
++#else
++
++#include <dlfcn.h>
++
+ #endif
+ 
+ /**
+@@ -586,11 +598,76 @@ pango_config_key_get (const char *key)
+   return NULL;
+ }
+ 
++/* cvcpkg: SYSCONFDIR and LIBDIR were the build's install dir, a scratch
++ * directory on the build machine, compiled in.  The two deprecated functions
++ * below find the installation from the loaded libpango-1.0 instead: the
++ * directory it was loaded from (dladdr), or on Windows the package directory
++ * of its DLL.  NULL if that fails.
++ */
++static const int pango_cvc_anchor = 0;
++
++static gchar *
++pango_cvc_libdir (void)
++{
++#ifdef G_OS_WIN32
++  HMODULE module = NULL;
++  gchar *root;
++  gchar *libdir;
++
++  if (!GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                           (LPCWSTR) &pango_cvc_anchor, &module))
++    return NULL;
++  root = g_win32_get_package_installation_directory_of_module (module);
++  if (root == NULL)
++    return NULL;
++  libdir = g_build_filename (root, "lib", NULL);
++  g_free (root);
++  return libdir;
++#else
++  Dl_info info;
++  char *real;
++  gchar *libdir;
++
++  if (!dladdr (&pango_cvc_anchor, &info) || info.dli_fname == NULL)
++    return NULL;
++  real = realpath (info.dli_fname, NULL);
++  if (real == NULL)
++    return NULL;
++  libdir = g_path_get_dirname (real);
++  free (real);
++  return libdir;
++#endif
++}
++
++/* <prefix>/etc/pango (sysconf) or <libdir>/pango, kept for the life of the
++ * process; /etc/pango or /usr/lib/pango when the library cannot be found. */
++static const char *
++pango_cvc_subdirectory (gboolean sysconf)
++{
++  gchar *libdir = pango_cvc_libdir ();
++  gchar *dir;
++
++  if (libdir == NULL)
++    return sysconf ? "/etc/pango" : "/usr/lib/pango";
++  if (sysconf)
++    {
++      gchar *prefix = g_path_get_dirname (libdir);
++
++      dir = g_build_filename (prefix, "etc", "pango", NULL);
++      g_free (prefix);
++    }
++  else
++    dir = g_build_filename (libdir, "pango", NULL);
++  g_free (libdir);
++  return dir;
++}
++
+ /**
+  * pango_get_sysconf_subdirectory:
+  *
+- * Returns the name of the "pango" subdirectory of SYSCONFDIR
+- * (which is set at compile time).
++ * Returns the name of the "pango" subdirectory of the installation's
++ * sysconf directory (etc/ beside the directory libpango was loaded from).
+  *
+  * Returns: (transfer none): the Pango sysconf directory. The returned string should
+  * not be freed.
+@@ -609,7 +686,7 @@ pango_get_sysconf_subdirectory (void)
+       if (sysconfdir != NULL)
+ 	tmp_result = g_build_filename (sysconfdir, "pango", NULL);
+       else
+-	tmp_result = SYSCONFDIR "/pango";
++	tmp_result = pango_cvc_subdirectory (TRUE);
+       g_once_init_leave(&result, tmp_result);
+     }
+   return result;
+@@ -618,8 +695,8 @@ pango_get_sysconf_subdirectory (void)
+ /**
+  * pango_get_lib_subdirectory:
+  *
+- * Returns the name of the "pango" subdirectory of LIBDIR
+- * (which is set at compile time).
++ * Returns the name of the "pango" subdirectory of the directory
++ * libpango was loaded from.
+  *
+  * Returns: (transfer none): the Pango lib directory. The returned string should
+  * not be freed.
+@@ -638,7 +715,7 @@ pango_get_lib_subdirectory (void)
+       if (libdir != NULL)
+ 	tmp_result = g_build_filename (libdir, "pango", NULL);
+       else
+-	tmp_result = LIBDIR "/pango";
++	tmp_result = pango_cvc_subdirectory (FALSE);
+       g_once_init_leave(&result, tmp_result);
+     }
+   return result;

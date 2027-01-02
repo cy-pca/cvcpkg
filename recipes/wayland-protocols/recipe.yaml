@@ -1,14 +1,10 @@
 schema_version: 1
 recipe:
   name: wayland-protocols
-  upstream_version: "1.38"
-  # Bumped 1 -> 2: added openbsd/netbsd builds, matching the wayland recipe.
-  # These are XML protocol definitions plus a meson install, so they follow
-  # wherever wayland itself builds.
-  # Bumped 2 -> 3: the published 1.38+cvc.2 bundles predate `runtime: []`
-  # (#622) and list ninja, meson, pkg-config and wayland as runtime deps.
-  # Metadata only; the XML and .pc file are unchanged.
-  cvc_revision: 3
+  # 1.41: GTK 4.18 needs wayland-protocols >= 1.41 (its meson.build). The
+  # smallest step from 1.38; it needs wayland-scanner >= 1.20, as 1.38 did.
+  upstream_version: "1.41"
+  cvc_revision: 1
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -22,7 +18,7 @@ recipe:
 
 source:
   # Built from the source package wayland-protocols-src, which pins the upstream tarball
-  # (https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.38/downloads/wayland-protocols-1.38.tar.xz).
+  # (https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.41/downloads/wayland-protocols-1.41.tar.xz).
   type: package
   package: wayland-protocols-src
 
@@ -31,7 +27,7 @@ patches: []
 depends:
   build:
     - name: wayland-protocols-src
-      version: "==1.38"
+      version: "==1.41"
     - ninja
     - meson
     - pkg-config
