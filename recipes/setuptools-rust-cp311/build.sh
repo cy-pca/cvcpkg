@@ -140,4 +140,7 @@ assert ("setuptools.finalize_distribution_options", "setuptools_rust") in eps, s
 print("setuptools_rust round-trip OK")
 PYCHECK
 
+# The check above imported the package from the staged tree, which wrote
+# timestamp .pyc into it: replace them with checked-hash ones (python-wheel.sh).
+cvc_python_compile "${SITE_PACKAGES}"
 echo "setuptools-rust-cp311: build + verification complete"

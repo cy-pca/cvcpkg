@@ -44,6 +44,9 @@ set -euo pipefail
 # `pip install --user` (neither sources this file).
 export PYTHONNOUSERSITE=1
 
+# This helper's directory, for compile_pyc.py beside it.
+_CVC_PYTHON_WHEEL_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
 # Map a cvcpkg interpreter recipe name to the X.Y[t] version it reports.
 #
 #   python311  -> 3.11      python313t -> 3.13t
@@ -127,8 +130,40 @@ cvc_pip_install_wheel() {
     "${wheel}"
 }
 
+# Byte-compile the column's staged site-packages to checked-hash .pyc, and fail
+# the build if any .pyc is not checked-hash, records an absolute path, or is
+# missing for a module that compiles (_common/compile_pyc.py).
+#
+# pip installs with --no-compile, but the check that follows imports the package
+# from CVC_INSTALL_DIR, and that import writes __pycache__ into it: timestamp
+# .pyc for just the modules it touched, recording the builder's job directory.
+# None of them matched once installed, since a bundle unpacks with mtime 0, so
+# every start compiled the package again, and a read-only prefix paid that on
+# every run (kti-ops' cp314 closure: 1.7 s to import instead of 0.5 s).
+# cvc_python_check ends with this; a script that checks its package some other
+# way calls it last, after that check.
+#
+# Takes the site-packages to compile; the default is the one the recipe's
+# interpreter installs into.  The target interpreter runs it, so a wasm, wasi or
+# cosmo build, whose interpreter does not run here, skips it.
+cvc_python_compile() {
+  : "${CVC_INSTALL_DIR:?CVC_INSTALL_DIR must be set}"
+  case "${CVC_PLATFORM:-}" in
+    wasm|wasm-mt|wasi|cosmo)
+      echo "cvc_python_compile: the ${CVC_PLATFORM} interpreter does not run here; no .pyc"
+      return 0 ;;
+  esac
+  local py site="${1:-}"
+  py="$(cvc_python_exe)"
+  if [ -z "${site}" ]; then
+    site="${CVC_INSTALL_DIR}/lib/python$(cvc_interp_version "${CVC_PYTHON_INTERPRETER}")/site-packages"
+    [ -d "${site}" ] || site="${CVC_INSTALL_DIR}/Lib/site-packages"
+  fi
+  "${py}" -I "${_CVC_PYTHON_WHEEL_DIR}/compile_pyc.py" "${CVC_INSTALL_DIR}" "${site}"
+}
+
 # Run a Python snippet under the target interpreter, with the wheel we just
-# installed importable.
+# installed importable, then byte-compile the staged tree (cvc_python_compile).
 #
 # For a free-threaded ABI this asserts the GIL is actually *disabled* at
 # runtime (-X gil=0 / PYTHON_GIL=0) before running the snippet.  That check is
@@ -211,4 +246,5 @@ ${snippet}
 print('${CVC_PYTHON_ABI} check OK')
 "
   fi
+  cvc_python_compile "${libdir}"
 }

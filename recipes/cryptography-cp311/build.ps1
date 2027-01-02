@@ -179,4 +179,7 @@ else:
 & $py -c $check
 if ($LASTEXITCODE -ne 0) { throw "cryptography-cp311: verification failed ($LASTEXITCODE)" }
 
+# The check above imported the package from the staged tree, which wrote
+# timestamp .pyc into it: replace them with checked-hash ones (python-wheel.ps1).
+Invoke-CvcPythonCompile -SitePackages $sitePackages
 Write-Output "cryptography-cp311: build + verification complete"

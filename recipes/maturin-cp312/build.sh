@@ -212,4 +212,7 @@ assert "maturin" in out, out
 print("maturin round-trip OK")
 PYCHECK
 
+# The check above imported the package from the staged tree, which wrote
+# timestamp .pyc into it: replace them with checked-hash ones (python-wheel.sh).
+cvc_python_compile "${SITE_PACKAGES}"
 echo "maturin-cp312: build + verification complete"

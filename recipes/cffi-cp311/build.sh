@@ -285,4 +285,7 @@ print("pycparser    :", pycparser.__file__)
 print("cffi round-trip OK")
 PYCHECK
 
+# The check above imported the package from the staged tree, which wrote
+# timestamp .pyc into it: replace them with checked-hash ones (python-wheel.sh).
+cvc_python_compile "${SITE_PACKAGES}"
 echo "cffi-cp311: build + verification complete"

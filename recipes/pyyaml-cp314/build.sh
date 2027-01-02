@@ -286,4 +286,7 @@ assert yaml.CLoader is not None and yaml.CDumper is not None
 print("pyyaml round-trip OK (libyaml", ".".join(str(v) for v in _yaml.get_version()) + ")")
 PYCHECK
 
+# The check above imported the package from the staged tree, which wrote
+# timestamp .pyc into it: replace them with checked-hash ones (python-wheel.sh).
+cvc_python_compile "${SITE_PACKAGES}"
 echo "pyyaml-cp314: build + verification complete"
