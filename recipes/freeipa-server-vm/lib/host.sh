@@ -118,6 +118,23 @@ routes_on_host() {
 EOF
 }
 
+# nic_mode: bridge (one freeipa-vm creates), network (an existing managed one) or
+# parent (a host bridge Incus/LXD doesn't manage; static addresses plus an egress NIC).
+nic_mode() {
+    if [ -n "${NIC_MODE:-}" ]; then printf '%s' "$NIC_MODE"
+    elif [ "$BRIDGE_CREATE" = yes ]; then printf bridge
+    else printf network
+    fi
+}
+
+# drill_bridge: the restore drill's bridge.  On a --parent deployment it is named
+# after the deployment (fipa-*), as a bridge freeipa-vm creates would be, not
+# after a shared bridge it doesn't own.
+drill_bridge() {
+    if [ "$(nic_mode)" = parent ]; then printf '%.13s' "fipa-$DEPLOYMENT"; else printf '%.13s' "$BRIDGE"; fi
+    printf 'd0'
+}
+
 ensure_bridge() {
     if [ "$BRIDGE_CREATE" != yes ]; then
         cli network show "$BRIDGE" >/dev/null 2>&1 || die "network $BRIDGE does not exist on the host"
@@ -333,21 +350,43 @@ new_host_key() {
     printf '%s %s\n' "$ip" "$(cut -d' ' -f1,2 "$hk.pub")" >>"$KNOWN_HOSTS"
 }
 
-# make_seed_iso NAME FQDN IP [KIND]: a NoCloud seed ISO on the host; prints its path.
-# Used where the server has no cloud-init:config disk (LXD 5.0): EL10 kernels have
-# no 9p, so LXD's agent drive (and the user-data in it) never mounts.
+# network_config MAC IP EGRESS_MAC: cloud-init network config (v2) for a VM on a
+# --parent bridge: the primary NIC static (no gateway, no DHCP: nobody serves it
+# for us there), the egress NIC by DHCP, which brings the default route and the
+# resolver.  Both are matched by MAC, since a VM's NICs are named by PCI slot.
+network_config() {
+    printf 'version: 2\nethernets:\n'
+    printf '  primary:\n    match:\n      macaddress: "%s"\n    dhcp4: false\n    dhcp6: false\n    addresses: [%s/24]\n' "$1" "$2"
+    if [ -n "${MTU:-}" ]; then printf '    mtu: %s\n' "$MTU"; fi
+    printf '  egress:\n    match:\n      macaddress: "%s"\n    dhcp4: true\n    dhcp6: false\n' "$3"
+}
+
+# ensure_mac NAME KEY: record a random MAC as MAC_<name> or EGRESS_MAC_<name>
+# unless one is recorded.  Call it directly, not in $(...): save_setting sets the
+# variable in the calling shell, which later steps (the install's QUIET_MAC) read.
+ensure_mac() {
+    local k="${2}_${1//-/_}"
+    [ -n "$(setting "$k")" ] || save_setting "$k" "$(random_mac)"
+}
+
+# make_seed_iso NAME FQDN IP [KIND [NETWORK_CONFIG]]: a NoCloud seed ISO on the host;
+# prints its path.  Used where the server has no cloud-init:config disk (LXD 5.0):
+# EL10 kernels have no 9p, so LXD's agent drive (and the user-data in it) never mounts.
 make_seed_iso() {
     local name=$1 fqdn=$2 ip=$3 d iso mk
+    local -a files
     for mk in genisoimage mkisofs xorriso; do command -v "$mk" >/dev/null && break; mk=; done
     [ -n "$mk" ] || die "an LXD host needs genisoimage, mkisofs or xorriso on the controller to build the cloud-init seed"
     d=$(mktemp -d)
     user_data "$name" "$fqdn" "$ip" "${4:-alma}" >"$d/user-data"
     printf 'instance-id: %s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$fqdn" >"$d/meta-data"
+    files=("$d/user-data" "$d/meta-data")
+    if [ -n "${5:-}" ]; then printf '%s\n' "$5" >"$d/network-config"; files+=("$d/network-config"); fi
     iso="$d/seed.iso"
     if [ "$mk" = xorriso ]; then
-        xorriso -as mkisofs -quiet -o "$iso" -V cidata -J -R "$d/user-data" "$d/meta-data" 2>/dev/null
+        xorriso -as mkisofs -quiet -o "$iso" -V cidata -J -R "${files[@]}" 2>/dev/null
     else
-        "$mk" -quiet -output "$iso" -volid cidata -joliet -rock "$d/user-data" "$d/meta-data"
+        "$mk" -quiet -output "$iso" -volid cidata -joliet -rock "${files[@]}"
     fi
     local dest
     dest=$(host_sh "$DEPLOYMENT" "$name" <<'EOF'
@@ -376,17 +415,48 @@ create_vm() {
         [ ! -f "$SECRETS/ssh/host-$name" ] || finish_first_boot "$name"
         return 0
     fi
-    log "creating VM $name ($fqdn, $ip, $cpu vCPU, $mem, $disk) from $image"
+    # The VM's cluster member: its own (replica/client --target), else the deployment's.
+    local member
+    member=$(setting "TARGET_${name//-/_}")
+    [ -n "$member" ] || member=${TARGET:-}
     local -a t=()
-    if [ -n "${TARGET:-}" ]; then t=(--target "$TARGET"); fi
+    if [ -n "$member" ]; then t=(--target "$member"); fi
+    # On a --parent bridge (never for a drill, which has its own bridge) the VM gets
+    # a bridged NIC with a static address and an egress NIC, both with recorded MACs.
+    local parent=no netcfg="" mac="" emac=""
+    if [ "${9:-}" != drill ] && [ "$(nic_mode)" = parent ]; then
+        parent=yes
+        cli network show "$nic_net" ${t[@]+"${t[@]}"} 2>/dev/null | grep -q '^type: bridge' \
+            || die "$nic_net is not a bridge on ${member:-the host}"
+        ensure_mac "$name" MAC
+        ensure_mac "$name" EGRESS_MAC
+        mac=$(setting "MAC_${name//-/_}")
+        emac=$(setting "EGRESS_MAC_${name//-/_}")
+        netcfg=$(network_config "$mac" "$ip" "$emac")
+    fi
+    log "creating VM $name ($fqdn, $ip, $cpu vCPU, $mem, $disk) from $image${member:+ on $member}"
     local -a c=(-c limits.cpu="$cpu" -c limits.memory="$mem" -c user.cvcpkg.owner="$OWNER"
         -c user.freeipa-vm.deployment="$DEPLOYMENT")
     [ "$kind" = alma ] && c+=(-c security.secureboot=false)
     pcli init "$image" "$name" --vm ${t[@]+"${t[@]}"} "${c[@]}" -d root,size="$disk" >/dev/null
-    local -a nic=(nic network="$nic_net" name=eth0)
-    [ -n "$ip" ] && nic+=(ipv4.address="$ip")
+    local -a nic
+    if [ "$parent" = yes ]; then
+        nic=(nic nictype=bridged parent="$nic_net" name=eth0 hwaddr="$mac")
+        if [ -n "${MTU:-}" ]; then nic+=(mtu="$MTU"); fi
+        local -a eg
+        case "${EGRESS:-}" in
+            macvlan:*) eg=(nic nictype=macvlan parent="${EGRESS#macvlan:}" name=eth1 hwaddr="$emac") ;;
+            network:*) eg=(nic network="${EGRESS#network:}" name=eth1 hwaddr="$emac") ;;
+            *) die "EGRESS=${EGRESS:-}: give macvlan:IFACE or network:NAME" ;;
+        esac
+        pcli config device add "$name" egress "${eg[@]}" >/dev/null
+    else
+        nic=(nic network="$nic_net" name=eth0)
+        [ -n "$ip" ] && nic+=(ipv4.address="$ip")
+        [ -z "$(setting "MAC_${name//-/_}")" ] || nic+=(hwaddr="$(setting "MAC_${name//-/_}")")
+    fi
     # Incus can put an ACL on one NIC; LXD 5.0 only on a whole bridge (ensure_acl).
-    if [ "${9:-}" != drill ] && [ "$CLI" = incus ] && ours acl "$(acl_name)"; then
+    if [ "${9:-}" != drill ] && [ "$parent" = no ] && [ "$CLI" = incus ] && ours acl "$(acl_name)"; then
         nic+=(security.acls="$(acl_name)" security.acls.default.ingress.action=reject
               security.acls.default.egress.action=allow)
     fi
@@ -396,9 +466,10 @@ create_vm() {
     if [ "$CLI" = lxc ]; then
         # LXD 5.0 has no cloud-init:config disk, and EL10 kernels have no 9p for its
         # agent drive: give every VM a NoCloud ISO instead.
-        pcli config device add "$name" seed disk source="$(make_seed_iso "$name" "$fqdn" "$ip" "$kind")" >/dev/null
+        pcli config device add "$name" seed disk source="$(make_seed_iso "$name" "$fqdn" "$ip" "$kind" "$netcfg")" >/dev/null
     else
         user_data "$name" "$fqdn" "$ip" "$kind" | pcli_in config set "$name" cloud-init.user-data -
+        if [ -n "$netcfg" ]; then printf '%s\n' "$netcfg" | pcli_in config set "$name" cloud-init.network-config -; fi
         if [ "$kind" = alma ]; then pcli config device add "$name" seed disk source=cloud-init:config >/dev/null; fi
     fi
     pcli start "$name"
@@ -432,6 +503,7 @@ EOF
         fi
     fi
     pcli config unset "$name" cloud-init.user-data 2>/dev/null || true
+    pcli config unset "$name" cloud-init.network-config 2>/dev/null || true
     rm -f "$hk"
     log "$name: first boot done; seed removed, host key pinned"
 }

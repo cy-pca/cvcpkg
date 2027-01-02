@@ -14,7 +14,7 @@
 #     connection/         what a consumer needs (CA certificate, URIs; optional bind password)
 #     logs/               the output of every guest step (secrets are never written there)
 
-FREEIPA_VM_VERSION=0.2.0
+FREEIPA_VM_VERSION=0.3.0
 
 log() { printf '[freeipa-vm] %s\n' "$*" >&2; }
 warn() { log "WARNING: $*"; }
@@ -110,6 +110,12 @@ overlaps() {
 
 valid_subnet24() { [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.0/24$ ]]; }
 valid_ip() { [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; }
+# in_subnet24 IP SUBNET: IP is a host address (.1-.254) of the /24 SUBNET.
+in_subnet24() { valid_ip "$1" && overlaps "$1" "$2" && [ "${1##*.}" -ge 1 ] && [ "${1##*.}" -le 254 ]; }
+
+# MAC addresses: lower case, colon-separated; new ones in the Incus/LXD prefix 00:16:3e.
+valid_mac() { [[ $1 =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]]; }
+random_mac() { printf '00:16:3e:%s\n' "$(od -An -N3 -tx1 /dev/urandom | xargs | tr ' ' ':')"; }
 
 # confirm PROMPT: true on y/yes from a terminal; false otherwise.
 confirm() {

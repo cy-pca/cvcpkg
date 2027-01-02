@@ -156,6 +156,43 @@ bridge (give `--ip` for each replica and client too). freeipa-vm then never chan
 network, so DNS forwarding for the IPA domain is yours to set up (see [DNS](#dns)), and the
 restore drill, which needs its own bridge, is not available.
 
+### On a shared management bridge
+
+`--parent BRIDGE` puts the servers on a host bridge that Incus/LXD doesn't manage, for example a
+management network whose bridge each cluster member makes itself and joins to the others by
+VXLAN. On such a network the hosts and the VMs reach each other, which VMs on macvlan NICs
+can't. freeipa-vm creates nothing on that network and changes nothing there:
+
+```bash
+$F init corp --cli lxc --target node1 --pool bulk --domain corp.example.internal --realm CORP \
+    --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.30.0.10 --mtu 1450 \
+    --egress macvlan:eno3 --forwarder 10.30.0.16 \
+    --mac 00:16:3e:aa:00:10 --egress-mac 00:16:3e:aa:01:10
+$F up corp
+$F replica corp ipa2 --ip 10.30.0.11 --target node2 --mac 00:16:3e:aa:00:11 --egress-mac 00:16:3e:aa:01:11
+```
+
+- **Addresses are static.** Each VM's NIC on the bridge gets its `--ip` from the seed's
+  cloud-init network config (no DHCP and no gateway on it), matched by MAC. `--subnet` names
+  the bridge's /24 and creates nothing. Give `--ip` for every replica and client too.
+- **An egress NIC is required**, because there is no NAT window on a bridge freeipa-vm doesn't
+  manage: `--egress macvlan:IFACE` or `--egress network:NAME`. It is a second NIC, configured by
+  DHCP, for packages, time and updates; its DHCP brings the default route and the resolver.
+  `server-install.sh` and `replica-install.sh` put it in firewalld's `drop` zone, so the
+  servers answer only on the bridge.
+- **MACs** are random (00:16:3e:...) unless `--mac` and `--egress-mac` give them. Give them to
+  reserve the egress NIC's address, and its name, in an external DHCP server before `up`.
+  `freeipa-vm status` lists every VM's MACs and cluster member.
+- **Servers on several cluster members:** `--target` on `replica` and `client` places that VM on
+  another member. The bridge must exist on that member too. The deployment's `--target` is the
+  default.
+- **Left to you:** no ACL (`--isolate` and `--ingress-allow` are refused; firewalld on the
+  servers filters), and DNS forwarding for the IPA domain in the network's own resolver (see
+  [DNS](#dns)).
+- **The restore drill** still works: it creates its own isolated bridge, named `fipa-<deployment>d0`
+  after the deployment rather than the shared bridge, on `--drill-subnet` (default: the /24 after
+  `--subnet`).
+
 ### Settings
 
 `freeipa-vm help` lists every `init` option. The ones you are most likely to change:
