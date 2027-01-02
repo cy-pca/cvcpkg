@@ -57,7 +57,8 @@ package:
   pkg_config:
     - dbus-1
   cmake_packages:
-    - DBus1
+    # DBus1Config.cmake defines the imported target dbus-1 (no namespace).
+    - { name: DBus1, targets: ["dbus-1"] }
 
 test:
   script: test.sh
