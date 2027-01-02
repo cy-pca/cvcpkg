@@ -1,0 +1,300 @@
+cvcpkg: find GLib's own modules, helper and data beside its libraries.
+
+cvcpkg builds GLib with --prefix set to the job's scratch install dir
+(/tmp/cvcpkg-builder/cvcpkg-job-glib-<id>/.../install) and unpacks the bundle
+somewhere else.  Every directory meson derived from the prefix was compiled
+in, and /tmp is world-writable: any local user could create that directory
+and have every GIO program dlopen a module from it (libgio scans
+GIO_MODULE_DIR on first use of an extension point), run a planted
+gio-launch-desktop when an application is launched, or feed libgirepository
+typelibs (which name the libraries it loads) and gi-compile-repository GIR
+files.
+
+_glib_cvc_libdir() (glib/glib-private.c, exported from libglib-2.0 like
+Windows' _glib_get_locale_dir) returns the real path of the directory
+libglib-2.0 was loaded from (dladdr + realpath; "/usr/lib" if that fails),
+computed once.  Relative to it:
+
+- the GIO module dir is <libdir>/gio/modules on every Unix (upstream did
+  this on macOS only, and fell back on GIO_MODULE_DIR);
+- gio-launch-desktop is <libdir>/../libexec/gio-launch-desktop, then $PATH
+  as before;
+- charset.alias is <libdir>/charset.alias;
+- the default typelib dir is <libdir>/girepository-1.0;
+- gi-compile-repository's last GIR fallback is <libdir>/../share/gir-1.0
+  (GIR_DIR and GOBJECT_INTROSPECTION_DATADIR named the same build dir).
+
+libglib links libdl where dladdr is not in libc (glibc < 2.34).
+GLIB_LOCALE_DIR is /usr/share/locale: the package ships no catalogs
+(-Dnls=disabled), and Windows only takes its trailing share/locale.  The
+Windows code paths are otherwise unchanged.  The state dir is a meson option
+(build.sh): --localstatedir=/var, where GLib reads the D-Bus machine-id.
+
+diff --git a/gio/gdesktopappinfo.c b/gio/gdesktopappinfo.c
+index 87db7a9..327eae9 100644
+--- a/gio/gdesktopappinfo.c
++++ b/gio/gdesktopappinfo.c
+@@ -3013,9 +3013,18 @@ g_desktop_app_info_launch_uris_with_spawn (GDesktopAppInfo            *info,
+           if (!is_setuid)
+             tmp = g_getenv ("GIO_LAUNCH_DESKTOP");
+ 
+-          /* Allow build system to specify path to gio-launch-desktop */
+-          if (tmp == NULL && g_file_test (GIO_LAUNCH_DESKTOP, G_FILE_TEST_IS_EXECUTABLE))
+-            tmp = GIO_LAUNCH_DESKTOP;
++          /* cvcpkg: <libdir>/../libexec/gio-launch-desktop beside the loaded
++           * libglib-2.0, not GIO_LAUNCH_DESKTOP, the build's libexecdir. */
++          if (tmp == NULL)
++            {
++              gchar *path = g_build_filename (_glib_cvc_libdir (), "..", "libexec",
++                                              "gio-launch-desktop", NULL);
++
++              if (g_file_test (path, G_FILE_TEST_IS_EXECUTABLE))
++                tmp = path;  /* kept for the life of the process */
++              else
++                g_free (path);
++            }
+ 
+           /* Fall back on usual searching in $PATH */
+           if (tmp == NULL)
+diff --git a/gio/giomodule.c b/gio/giomodule.c
+index 1e14955..2d943b8 100644
+--- a/gio/giomodule.c
++++ b/gio/giomodule.c
+@@ -1258,32 +1258,10 @@ get_gio_module_dir (void)
+                                      NULL);
+       g_free (install_dir);
+ #else
+-      module_dir = g_strdup (GIO_MODULE_DIR);
+-#ifdef __APPLE__
+-#include "TargetConditionals.h"
+-/* Only auto-relocate on macOS, not watchOS etc; older macOS SDKs only define TARGET_OS_MAC */
+-#if (defined (TARGET_OS_OSX) && TARGET_OS_OSX) || \
+-     (!defined (TARGET_OS_OSX) && defined (TARGET_OS_MAC) && TARGET_OS_MAC)
+-#include <dlfcn.h>
+-      {
+-        g_autofree gchar *path = NULL;
+-        g_autofree gchar *possible_dir = NULL;
+-        Dl_info info;
+-
+-        if (dladdr (get_gio_module_dir, &info))
+-          {
+-            /* Gets path to the PREFIX/lib directory */
+-            path = g_path_get_dirname (info.dli_fname);
+-            possible_dir = g_build_filename (path, "gio", "modules", NULL);
+-            if (g_file_test (possible_dir, G_FILE_TEST_IS_DIR))
+-              {
+-                g_free (module_dir);
+-                module_dir = g_steal_pointer (&possible_dir);
+-              }
+-          }
+-      }
+-#endif
+-#endif
++      /* cvcpkg: <libdir>/gio/modules beside the loaded libglib-2.0, on every
++       * platform (upstream did this on macOS only, falling back on
++       * GIO_MODULE_DIR, the build's install dir). */
++      module_dir = g_build_filename (_glib_cvc_libdir (), "gio", "modules", NULL);
+ #endif
+     }
+ 
+diff --git a/girepository/girepository.c b/girepository/girepository.c
+index 0cf6da1..c383c88 100644
+--- a/girepository/girepository.c
++++ b/girepository/girepository.c
+@@ -134,6 +134,11 @@ struct _GIRepository
+ 
+ G_DEFINE_TYPE (GIRepository, gi_repository, G_TYPE_OBJECT);
+ 
++#ifndef G_PLATFORM_WIN32
++/* cvcpkg: exported by libglib-2.0 (glib/glib-private.c). */
++extern const char *_glib_cvc_libdir (void);
++#endif
++
+ #ifdef G_PLATFORM_WIN32
+ 
+ #include <windows.h>
+@@ -197,7 +202,13 @@ gi_repository_init (GIRepository *repository)
+           repository->typelib_search_path = g_ptr_array_new_null_terminated (1, g_free, TRUE);
+         }
+ 
++#ifdef G_PLATFORM_WIN32
+       libdir = GOBJECT_INTROSPECTION_LIBDIR;
++#else
++      /* cvcpkg: the directory libglib-2.0 was loaded from, not
++       * GOBJECT_INTROSPECTION_LIBDIR, the build's libdir. */
++      libdir = _glib_cvc_libdir ();
++#endif
+ 
+       typelib_dir = g_build_filename (libdir, "girepository-1.0", NULL);
+ 
+diff --git a/girepository/girparser.c b/girepository/girparser.c
+index c80574f..7e8d95a 100644
+--- a/girepository/girparser.c
++++ b/girepository/girparser.c
+@@ -62,6 +62,11 @@
+     NULL)
+ #endif
+ 
++#ifndef G_OS_WIN32
++/* cvcpkg: exported by libglib-2.0 (glib/glib-private.c). */
++extern const char *_glib_cvc_libdir (void);
++#endif
++
+ struct _GIIrParser
+ {
+   char **includes;
+@@ -358,6 +363,7 @@ locate_gir (GIIrParser *parser,
+       g_clear_pointer (&path, g_free);
+     }
+ 
++#ifdef G_OS_WIN32
+   path = g_build_filename (GIR_DIR, girname, NULL);
+   g_debug ("Trying %s from GIR_DIR", path);
+   if (g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
+@@ -369,6 +375,15 @@ locate_gir (GIIrParser *parser,
+   if (g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
+     return g_steal_pointer (&path);
+   g_clear_pointer (&path, g_free);
++#else
++  /* cvcpkg: <libdir>/../share/gir-1.0 beside the loaded libglib-2.0, not
++   * GIR_DIR or GOBJECT_INTROSPECTION_DATADIR, the build's datadir. */
++  path = g_build_filename (_glib_cvc_libdir (), "..", "share", GIR_SUFFIX, girname, NULL);
++  g_debug ("Trying %s beside libglib-2.0", path);
++  if (g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
++    return g_steal_pointer (&path);
++  g_clear_pointer (&path, g_free);
++#endif
+ 
+ #ifdef G_OS_UNIX
+   path = g_build_filename ("/usr/share", GIR_SUFFIX, girname, NULL);
+diff --git a/glib/glib-private.c b/glib/glib-private.c
+index 15dbc66..1f6725b 100644
+--- a/glib/glib-private.c
++++ b/glib/glib-private.c
+@@ -26,6 +26,11 @@
+ #include "gutilsprivate.h"
+ #include "gdatasetprivate.h"
+ 
++#ifndef G_OS_WIN32
++#include <dlfcn.h>
++#include <stdlib.h>
++#endif
++
+ #ifdef USE_INVALID_PARAMETER_HANDLER
+ #include <crtdbg.h>
+ #endif
+@@ -152,3 +157,44 @@ g_win32_pop_invalid_parameter_handler (GWin32InvalidParameterHandler *handler)
+   g_return_if_fail (handler->pushed_report_mode == popped_report_mode);
+ #endif
+ }
++
++#ifndef G_OS_WIN32
++/*
++ * _glib_cvc_libdir:
++ *
++ * cvcpkg builds GLib with its prefix set to the build job's scratch install
++ * directory and unpacks the package into an arbitrary prefix, so no directory
++ * derived from the build prefix can be compiled in.  The package's GIO module
++ * directory, gio-launch-desktop, charset.alias, typelibs and GIR files are
++ * found relative to this one instead: the real path of the directory
++ * libglib-2.0 was loaded from (dladdr), or "/usr/lib" if that cannot be
++ * determined.  Computed once; never freed.
++ */
++const gchar *
++_glib_cvc_libdir (void)
++{
++  static const gchar *libdir = NULL;
++
++  if (g_once_init_enter_pointer (&libdir))
++    {
++      gchar *dir = NULL;
++      Dl_info info;
++
++      if (dladdr ((void *) _glib_cvc_libdir, &info) != 0 &&
++          info.dli_fname != NULL && g_path_is_absolute (info.dli_fname))
++        {
++          char *real = realpath (info.dli_fname, NULL);
++
++          if (real != NULL)
++            {
++              dir = g_path_get_dirname (real);
++              free (real);
++            }
++        }
++
++      g_once_init_leave_pointer (&libdir, dir != NULL ? dir : g_strdup ("/usr/lib"));
++    }
++
++  return libdir;
++}
++#endif
+diff --git a/glib/glib-private.h b/glib/glib-private.h
+index 28ac634..ab178a5 100644
+--- a/glib/glib-private.h
++++ b/glib/glib-private.h
+@@ -207,6 +207,10 @@ struct _GWin32InvalidParameterHandler
+ #ifdef G_OS_WIN32
+ GLIB_AVAILABLE_IN_ALL
+ gchar *_glib_get_locale_dir    (void);
++#else
++/* cvcpkg: the directory libglib-2.0 was loaded from (see glib-private.c). */
++GLIB_AVAILABLE_IN_ALL
++const gchar *_glib_cvc_libdir (void);
+ #endif
+ 
+ GDir * g_dir_open_with_errno (const gchar *path, guint flags);
+diff --git a/glib/libcharset/localcharset.c b/glib/libcharset/localcharset.c
+index ab3a267..c2bf9ed 100644
+--- a/glib/libcharset/localcharset.c
++++ b/glib/libcharset/localcharset.c
+@@ -65,9 +65,10 @@
+ # define relocate(pathname) (pathname)
+ #endif
+ 
+-/* Get GLIB_CHARSETALIAS_DIR.  */
+-#ifndef GLIB_CHARSETALIAS_DIR
+-# define GLIB_CHARSETALIAS_DIR LIBDIR
++/* cvcpkg: charset.alias is read from the directory libglib-2.0 was loaded
++   from (glib-private.c), not from GLIB_CHARSETALIAS_DIR, the build's libdir.  */
++#if !(defined VMS || defined WIN32_NATIVE || defined __CYGWIN__)
++extern const char *_glib_cvc_libdir (void);
+ #endif
+ 
+ #if defined _WIN32 || defined __WIN32__ || defined __CYGWIN__ || defined __EMX__ || defined __DJGPP__
+@@ -117,7 +118,7 @@ _g_locale_get_charset_aliases (void)
+       const char *base = "charset.alias";
+       char *file_name;
+ 
+-      dir = relocate (GLIB_CHARSETALIAS_DIR);
++      dir = _glib_cvc_libdir ();
+ 
+       /* Concatenate dir and base into freshly allocated file_name.  */
+       {
+diff --git a/glib/meson.build b/glib/meson.build
+index d2efeba..e9b7893 100644
+--- a/glib/meson.build
++++ b/glib/meson.build
+@@ -420,6 +420,7 @@ libglib = library('glib-2.0',
+   link_with: [charset_lib, gnulib_lib],
+   dependencies : [
+     gnulib_libm_dependency,
++    libdl_dep,
+     libiconv,
+     libintl_deps,
+     libm,
+diff --git a/meson.build b/meson.build
+index 8b58015..972dd62 100644
+--- a/meson.build
++++ b/meson.build
+@@ -2269,7 +2269,10 @@ glib_conf.set('HAVE_BIND_TEXTDOMAIN_CODESET', have_bind_textdomain_codeset)
+ glib_conf.set('HAVE_DCGETTEXT', 1)
+ glib_conf.set('HAVE_GETTEXT', 1)
+ 
+-glib_conf.set_quoted('GLIB_LOCALE_DIR', join_paths(glib_datadir, 'locale'))
++# cvcpkg: translations come from the system's locale dir, not the build's datadir.
++# The package ships no catalogs (-Dnls=disabled).  Windows only takes the
++# trailing share/locale from this and finds it beside glib's DLL.
++glib_conf.set_quoted('GLIB_LOCALE_DIR', '/usr/share/locale')
+ 
+ glib_conf.set_quoted('GLIB_LOCALSTATEDIR', glib_localstatedir)
+ glib_conf.set_quoted('GLIB_RUNSTATEDIR', glib_runstatedir)

@@ -93,9 +93,17 @@ _dump_meson_log() {
     echo "-----------------------------------" >&2
 }
 
+# No build directory may be compiled in: /tmp is world-writable, and cvc.6's
+# libgio dlopened GIO modules from, and ran gio-launch-desktop out of, the
+# job's /tmp/cvcpkg-builder/.../install.  State is the system's (GLib reads
+# the D-Bus machine-id from localstatedir; it installs nothing in either dir),
+# and the package's own modules, helper and data are found beside its
+# libraries (relocatable-module-and-data-dirs.patch).
 meson setup "${CVC_BUILD_DIR}" \
     --wrap-mode=nofallback \
     --prefix="${CVC_INSTALL_DIR}" \
+    --sysconfdir=/etc \
+    --localstatedir=/var \
     --buildtype=release \
     --libdir=lib \
     --default-library="${_default_lib}" \
@@ -115,6 +123,33 @@ meson setup "${CVC_BUILD_DIR}" \
 
 ninja -C "${CVC_BUILD_DIR}" -j "${CVC_JOBS}"
 ninja -C "${CVC_BUILD_DIR}" install
+
+# bin/gdbus-codegen finds its codegen package at bin/../share/glib-2.0 and,
+# when that lookup fails (a symlinked gdbus-codegen), falls back to the build's
+# datadir, which meson writes in: cvc.6 put
+# /tmp/cvcpkg-builder/.../install/share/glib-2.0 on sys.path.  The fallback
+# now resolves bin/../share/glib-2.0 from the script's real location, as
+# build.ps1 does on Windows.
+_codegen="${CVC_INSTALL_DIR}/bin/gdbus-codegen"
+_hits=$(grep -c "^[[:space:]]*path = os\.path\.join('[^']*', 'glib-2\.0')" "${_codegen}" || true)
+if [ "${_hits}" != 1 ]; then
+    echo "glib: gdbus-codegen: expected one datadir fallback line, found ${_hits}" >&2
+    exit 1
+fi
+sed -i.bak "s|^\([[:space:]]*\)path = os\.path\.join('[^']*', 'glib-2\.0')|\1path = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'share', 'glib-2.0')|" \
+    "${_codegen}"
+rm -f "${_codegen}.bak"
+
+# Drop what names the build's install dir and cannot work from a bundle:
+# - bin/glib-gettextize bakes it into prefix= and datadir=, and with
+#   -Dnls=disabled the gettext files it copies (share/glib-2.0/gettext) are
+#   never installed; build.ps1 drops it too.
+# - share/gdb/auto-load/<install dir>/lib/*-gdb.py: gdb only finds these
+#   under the library's build-time path, and they put
+#   <install dir>/share/glib-2.0/gdb on gdb's sys.path.  The pretty printers
+#   themselves stay in share/glib-2.0/gdb.
+rm -f "${CVC_INSTALL_DIR}/bin/glib-gettextize"
+rm -rf "${CVC_INSTALL_DIR}/share/gdb"
 
 # GLib links the platform's libintl (libc's, or cvcpkg's gettext) and never
 # ships one.  A libintl in the staged tree means meson built proxy-libintl,
