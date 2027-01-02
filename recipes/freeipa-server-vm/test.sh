@@ -77,6 +77,69 @@ if "$F" init BAD --domain ipa.example.test --subnet 10.20.30.0/24 --cli incus --
     echo "FAIL: accepted an upper-case deployment name"; exit 1
 fi
 
+# 3b. --parent: a host bridge we don't manage (static addresses from the seed,
+#     an egress NIC by DHCP); nothing is created, nothing is filtered by an ACL.
+"$F" init t5 --domain cypca.example.test --realm CYPCA.EXAMPLE.TEST --parent br-mgmt --subnet 10.30.0.0/24 \
+    --ip 10.30.0.10 --mtu 1450 --egress macvlan:eno3 --mac 00:16:3e:aa:00:10 --egress-mac 00:16:3e:aa:01:10 \
+    --target m0 --forwarder 10.30.0.16 --cli lxc --pool p1 2>/dev/null || { echo "FAIL: init --parent"; exit 1; }
+E5="$FREEIPA_VM_HOME/t5/deployment.env"
+for l in 'NIC_MODE=parent' 'BRIDGE=br-mgmt' 'BRIDGE_CREATE=no' 'MTU=1450' 'EGRESS=macvlan:eno3' 'REALM=CYPCA.EXAMPLE.TEST' \
+         'IP_ipa1=10.30.0.10' 'MAC_ipa1=00:16:3e:aa:00:10' 'EGRESS_MAC_ipa1=00:16:3e:aa:01:10' 'ISOLATE=no' \
+         'NAT=on' 'FORWARDERS=10.30.0.16' 'DRILL_SUBNET=10.30.1.0/24' 'TARGET=m0'; do
+    grep -qx "$l" "$E5" || { echo "FAIL: --parent: no $l"; cat "$E5"; exit 1; }
+done
+refused_init() { # refused_init WHY ARGS...: init must refuse ARGS
+    local why=$1; shift
+    if "$F" init tx --domain cypca.example.test --cli lxc --pool p1 "$@" 2>/dev/null; then
+        echo "FAIL: init accepted $why"; exit 1
+    fi
+    rm -rf "$FREEIPA_VM_HOME/tx"
+}
+refused_init "a single-label realm" --subnet 10.20.30.0/24 --realm CYPCA
+refused_init "a lower-case realm" --subnet 10.20.30.0/24 --realm cypca.example.test
+refused_init "--parent without --egress" --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.30.0.10
+refused_init "--parent without --ip" --parent br-mgmt --subnet 10.30.0.0/24 --egress macvlan:eno3
+refused_init "--parent with --ip outside --subnet" --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.31.0.10 --egress macvlan:eno3
+refused_init "--parent without --subnet" --parent br-mgmt --ip 10.30.0.10 --egress macvlan:eno3
+refused_init "--parent with --network" --parent br-mgmt --network n1 --subnet 10.30.0.0/24 --ip 10.30.0.10 --egress macvlan:eno3
+refused_init "--parent with --isolate yes" --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.30.0.10 --egress macvlan:eno3 --isolate yes
+refused_init "--parent with --nat install" --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.30.0.10 --egress macvlan:eno3 --nat install
+refused_init "a bad --egress" --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.30.0.10 --egress bridged:br0
+refused_init "an upper-case --mac" --parent br-mgmt --subnet 10.30.0.0/24 --ip 10.30.0.10 --egress macvlan:eno3 --mac 00:16:3E:AA:00:10
+refused_init "--egress without --parent" --subnet 10.20.30.0/24 --egress macvlan:eno3
+# What a --parent VM is given: its seed's network config, and the drill's bridge name.
+# shellcheck disable=SC2034  # DEPLOYMENT, BRIDGE and NIC_MODE are read by the sourced functions
+(
+    # shellcheck source=/dev/null
+    . "$S/lib/common.sh"
+    # shellcheck source=/dev/null
+    . "$S/lib/host.sh"
+    # shellcheck source=/dev/null
+    . "$E5"
+    DEPLOYMENT=t5
+    n=$(network_config 00:16:3e:aa:00:10 10.30.0.10 00:16:3e:aa:01:10)
+    printf '%s\n' "$n" | grep -q 'macaddress: "00:16:3e:aa:00:10"' || { echo "FAIL: network_config primary MAC"; exit 1; }
+    printf '%s\n' "$n" | grep -q 'addresses: \[10.30.0.10/24\]' || { echo "FAIL: network_config address"; exit 1; }
+    printf '%s\n' "$n" | grep -q 'mtu: 1450' || { echo "FAIL: network_config MTU"; exit 1; }
+    [ "$(printf '%s\n' "$n" | grep -c 'dhcp4: true')" = 1 ] || { echo "FAIL: network_config: DHCP on the egress NIC only"; exit 1; }
+    ! printf '%s\n' "$n" | grep -q 'gateway\|routes' || { echo "FAIL: network_config routes the primary"; exit 1; }
+    [ "${n%%$'\n'*}" = "version: 2" ] || { echo "FAIL: network_config header"; exit 1; }
+    [ "$(drill_bridge)" = fipa-t5d0 ] || { echo "FAIL: drill bridge on --parent: $(drill_bridge)"; exit 1; }
+    BRIDGE=fipa-t1 NIC_MODE=bridge
+    [ "$(drill_bridge)" = fipa-t1d0 ] || { echo "FAIL: drill bridge: $(drill_bridge)"; exit 1; }
+    m=$(random_mac)
+    valid_mac "$m" && [ "${m:0:9}" = 00:16:3e: ] || { echo "FAIL: random_mac $m"; exit 1; }
+    # A generated MAC is recorded and visible in this shell (the install step reads it).
+    set_paths t5
+    ensure_mac vmx EGRESS_MAC
+    valid_mac "$(setting EGRESS_MAC_vmx)" || { echo "FAIL: ensure_mac left EGRESS_MAC_vmx unset here"; exit 1; }
+    grep -q '^EGRESS_MAC_vmx=' "$SETTINGS" || { echo "FAIL: ensure_mac did not record it"; exit 1; }
+    ensure_mac ipa1 EGRESS_MAC
+    [ "$(setting EGRESS_MAC_ipa1)" = 00:16:3e:aa:01:10 ] || { echo "FAIL: ensure_mac replaced a given MAC"; exit 1; }
+    in_subnet24 10.30.0.254 10.30.0.0/24 && ! in_subnet24 10.30.0.0 10.30.0.0/24 && ! in_subnet24 10.30.1.5 10.30.0.0/24 \
+        || { echo "FAIL: in_subnet24"; exit 1; }
+)
+
 # 4. policy: the example passes `policy check` with the packaged ansible-core
 #    and ansible-freeipa (build dependencies); what policy must not do is
 #    refused before any server is involved; policy values stay data.

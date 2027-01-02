@@ -15,6 +15,7 @@
 #                            /run/freeipa-vm/certs/{http.p12,dirsrv.p12,ca.crt} with
 #                            HTTP_PIN and DIRSRV_PIN in the secrets file
 #   ADMIN_EMAIL              recorded on the admin user (optional)
+#   QUIET_MAC                the egress NIC's MAC (a --parent deployment): put in the drop zone
 set -euo pipefail
 : "${FQDN:?}" "${DOMAIN:?}" "${REALM:?}" "${IP:?}" "${SETUP_DNS:?}" "${SETUP_CA:?}"
 FORWARDERS=${FORWARDERS:-} DNSSEC=${DNSSEC:-yes} ADMIN_EMAIL=${ADMIN_EMAIL:-} REVERSE_ZONE=${REVERSE_ZONE:-}
@@ -57,6 +58,18 @@ if [ "$installed" = no ]; then
     firewall-cmd -q --permanent --remove-service=cockpit 2>/dev/null || true
     firewall-cmd -q --reload
     log "firewalld: $(firewall-cmd --list-services)"
+    # QUIET_MAC: the egress NIC of a VM on a --parent bridge.  Nothing may reach the
+    # server through it: packages, time and updates go out, and only their replies
+    # come back (the drop zone admits nothing new).
+    if [ -n "${QUIET_MAC:-}" ]; then
+        qif=$(ip -o link | awk -v m="${QUIET_MAC,,}" 'tolower($0) ~ m { sub(/:$/, "", $2); print $2; exit }')
+        [ -n "$qif" ] || { log "no interface with MAC $QUIET_MAC"; exit 1; }
+        qcon=$(nmcli -g GENERAL.CONNECTION device show "$qif" 2>/dev/null || true)
+        # NetworkManager keeps the zone across reboots; firewall-cmd applies it now.
+        [ -z "$qcon" ] || nmcli connection modify "$qcon" connection.zone drop
+        firewall-cmd -q --zone=drop --change-interface="$qif"
+        log "firewalld: $qif ($QUIET_MAC) in the drop zone"
+    fi
 
     args=(--unattended --realm "$REALM" --domain "$DOMAIN" --hostname "$FQDN" --ip-address "$IP"
           --admin-password "$ADMIN_PASSWORD" --ds-password "$DM_PASSWORD" --mkhomedir)

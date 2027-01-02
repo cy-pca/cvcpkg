@@ -10,6 +10,7 @@
 #   PRIMARY PRIMARY_IP         a server to join through
 #   SETUP_CA yes|no            also a CA replica (yes for HA of the CA)
 #   SETUP_DNS yes|no           also a DNS server; FORWARDERS and DNSSEC as for the server
+#   QUIET_MAC                  the egress NIC's MAC (a --parent deployment): put in the drop zone
 set -euo pipefail
 : "${FQDN:?}" "${IP:?}" "${DOMAIN:?}" "${REALM:?}" "${PRIMARY:?}" "${PRIMARY_IP:?}" "${SETUP_CA:?}" "${SETUP_DNS:?}"
 FORWARDERS=${FORWARDERS:-} DNSSEC=${DNSSEC:-yes}
@@ -44,6 +45,18 @@ firewall-cmd -q --permanent "${fw[@]}"
 # Nothing else listens here; drop the default zone's cockpit opening.
 firewall-cmd -q --permanent --remove-service=cockpit 2>/dev/null || true
 firewall-cmd -q --reload
+# QUIET_MAC: the egress NIC of a VM on a --parent bridge.  Nothing may reach the
+# server through it: packages, time and updates go out, and only their replies
+# come back (the drop zone admits nothing new).
+if [ -n "${QUIET_MAC:-}" ]; then
+    qif=$(ip -o link | awk -v m="${QUIET_MAC,,}" 'tolower($0) ~ m { sub(/:$/, "", $2); print $2; exit }')
+    [ -n "$qif" ] || { log "no interface with MAC $QUIET_MAC"; exit 1; }
+    qcon=$(nmcli -g GENERAL.CONNECTION device show "$qif" 2>/dev/null || true)
+    # NetworkManager keeps the zone across reboots; firewall-cmd applies it now.
+    [ -z "$qcon" ] || nmcli connection modify "$qcon" connection.zone drop
+    firewall-cmd -q --zone=drop --change-interface="$qif"
+    log "firewalld: $qif ($QUIET_MAC) in the drop zone"
+fi
 
 args=(--unattended --password "$OTP" --hostname "$FQDN" --ip-address "$IP"
       --domain "$DOMAIN" --realm "$REALM" --server "$PRIMARY" --mkhomedir)

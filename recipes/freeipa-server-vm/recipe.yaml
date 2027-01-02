@@ -1,7 +1,7 @@
 schema_version: 1
 recipe:
   name: freeipa-server-vm
-  upstream_version: "0.2.0"
+  upstream_version: "0.3.0"
   cvc_revision: 1
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
@@ -19,7 +19,9 @@ recipe:
     Debian and RHEL-family clients; takes full backups off the server,
     encrypted; rehearses a restore in an isolated network; serves LDAP
     applications through read-only bind accounts over LDAPS; keeps its VMs
-    offline outside install windows; keeps user groups, host groups, HBAC and
+    offline outside install windows, or puts them on a shared management
+    bridge it doesn't manage (static addresses, an egress NIC, servers on
+    several cluster members); keeps user groups, host groups, HBAC and
     sudo rules as code (`freeipa-vm policy check|plan|apply`: YAML applied with
     ansible-freeipa from the controller, names under txwtf- refused); and
     deletes only what it created. The generated admin and Directory Manager

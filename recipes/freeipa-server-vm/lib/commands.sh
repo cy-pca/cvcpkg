@@ -9,8 +9,10 @@ on an Incus or LXD host, local or reached over SSH.
   freeipa-vm init DEPLOYMENT --domain DOMAIN [options]    record settings; touches nothing
   freeipa-vm set DEPLOYMENT KEY=VALUE...   change a recorded setting (then `up` applies it)
   freeipa-vm up DEPLOYMENT                 project, bridge, image, the primary server
-  freeipa-vm replica DEPLOYMENT NAME [--ip IP]            add a replica (HA)
-  freeipa-vm client DEPLOYMENT NAME [--ip IP] [--image IMG]  a test client VM, enrolled
+  freeipa-vm replica DEPLOYMENT NAME [--ip IP] [--target MEMBER] [--mac MAC] [--egress-mac MAC]
+                                           add a replica (HA), on another cluster member if given
+  freeipa-vm client DEPLOYMENT NAME [--ip IP] [--image IMG] [--target MEMBER] [--mac MAC] [--egress-mac MAC]
+                                           a test client VM, enrolled
   freeipa-vm enroll DEPLOYMENT [USER@]HOST --fqdn FQDN [--ip IP]   enrol an existing machine
   freeipa-vm admin DEPLOYMENT [--on NAME] [-- CMD...]     run ipa commands (stdin script) as admin
   freeipa-vm ssh DEPLOYMENT NAME [CMD...]                 root shell on a VM
@@ -48,7 +50,15 @@ init options (defaults in brackets):
   --subnet A.B.C.0/24      create a bridge with this subnet (servers .10-.19, clients .20-.99)
   --bridge NAME            that bridge's name [fipa-DEPLOYMENT, max 15 chars]
   --network NAME           use this existing managed network instead (give --ip per VM)
-  --ip IP                  the primary's address on --network
+  --parent BRIDGE          or a host bridge Incus/LXD doesn't manage (e.g. a VXLAN-joined management
+                           network): a bridged NIC with a static address from the seed, no DHCP.
+                           Needs --subnet (that bridge's /24; nothing is created), --ip per VM and --egress
+  --mtu N                  the --parent NIC's MTU (e.g. 1450 over VXLAN) [the bridge's]
+  --egress macvlan:IFACE|network:NAME   with --parent: a second NIC, by DHCP, for packages, time and
+                           updates; firewalld puts it in the drop zone, so the servers answer only on --parent
+  --mac MAC --egress-mac MAC          the primary's NIC addresses [random 00:16:3e:...], e.g. to
+                           reserve them in an external DHCP server before `up`
+  --ip IP                  the primary's address on --network or --parent
   --dns yes|no             integrated DNS [yes]
   --forwarder IP           DNS forwarder (repeatable) [the bridge's gateway]
   --dnssec-validation yes|no  [no when forwarding to the bridge's dnsmasq, else yes]
@@ -97,12 +107,14 @@ cmd_init() {
     [ ! -f "$SETTINGS" ] || die "deployment $DEPLOYMENT already exists ($SETTINGS); change it with freeipa-vm down/init, or edit that file"
     local domain="" realm="" server=ipa1 host="" cli="" project="" target="" pool="" subnet="" bridge="" network=""
     local ip="" dns=yes ca=yes certs="" email="" cpu=2 mem=4GiB disk=20GiB image="" arch=x86_64_v2 client_image=""
-    local fwd="" dnssec="" allow="" drill="" nat="" isolate="" binds=""
+    local fwd="" dnssec="" allow="" drill="" nat="" isolate="" binds="" parent="" mtu="" egress="" mac="" emac=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --domain) domain=$2 ;; --realm) realm=$2 ;; --server) server=$2 ;; --host) host=$2 ;;
             --cli) cli=$2 ;; --project) project=$2 ;; --target) target=$2 ;; --pool) pool=$2 ;;
             --subnet) subnet=$2 ;; --bridge) bridge=$2 ;; --network) network=$2 ;; --ip) ip=$2 ;;
+            --parent) parent=$2 ;; --mtu) mtu=$2 ;; --egress) egress=$2 ;;
+            --mac) mac=$2 ;; --egress-mac) emac=$2 ;;
             --dns) dns=$2 ;; --ca) ca=$2 ;; --certs) certs=$2 ;; --admin-email) email=$2 ;;
             --cpu) cpu=$2 ;; --memory) mem=$2 ;; --disk) disk=$2 ;; --image) image=$2 ;;
             --image-arch) arch=$2 ;; --client-image) client_image=$2 ;;
@@ -115,14 +127,42 @@ cmd_init() {
     done
     [[ $domain =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || die "--domain: give a DNS domain with at least two labels"
     [ -n "$realm" ] || realm=$(printf '%s' "$domain" | tr '[:lower:]' '[:upper:]')
+    # ipa-server-install refuses a one-label realm ("single label realms are not supported").
+    [[ $realm =~ ^[A-Z0-9-]+(\.[A-Z0-9-]+)+$ ]] || die "--realm: give an upper-case realm with at least two labels, e.g. ${domain^^} (FreeIPA refuses a single-label realm such as ${realm%%.*})"
     valid_name "$server" || die "--server: bad host name $server"
     [[ $dns =~ ^(yes|no)$ && $ca =~ ^(yes|no)$ ]] || die "--dns and --ca take yes or no"
     [ "$ca" = yes ] || [ -d "$certs" ] || die "--ca no needs --certs DIR (http.p12, dirsrv.p12, ca.crt, http.pin, dirsrv.pin)"
-    if [ -n "$network" ]; then
+    local nic_mode=bridge
+    [ -z "$network" ] || nic_mode=network
+    if [ -n "$parent" ]; then
+        [ -z "$network" ] || die "give --network (a managed network) or --parent (an unmanaged bridge), not both"
+        nic_mode=parent
+    fi
+    [ -z "$mac" ] || valid_mac "$mac" || die "--mac: give a lower-case MAC such as 00:16:3e:12:34:56"
+    [ -z "$emac" ] || valid_mac "$emac" || die "--egress-mac: give a lower-case MAC such as 00:16:3e:12:34:56"
+    if [ "$nic_mode" = parent ]; then
+        [[ $parent =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "--parent: bad interface name $parent"
+        valid_subnet24 "$subnet" || die "--parent needs --subnet: the bridge's A.B.C.0/24 (it is not created)"
+        in_subnet24 "$ip" "$subnet" || die "--parent needs --ip for the primary, in $subnet"
+        [[ $egress =~ ^(macvlan|network):[A-Za-z0-9_.-]{1,63}$ ]] \
+            || die "--parent needs --egress macvlan:IFACE or network:NAME: there is no NAT window on a bridge we don't manage"
+        [ -z "$mtu" ] || [[ $mtu =~ ^[0-9]{3,5}$ ]] || die "--mtu: give a number such as 1450"
+        [ -z "$nat" ] || [ "$nat" = on ] || die "--nat install needs a bridge freeipa-vm creates (not --parent)"
+        [ "${isolate:-no}" = no ] && [ -z "$allow" ] || die "--isolate and --ingress-allow need a bridge freeipa-vm creates (not --parent); firewalld on the servers filters instead"
+        nat=on isolate=no bridge=$parent
+        if [ -z "$drill" ]; then
+            local o
+            IFS=. read -r _ _ o _ <<<"$subnet"
+            [ "$o" -lt 255 ] && drill="${subnet%.*.*}.$((o + 1)).0/24"
+        fi
+    else
+        [ -z "$egress$mtu$emac" ] || die "--egress, --mtu and --egress-mac go with --parent"
+    fi
+    if [ "$nic_mode" = network ]; then
         [ -z "$subnet" ] || die "give --subnet (create a bridge) or --network (use one), not both"
         valid_ip "$ip" || die "--network needs --ip for the primary"
         bridge=$network
-    else
+    elif [ "$nic_mode" = bridge ]; then
         valid_subnet24 "$subnet" || die "--subnet: give an unused A.B.C.0/24 (or use --network)"
         [ -n "$bridge" ] || bridge=$(printf '%.15s' "fipa-$DEPLOYMENT")
         [ -n "$ip" ] || ip=$(host_ip "$subnet" 10)
@@ -175,7 +215,10 @@ cmd_init() {
     save_setting POOL "$pool"
     save_setting SUBNET "$subnet"
     save_setting BRIDGE "$bridge"
-    save_setting BRIDGE_CREATE "$([ -n "$network" ] && echo no || echo yes)"
+    save_setting BRIDGE_CREATE "$([ "$nic_mode" = bridge ] && echo yes || echo no)"
+    save_setting NIC_MODE "$nic_mode"
+    save_setting MTU "$mtu"
+    save_setting EGRESS "$egress"
     save_setting SETUP_DNS "$dns"
     save_setting SETUP_CA "$ca"
     save_setting CERTS_DIR "$certs"
@@ -196,6 +239,8 @@ cmd_init() {
     save_setting REPLICAS ""
     save_setting CLIENTS ""
     save_setting "IP_${server//-/_}" "$ip"
+    [ -z "$mac" ] || save_setting "MAC_${server//-/_}" "$mac"
+    [ -z "$emac" ] || save_setting "EGRESS_MAC_${server//-/_}" "$emac"
     log "deployment $DEPLOYMENT recorded in $SETTINGS"
     log "  $realm / $domain, primary $server.$domain ($ip) on ${host:-this host} via $cli, project $project, bridge $bridge"
     log "next: freeipa-vm up $DEPLOYMENT"
@@ -257,7 +302,7 @@ cmd_up() {
 install_server() {
     local -a env=(FQDN="$SERVER.$DOMAIN" DOMAIN="$DOMAIN" REALM="$REALM" IP="$(vm_ip "$SERVER")"
         SETUP_DNS="$SETUP_DNS" SETUP_CA="$SETUP_CA" FORWARDERS="$FORWARDERS" DNSSEC="$DNSSEC"
-        ADMIN_EMAIL="$ADMIN_EMAIL" REVERSE_ZONE="$(reverse_zone)")
+        ADMIN_EMAIL="$ADMIN_EMAIL" REVERSE_ZONE="$(reverse_zone)" QUIET_MAC="$(setting "EGRESS_MAC_${SERVER//-/_}")")
     {
         printf 'ADMIN_PASSWORD=%q\nDM_PASSWORD=%q\n' "$(secret admin.password)" "$(secret dm.password)"
         if [ "$SETUP_CA" != yes ]; then
@@ -299,7 +344,12 @@ pick_ip() { # pick_ip NAME GIVEN FIRST LAST
     local cur
     cur=$(vm_ip "$1")
     if [ -n "$cur" ]; then printf '%s' "$cur"; return; fi
-    if [ -n "$2" ]; then valid_ip "$2" || die "bad --ip $2"; printf '%s' "$2"; return; fi
+    if [ -n "$2" ]; then
+        valid_ip "$2" || die "bad --ip $2"
+        [ "$(nic_mode)" != parent ] || in_subnet24 "$2" "$SUBNET" || die "--ip $2 is not in $SUBNET"
+        printf '%s' "$2"
+        return
+    fi
     [ "$BRIDGE_CREATE" = yes ] || die "on an existing network give --ip"
     next_ip "$3" "$4"
 }
@@ -324,18 +374,51 @@ add_to_list() { # add_to_list KEY NAME
     [[ $cur == *" $2 "* ]] || save_setting "$1" "$(printf '%s %s' "${!1-}" "$2" | xargs)"
 }
 
+# record_vm_options NAME TARGET MAC EGRESS_MAC: a VM's cluster member and NIC
+# addresses, recorded before it is created (and never changed after).
+record_vm_options() {
+    local name=$1 target=$2 cur
+    if [ -n "$target" ]; then
+        [[ $target =~ ^[A-Za-z0-9_.-]{1,63}$ ]] || die "--target: bad member name $target"
+        cur=$(setting "TARGET_${name//-/_}")
+        [ -z "$cur" ] || [ "$cur" = "$target" ] || die "$name is recorded on member $cur, not $target"
+        save_setting "TARGET_${name//-/_}" "$target"
+    fi
+    record_mac "$name" MAC "$3" --mac
+    if [ -n "$4" ]; then
+        [ "$(nic_mode)" = parent ] || die "--egress-mac goes with a --parent deployment"
+        record_mac "$name" EGRESS_MAC "$4" --egress-mac
+    fi
+}
+
+# record_mac NAME KEY MAC OPTION: KEY_<name>=MAC, unless a different one is recorded.
+record_mac() {
+    [ -n "$3" ] || return 0
+    valid_mac "$3" || die "$4: give a lower-case MAC such as 00:16:3e:12:34:56"
+    local cur
+    cur=$(setting "${2}_${1//-/_}")
+    [ -z "$cur" ] || [ "$cur" = "$3" ] || die "$1 already has $4 $cur"
+    save_setting "${2}_${1//-/_}" "$3"
+}
+
 cmd_replica() {
     load_deployment "$1"
-    local name=${2:?usage: freeipa-vm replica DEPLOYMENT NAME [--ip IP]} want_ip=""
+    local name=${2:?usage: freeipa-vm replica DEPLOYMENT NAME [--ip IP] [--target MEMBER] [--mac MAC] [--egress-mac MAC]}
+    local want_ip="" target="" mac="" emac=""
     shift 2
     while [ $# -gt 0 ]; do
-        case "$1" in --ip) want_ip=$2; shift 2 ;; *) die "replica: unknown option $1" ;; esac
+        case "$1" in
+            --ip) want_ip=$2 ;; --target) target=$2 ;; --mac) mac=$2 ;; --egress-mac) emac=$2 ;;
+            *) die "replica: unknown option $1" ;;
+        esac
+        shift 2
     done
     valid_name "$name" || die "bad name $name"
     [ "$name" != "$SERVER" ] || die "$name is the primary"
     preflight
     local ip
     ip=$(pick_ip "$name" "$want_ip" 11 19)
+    record_vm_options "$name" "$target" "$mac" "$emac"
     save_setting "IP_${name//-/_}" "$ip"
     nat_window open
     trap 'nat_window close || true' EXIT
@@ -353,7 +436,8 @@ EOF
         printf 'OTP=%q\n' "$otp" | send_secrets "$name"
         guest_run "$name" replica-install.sh FQDN="$name.$DOMAIN" IP="$ip" DOMAIN="$DOMAIN" REALM="$REALM" \
             PRIMARY="$SERVER.$DOMAIN" PRIMARY_IP="$(vm_ip "$SERVER")" SETUP_CA="$SETUP_CA" \
-            SETUP_DNS="$SETUP_DNS" FORWARDERS="$FORWARDERS" DNSSEC="$DNSSEC"
+            SETUP_DNS="$SETUP_DNS" FORWARDERS="$FORWARDERS" DNSSEC="$DNSSEC" \
+            QUIET_MAC="$(setting "EGRESS_MAC_${name//-/_}")"
     fi
     nat_window close
     add_to_list REPLICAS "$name"
@@ -401,11 +485,13 @@ enroll_target() {
 
 cmd_client() {
     load_deployment "$1"
-    local name=${2:?usage: freeipa-vm client DEPLOYMENT NAME [--ip IP] [--image IMG]} want_ip="" img=$CLIENT_IMAGE
+    local name=${2:?usage: freeipa-vm client DEPLOYMENT NAME [--ip IP] [--image IMG] [--target MEMBER] [--mac MAC] [--egress-mac MAC]}
+    local want_ip="" img=$CLIENT_IMAGE target="" mac="" emac=""
     shift 2
     while [ $# -gt 0 ]; do
         case "$1" in
             --ip) want_ip=$2 ;; --image) img=$2 ;;
+            --target) target=$2 ;; --mac) mac=$2 ;; --egress-mac) emac=$2 ;;
             *) die "client: unknown option $1" ;;
         esac
         shift 2
@@ -414,6 +500,7 @@ cmd_client() {
     preflight
     local ip
     ip=$(pick_ip "$name" "$want_ip" 20 99)
+    record_vm_options "$name" "$target" "$mac" "$emac"
     save_setting "IP_${name//-/_}" "$ip"
     nat_window open
     trap 'nat_window close || true' EXIT
@@ -647,11 +734,18 @@ cmd_status() {
     load_deployment "$1"
     printf 'deployment  %s (%s / %s)\nhost        %s via %s, project %s%s\nnetwork     %s%s\n' \
         "$DEPLOYMENT" "$REALM" "$DOMAIN" "${HOST:-this machine}" "$CLI" "$PROJECT" "${TARGET:+, member $TARGET}" \
-        "$BRIDGE" "$([ "$BRIDGE_CREATE" = yes ] && printf ' (%s, created by us)' "$SUBNET")"
+        "$BRIDGE" "$(case "$(nic_mode)" in
+            bridge) printf ' (%s, created by us)' "$SUBNET" ;;
+            parent) printf ' (%s, a host bridge we do not manage%s; egress %s)' "$SUBNET" "${MTU:+, MTU $MTU}" "$EGRESS" ;;
+        esac)"
     printf 'dns, ca     %s, %s\nstate       %s\n' "$SETUP_DNS" "$SETUP_CA" "$WORK"
-    local s
+    local s k
     for s in $SERVER $REPLICAS $CLIENTS; do
-        printf '  %-10s %-16s %s\n' "$s" "$(vm_ip "$s")" "$(pcli list "^$s\$" -f csv -c s 2>/dev/null || echo '?')"
+        k=${s//-/_}
+        printf '  %-10s %-16s %-8s %s%s%s\n' "$s" "$(vm_ip "$s")" \
+            "$(pcli list "^$s\$" -f csv -c s 2>/dev/null || echo '?')" \
+            "$(setting "TARGET_$k")" "$([ -z "$(setting "MAC_$k")" ] || printf ' mac %s' "$(setting "MAC_$k")")" \
+            "$([ -z "$(setting "EGRESS_MAC_$k")" ] || printf ' egress-mac %s' "$(setting "EGRESS_MAC_$k")")"
     done
     printf 'backups     %s\n' "$(find "$WORK/backups" -name '*.tar.gpg' 2>/dev/null | wc -l)"
 }
@@ -729,7 +823,7 @@ cmd_pull_backups() {
 # drill_cleanup: delete the drill VMs, bridge and ACL (only those marked ours).
 drill_cleanup() {
     local dbr dacl name ip
-    dbr=$(printf '%.13s' "$BRIDGE")d0
+    dbr=$(drill_bridge)
     dacl="$PROJECT-drill"
     for name in $(pcli list -f csv -c n 2>/dev/null | grep '^drill-' || true); do
         if ours instance "$name"; then
@@ -758,7 +852,8 @@ cmd_restore_drill() {
             *) die "unknown option $1" ;;
         esac
     done
-    [ "$BRIDGE_CREATE" = yes ] || die "the restore drill needs a deployment with its own bridge (and DRILL_SUBNET)"
+    [ "$BRIDGE_CREATE" = yes ] || [ "$(nic_mode)" = parent ] \
+        || die "the restore drill needs a deployment with its own bridge, or on a --parent bridge (and DRILL_SUBNET)"
     if [ "$cleanup" = yes ]; then drill_cleanup; return; fi
     valid_subnet24 "$DRILL_SUBNET" || die "no DRILL_SUBNET recorded"
     [ -n "$file" ] || file=$(find "$WORK/backups" -name '*.tar.gpg' | sort | tail -n 1)
@@ -772,7 +867,7 @@ cmd_restore_drill() {
     fqdn="$src.$DOMAIN"
     manifest="${file%.tar.gpg}.manifest"
     local dbr dacl dvm dip
-    dbr=$(printf '%.13s' "$BRIDGE")d0
+    dbr=$(drill_bridge)
     dacl="$PROJECT-drill"
     dvm="drill-$src"
     dip=$(host_ip "$DRILL_SUBNET" 10)
@@ -881,7 +976,7 @@ verdict() {
 cmd_plan() {
     load_deployment "$1"
     local dbr
-    dbr=$(printf '%.13s' "$BRIDGE")d0
+    dbr=$(drill_bridge)
     echo "freeipa-vm down $DEPLOYMENT deletes, on ${HOST:-this host} ($CLI):"
     echo "  project $PROJECT: $(verdict project "$PROJECT")"
     if [ "$(owner_of project "$PROJECT")" = "$OWNER" ]; then
@@ -921,7 +1016,7 @@ cmd_down() {
         confirm "Delete all of this?" || { log "not confirmed; nothing deleted"; exit 1; }
     fi
     local dbr name
-    dbr=$(printf '%.13s' "$BRIDGE")d0
+    dbr=$(drill_bridge)
     if ours project "$PROJECT"; then
         local foreign=0
         for name in $(pcli list -f csv -c n); do
