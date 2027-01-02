@@ -1,7 +1,7 @@
 schema_version: 1
 recipe:
   name: pango-src
-  upstream_version: "1.54.0"
+  upstream_version: "1.56.3"
   cvc_revision: 1
   maintainer: cvcpkg group
   maintainer_email: info@cvcpkg.org
@@ -10,7 +10,7 @@ recipe:
   license: LGPL-2.1-or-later
   tags: [source]
   description: >-
-    The unmodified upstream source of pango 1.54.0: its release tarball,
+    The unmodified upstream source of pango 1.56.3: its release tarball,
     verified against the sha256 below and staged at src/pango-src/.  The pango
     recipe builds from it (source.type package), so the tarball is fetched once,
     from download.gnome.org, and every other build of pango -- another platform,
@@ -20,8 +20,9 @@ recipe:
 
 source:
   type: tarball
-  url: https://download.gnome.org/sources/pango/1.54/pango-1.54.0.tar.xz
-  sha256: "8a9eed75021ee734d7fc0fdf3a65c3bba51dfefe4ae51a9b414a60c70b2d1ed8"
+  # sha256 from download.gnome.org/sources/pango/1.56/pango-1.56.3.sha256sum.
+  url: https://download.gnome.org/sources/pango/1.56/pango-1.56.3.tar.xz
+  sha256: "2606252bc25cd8d24e1b7f7e92c3a272b37acd6734347b73b47a482834ba2491"
   strip_components: 1
 
 patches: []
