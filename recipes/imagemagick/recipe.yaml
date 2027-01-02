@@ -68,7 +68,15 @@ recipe:
   # cvc.27: wasm and wasm-mt rebuilt with -fwasm-exceptions (EMCC_CFLAGS in _common/env-wasm.sh).
   #   The published wasm objects use Emscripten's JS exceptions and JS setjmp/longjmp, which can't
   #   link with wasm-exceptions code.
-  cvc_revision: 27
+  # cvc.28: no build directory compiled in.  cvc.26's libMagickCore read
+  #   delegates.xml (shell command templates), policy.xml, log.xml, locale.xml
+  #   and configure.xml from the job's /tmp/cvcpkg-builder/.../install, which any
+  #   local user can create, and its headers, configure.xml and .la files named
+  #   it.  The package's own configuration files and modules are found relative
+  #   to libMagickCore, the site's in /etc/ImageMagick-7
+  #   (relocatable-config-and-module-paths.patch, no-build-paths.sh).  See
+  #   docs/spikes/2027-01-baked-build-paths.md.
+  cvc_revision: 28
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -85,6 +93,8 @@ source:
 
 patches:
   - openbsd-getentropy-no-sys-random-h.patch
+  # Configuration files and modules relative to libMagickCore; /etc/ImageMagick-7.
+  - relocatable-config-and-module-paths.patch
 
 depends:
   host_tools:

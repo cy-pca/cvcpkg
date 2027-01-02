@@ -79,8 +79,13 @@ export LIBS="-lLerc -lzstd -lsharpyuv -lwasi-emulated-signal -lwasi-emulated-get
     --without-modules \
     --disable-docs
 
+# No build directory compiled in (no-build-paths.sh).
+source "${SCRIPT_DIR}/no-build-paths.sh"
+im_drop_path_defines
+
 make -j "${CVC_JOBS}"
 make install
+im_scrub_install
 
 # Ensure installed .pc/.cmake files are relocatable.
 cvc_rewrite_install_paths

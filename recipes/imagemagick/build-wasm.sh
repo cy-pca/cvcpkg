@@ -63,8 +63,13 @@ emconfigure bash -c '
     --without-threads \
     --disable-docs
 
+# No build directory compiled in (no-build-paths.sh).
+source "${SCRIPT_DIR}/no-build-paths.sh"
+im_drop_path_defines
+
 emmake make -j "${CVC_JOBS}"
 emmake make install
+im_scrub_install
 
 # ImageMagick's autotools build embeds a SECOND compilation of six
 # MagickCore translation units (magick.c, cache.c, tree.c, list.c, view.c,
