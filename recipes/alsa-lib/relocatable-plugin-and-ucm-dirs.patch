@@ -1,8 +1,8 @@
 diff --git a/src/dlmisc.c b/src/dlmisc.c
-index 2856cd7..410f509 100644
+index 2856cd7..806b216 100644
 --- a/src/dlmisc.c
 +++ b/src/dlmisc.c
-@@ -79,6 +79,56 @@ static void snd_dlinfo_origin(char *path, size_t path_len)
+@@ -79,6 +79,57 @@ static void snd_dlinfo_origin(char *path, size_t path_len)
  #endif
  }
  
@@ -26,14 +26,15 @@ index 2856cd7..410f509 100644
 +
 +/*
 + * cvcpkg builds libasound under an ephemeral sandbox prefix and relocates the
-+ * package, so the compiled-in ALSA_PLUGIN_DIR is a dead path and the package
-+ * ships no <origin>/alsa-lib of its own.  The configuration it reads includes
-+ * the system's /etc/alsa/conf.d, which names the distribution's plugins
-+ * (pipewire, pulse, jack, rate converters, ...) by type only, so look for them
-+ * in the distribution's plugin directory: Debian multiarch first, then
-+ * lib64 (Fedora, openSUSE), then lib (Arch, Alpine, 32-bit systems).  A
-+ * system libasound loads its plugins from <origin>/alsa-lib above, so this
-+ * changes nothing for a system install.
++ * package, which ships no <origin>/alsa-lib of its own (build.sh compiles in
++ * /usr/lib/alsa-lib, the last directory below, as ALSA_PLUGIN_DIR instead of
++ * the sandbox's).  The configuration it reads includes the system's
++ * /etc/alsa/conf.d, which names the distribution's plugins (pipewire, pulse,
++ * jack, rate converters, ...) by type only, so look for them in the
++ * distribution's plugin directory: Debian multiarch first, then lib64 (Fedora,
++ * openSUSE), then lib (Arch, Alpine, 32-bit systems).  A system libasound
++ * loads its plugins from <origin>/alsa-lib above, so this changes nothing for
++ * a system install.
 + */
 +static void snd_dlinfo_system(void)
 +{
@@ -59,7 +60,7 @@ index 2856cd7..410f509 100644
  /**
   *
   * \brief Compose the dynamic path
-@@ -96,6 +146,8 @@ int snd_dlpath(char *path, size_t path_len, const char *name)
+@@ -96,6 +147,8 @@ int snd_dlpath(char *path, size_t path_len, const char *name)
  			snd_plugin_dir = strdup(env);
  		} else {
  			snd_dlinfo_origin(path, path_len);
@@ -123,7 +124,7 @@ index 2d7833e..24c3228 100644
  #if defined(_GNU_SOURCE) && \
      !defined(__NetBSD__) && \
 diff --git a/src/ucm/utils.c b/src/ucm/utils.c
-index eb6bb4a..23e6719 100644
+index eb6bb4a..4896551 100644
 --- a/src/ucm/utils.c
 +++ b/src/ucm/utils.c
 @@ -31,6 +31,7 @@
@@ -134,17 +135,18 @@ index eb6bb4a..23e6719 100644
  
  void uc_mgr_error(const char *fmt,...)
  {
-@@ -341,18 +342,50 @@ int uc_mgr_card_number(struct ctl_list *ctl_list)
+@@ -341,18 +342,51 @@ int uc_mgr_card_number(struct ctl_list *ctl_list)
  	return snd_ctl_card_info_get_card(ctl_list->ctl_info);
  }
  
 +/*
 + * cvcpkg: the default UCM directory, <topdir>/<name>, where topdir is
-+ * snd_config_topdir() (ALSA_CONFIG_DIR from the environment, or the config
-+ * tree next to the loaded libasound.so), instead of the compiled-in
-+ * ALSA_CONFIG_DIR, which is the dead build sandbox prefix of a relocated
-+ * package.  The package does not ship the UCM profiles (alsa-ucm-conf), so
-+ * when <topdir>/<name> is missing, use the system's /usr/share/alsa/<name>.
++ * snd_config_topdir() (ALSA_CONFIG_DIR from the environment, the config tree
++ * next to the loaded libasound.so, or the compiled-in ALSA_CONFIG_DIR, which
++ * build.sh makes the system's /usr/share/alsa), instead of the compiled-in
++ * ALSA_CONFIG_DIR alone.  The package does not ship the UCM profiles
++ * (alsa-ucm-conf), so when <topdir>/<name> is missing, use the system's
++ * /usr/share/alsa/<name>.
 + * The result is cached for the process lifetime, like snd_config_topdir().
 + * parser.c's ucm_filename() and uc_mgr_scan_master_configs() use this too,
 + * where upstream builds <topdir>/ucm2 itself.

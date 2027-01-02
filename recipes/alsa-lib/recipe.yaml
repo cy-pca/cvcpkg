@@ -3,7 +3,7 @@ recipe:
   name: alsa-lib
   upstream_version: "1.2.16"
   # cvc.2: make libasound's config directory relocatable. The cvc.1 build baked
-  # the ephemeral sandbox --prefix (/tmp/cvcpkg-builder/.../install/share/alsa)
+  # the ephemeral sandbox --prefix (<builder's /tmp scratch>/.../install/share/alsa)
   # into libasound as the compiled-in ALSA_CONFIG_DIR, so once cvcpkg relocated
   # the package to a consumer prefix that path was dead and any program opening
   # ALSA failed with "Cannot access file .../share/alsa/alsa.conf" (it blocked
@@ -24,7 +24,16 @@ recipe:
   # distribution's plugin directory (/usr/lib/<multiarch>/alsa-lib,
   # /usr/lib64/alsa-lib, /usr/lib/alsa-lib) and resolves the UCM directories
   # from snd_config_topdir(), then the system's /usr/share/alsa/ucm2.
-  cvc_revision: 4
+  # Bumped 4 -> 5: the last-resort directories were still the job's install
+  # dir in the builder's /tmp scratch: ALSA_CONFIG_DIR (alsa.conf when there is
+  # no <origin>/../share/alsa, then UCM) and ALSA_PLUGIN_DIR (when no plugin
+  # directory exists). /tmp is world-writable, so any local user could plant
+  # the config or plugins a copied libasound.so.2 reads (the #729 survey; the
+  # CVC-DBG nightly copies libasound alone for headless Chromium and refuses
+  # it). build.sh makes them /usr/share/alsa and /usr/lib/alsa-lib and maps
+  # the source tree out of the debug info, so no byte of the package names
+  # the job's directories; the new test.sh checks that and each lookup.
+  cvc_revision: 5
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
   maintainer_url: "https://cvcpkg.org"
@@ -70,6 +79,9 @@ build:
     - platform: linux
       script: build.sh
 
+test:
+  script: test.sh
+
 notes:
   - title: "Relocatable ALSA config directory"
     description: >-
@@ -80,7 +92,9 @@ notes:
       unpacks it. Setting the ALSA_CONFIG_DIR environment variable still
       overrides this. The bundled alsa.conf loads the system's
       /etc/alsa/conf.d, so the distribution's default-device setup (PipeWire,
-      PulseAudio) applies.
+      PulseAudio) applies. A libasound.so.2 copied without its share/alsa
+      reads the system's /usr/share/alsa; no directory of the build is
+      compiled in.
   - title: "ALSA plugins and UCM profiles come from the system"
     description: >-
       The package ships no plugin modules and no UCM profiles. libasound
@@ -89,3 +103,15 @@ notes:
       /usr/lib64/alsa-lib or /usr/lib/alsa-lib), so the pipewire and pulse
       PCMs named by /etc/alsa/conf.d work. UCM profiles come from
       $ALSA_CONFIG_UCM2, then <config dir>/ucm2, then /usr/share/alsa/ucm2.
+  - title: "Test"
+    description: >-
+      test.sh reads every packaged file whole, debug information included,
+      and fails on any byte naming the builders' /tmp scratch root, the
+      install dir or the job's work dir; the bundle's copy of this recipe
+      names none of them either. It builds a consumer against a moved copy
+      of the prefix and checks snd_config_topdir() and snd_dlpath(): the
+      copy's share/alsa (the null PCM opens from it), a lib/alsa-lib beside
+      the library before the system's plugin directory, /usr/share/alsa for
+      a libasound.so.2 copied alone, and the ALSA_CONFIG_DIR and
+      ALSA_PLUGIN_DIR overrides. libasound.so.2 must need only glibc and
+      have only $ORIGIN RUNPATH entries.
