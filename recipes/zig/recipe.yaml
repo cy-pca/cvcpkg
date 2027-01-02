@@ -142,8 +142,9 @@ notes:
     description: >-
       0.17.1 built, tested and packed: linux-x86_64 (the dev cluster's
       builder), linux-arm64 (GitHub ubuntu-22.04-arm), macos-x86_64 (GitHub
-      macos-15-intel), macos-arm64 (GitHub macos-latest), freebsd-x86_64
-      (the dev cluster's builder) and windows-x86_64 (GitHub
-      windows-latest). On Apple silicon zig links natively against the
+      macos-15-intel), macos-arm64 (GitHub macos-latest, a macos-26-arm64
+      image with Xcode 26.6 and the macOS 26.5 SDK), freebsd-x86_64 (the dev
+      cluster's builder) and windows-x86_64 (GitHub windows-latest, a
+      windows-2025 image). On Apple silicon zig links natively against the
       macOS 26.4+ SDKs, which 0.15.2 could not (ziglang/zig#31665, fixed in
       0.16.0), so the -target / DEVELOPER_DIR workaround is gone.
