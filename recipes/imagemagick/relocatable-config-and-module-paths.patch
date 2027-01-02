@@ -1,0 +1,268 @@
+Find ImageMagick's own configuration files and modules beside libMagickCore.
+
+cvcpkg builds ImageMagick with --prefix set to the job's scratch install dir
+(/tmp/cvcpkg-builder/cvcpkg-job-imagemagick-<id>/.../install) and unpacks the
+bundle somewhere else.  configure compiled the install dir's
+share/ImageMagick-7, lib/ImageMagick-7.1.2/config-Q16HDRI, etc/ImageMagick-7
+and share/doc/ImageMagick-7 into GetConfigurePaths(), and the coder and filter
+module dirs into GetMagickModulePath().  /tmp is world-writable, so any local
+user could create that directory and have every ImageMagick program, and
+every program linking libMagickCore, read delegates.xml (shell command
+templates), policy.xml, log.xml and the rest from it.
+
+GetMagickCoreLibraryPath() (configure.c) returns the directory libMagickCore
+was loaded from (dladdr + realpath; "/usr/lib" if that fails, and on wasm and
+wasi, which have no dladdr).  Outside Windows, installed-mode lookups are now:
+
+- configuration files: <prefix>/share/ImageMagick-7/,
+  <libdir>/ImageMagick-7.1.2/config-Q16HDRI/, /etc/ImageMagick-7/ (the
+  site's), <prefix>/etc/ImageMagick-7/ (the package's own) and
+  <prefix>/share/doc/ImageMagick-7/, after $MAGICK_CONFIGURE_PATH and before
+  $XDG_CONFIG_HOME/ImageMagick and ~/.config/ImageMagick, as upstream.
+- coder and filter modules: <libdir>/ImageMagick-7.1.2/modules-Q16HDRI/
+  {coders,filters}/ unless $MAGICK_CODER_MODULE_PATH or
+  $MAGICK_FILTER_MODULE_PATH is set.
+
+MagickHomeURL, the fallback when no index.html is on the configure path, is
+the website instead of the build's doc dir.
+
+--disable-installed (the uninstalled search mode) was not used: it still
+compiles in MAGICKCORE_SHAREARCH_PATH and adds the current directory to the
+configuration search, and it finds files from the executable's path, which is
+not libMagickCore's for a program that links the library.
+
+no-build-paths.sh (called by build.sh, build-wasm.sh and build-wasi.sh)
+deletes configure's absolute *_PATH defines from magick-baseconfig.h before
+make, so none can be compiled in.
+
+diff --git a/MagickCore/configure-private.h b/MagickCore/configure-private.h
+index 25a0dac..dd0a1ca 100644
+--- a/MagickCore/configure-private.h
++++ b/MagickCore/configure-private.h
+@@ -26,7 +26,8 @@ extern MagickPrivate MagickBooleanType
+   ConfigureComponentGenesis(void);
+ 
+ extern MagickPrivate void
+-  ConfigureComponentTerminus(void);
++  ConfigureComponentTerminus(void),
++  GetMagickCoreLibraryPath(char *);
+ 
+ #if defined(__cplusplus) || defined(c_plusplus)
+ }
+diff --git a/MagickCore/configure.c b/MagickCore/configure.c
+index 6fafa67..7ce0b60 100644
+--- a/MagickCore/configure.c
++++ b/MagickCore/configure.c
+@@ -39,6 +39,17 @@
+ /*
+   Include declarations.
+ */
++/*
++  cvcpkg: GetMagickCoreLibraryPath() uses dladdr(), which glibc declares only
++  with _GNU_SOURCE.  wasm and wasi have no dladdr().
++*/
++#if (defined(__unix__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__) && \
++    !defined(__wasi__)
++#  define MAGICKCORE_CVC_HAVE_DLADDR  1
++#  if !defined(_GNU_SOURCE)
++#    define _GNU_SOURCE  1
++#  endif
++#endif
+ #include "MagickCore/studio.h"
+ #include "MagickCore/blob.h"
+ #include "MagickCore/client.h"
+@@ -59,6 +70,9 @@
+ #include "MagickCore/version.h"
+ #include "MagickCore/xml-tree.h"
+ #include "MagickCore/xml-tree-private.h"
++#if defined(MAGICKCORE_CVC_HAVE_DLADDR)
++#include <dlfcn.h>
++#endif
+ 
+ /*
+   Define declarations.
+@@ -751,6 +765,39 @@ MagickExport LinkedListInfo *GetConfigureOptions(const char *filename,
+ %    o exception: return any errors or warnings in this structure.
+ %
+ */
++/*
++  cvcpkg: GetMagickCoreLibraryPath() writes the directory libMagickCore was
++  loaded from to libdir (MagickPathExtent bytes): dladdr() of this function,
++  resolved with realpath().  The package is unpacked into an arbitrary
++  prefix, so its own configuration files and modules are found under this
++  directory, not under the build's install dir, which configure compiled in
++  and which lies under a world-writable /tmp.  "/usr/lib" if it cannot be
++  determined (no dladdr(), or a name that is not absolute).
++*/
++MagickPrivate void GetMagickCoreLibraryPath(char *libdir)
++{
++  (void) CopyMagickString(libdir,"/usr/lib",MagickPathExtent);
++#if defined(MAGICKCORE_CVC_HAVE_DLADDR)
++  {
++    char
++      *real_path;
++
++    Dl_info
++      info;
++
++    if ((dladdr((void *) GetMagickCoreLibraryPath,&info) == 0) ||
++        (info.dli_fname == (const char *) NULL) || (*info.dli_fname != '/'))
++      return;
++    real_path=realpath(info.dli_fname,(char *) NULL);
++    if (real_path == (char *) NULL)
++      return;
++    (void) CopyMagickString(libdir,real_path,MagickPathExtent);
++    free(real_path);
++    ChopPathComponents(libdir,1);
++  }
++#endif
++}
++
+ MagickExport LinkedListInfo *GetConfigurePaths(const char *filename,
+   ExceptionInfo *exception)
+ {
+@@ -797,6 +844,41 @@ MagickExport LinkedListInfo *GetConfigurePaths(const char *filename,
+       }
+   }
+ #if defined(MAGICKCORE_INSTALLED_SUPPORT)
++#if !defined(MAGICKCORE_WINDOWS_SUPPORT)
++  {
++    char
++      libdir[MagickPathExtent],
++      prefix[MagickPathExtent];
++
++    /*
++      cvcpkg: the package's own files are found relative to libMagickCore
++      (GetMagickCoreLibraryPath): <prefix>/share/ImageMagick-7,
++      <libdir>/ImageMagick-7.1.2/config-Q16HDRI, <prefix>/etc/ImageMagick-7
++      and <prefix>/share/doc/ImageMagick-7.  The site's configuration is
++      /etc/ImageMagick-7, searched before the package's etc/: the first
++      matching delegate is used, and the package's policy.xml (the open
++      policy) has no rule that would override a site policy.
++    */
++    GetMagickCoreLibraryPath(libdir);
++    (void) CopyMagickString(prefix,libdir,MagickPathExtent);
++    ChopPathComponents(prefix,1);
++    (void) FormatLocaleString(path,MagickPathExtent,"%s/share/%s/",prefix,
++      MAGICKCORE_SHARE_RELATIVE_PATH);
++    (void) AppendValueToLinkedList(paths,ConstantString(path));
++    (void) FormatLocaleString(path,MagickPathExtent,"%s/%s/",libdir,
++      MAGICKCORE_SHAREARCH_RELATIVE_PATH);
++    (void) AppendValueToLinkedList(paths,ConstantString(path));
++    (void) FormatLocaleString(path,MagickPathExtent,"/etc/%s/",
++      MAGICKCORE_CONFIGURE_RELATIVE_PATH);
++    (void) AppendValueToLinkedList(paths,ConstantString(path));
++    (void) FormatLocaleString(path,MagickPathExtent,"%s/etc/%s/",prefix,
++      MAGICKCORE_CONFIGURE_RELATIVE_PATH);
++    (void) AppendValueToLinkedList(paths,ConstantString(path));
++    (void) FormatLocaleString(path,MagickPathExtent,"%s/share/doc/%s/",prefix,
++      MAGICKCORE_SHARE_RELATIVE_PATH);
++    (void) AppendValueToLinkedList(paths,ConstantString(path));
++  }
++#else
+ #if defined(MAGICKCORE_SHARE_PATH)
+   (void) AppendValueToLinkedList(paths,ConstantString(MAGICKCORE_SHARE_PATH));
+ #endif
+@@ -812,6 +894,7 @@ MagickExport LinkedListInfo *GetConfigurePaths(const char *filename,
+   (void) AppendValueToLinkedList(paths,ConstantString(
+     MAGICKCORE_DOCUMENTATION_PATH));
+ #endif
++#endif
+ #if defined(MAGICKCORE_WINDOWS_SUPPORT) && !(defined(MAGICKCORE_CONFIGURE_PATH) || defined(MAGICKCORE_SHARE_PATH))
+   {
+     unsigned char
+diff --git a/MagickCore/module.c b/MagickCore/module.c
+index 8e60b28..272e4c4 100644
+--- a/MagickCore/module.c
++++ b/MagickCore/module.c
+@@ -45,6 +45,7 @@
+ #include "MagickCore/coder.h"
+ #include "MagickCore/client.h"
+ #include "MagickCore/configure.h"
++#include "MagickCore/configure-private.h"
+ #include "MagickCore/exception.h"
+ #include "MagickCore/exception-private.h"
+ #include "MagickCore/log.h"
+@@ -537,6 +538,25 @@ MagickExport char **GetModuleList(const char *pattern,
+ %    o exception: return any errors or warnings in this structure.
+ %
+ */
++#if !defined(MAGICKCORE_WINDOWS_SUPPORT)
++/*
++  cvcpkg: <libdir>/<relative_path>/, where libdir is the directory
++  libMagickCore was loaded from (GetMagickCoreLibraryPath), in place of the
++  build's MAGICKCORE_CODER_PATH and MAGICKCORE_FILTER_PATH.
++*/
++static char *AcquireLibraryRelativePath(const char *relative_path)
++{
++  char
++    libdir[MagickPathExtent],
++    path[MagickPathExtent];
++
++  GetMagickCoreLibraryPath(libdir);
++  (void) FormatLocaleString(path,MagickPathExtent,"%s/%s/",libdir,
++    relative_path);
++  return(AcquireString(path));
++}
++#endif
++
+ static MagickBooleanType GetMagickModulePath(const char *filename,
+   MagickModuleType module_type,char *path,ExceptionInfo *exception)
+ {
+@@ -560,7 +580,10 @@ static MagickBooleanType GetMagickModulePath(const char *filename,
+       (void) LogMagickEvent(ModuleEvent,GetMagickModule(),
+         "Searching for coder module file \"%s\" ...",filename);
+       module_path=GetEnvironmentValue("MAGICK_CODER_MODULE_PATH");
+-#if defined(MAGICKCORE_CODER_PATH)
++#if !defined(MAGICKCORE_WINDOWS_SUPPORT)
++      if (module_path == (char *) NULL)
++        module_path=AcquireLibraryRelativePath(MAGICKCORE_CODER_RELATIVE_PATH);
++#elif defined(MAGICKCORE_CODER_PATH)
+       if (module_path == (char *) NULL)
+         module_path=AcquireString(MAGICKCORE_CODER_PATH);
+ #endif
+@@ -571,7 +594,11 @@ static MagickBooleanType GetMagickModulePath(const char *filename,
+       (void) LogMagickEvent(ModuleEvent,GetMagickModule(),
+         "Searching for filter module file \"%s\" ...",filename);
+       module_path=GetEnvironmentValue("MAGICK_FILTER_MODULE_PATH");
+-#if defined(MAGICKCORE_FILTER_PATH)
++#if !defined(MAGICKCORE_WINDOWS_SUPPORT)
++      if (module_path == (char *) NULL)
++        module_path=AcquireLibraryRelativePath(
++          MAGICKCORE_FILTER_RELATIVE_PATH);
++#elif defined(MAGICKCORE_FILTER_PATH)
+       if (module_path == (char *) NULL)
+         module_path=AcquireString(MAGICKCORE_FILTER_PATH);
+ #endif
+@@ -615,6 +642,7 @@ static MagickBooleanType GetMagickModulePath(const char *filename,
+       module_path=DestroyString(module_path);
+     }
+ #if defined(MAGICKCORE_INSTALLED_SUPPORT)
++#if defined(MAGICKCORE_WINDOWS_SUPPORT)
+   else
+ #if defined(MAGICKCORE_CODER_PATH)
+     {
+@@ -694,8 +722,6 @@ static MagickBooleanType GetMagickModulePath(const char *filename,
+     }
+ #endif
+ #endif
+-#if !defined(MAGICKCORE_CODER_PATH) && !defined(MAGICKCORE_WINDOWS_SUPPORT)
+-# error MAGICKCORE_CODER_PATH or MAGICKCORE_WINDOWS_SUPPORT must be defined when MAGICKCORE_INSTALLED_SUPPORT is defined
+ #endif
+ #else
+   {
+diff --git a/MagickCore/version.h.in b/MagickCore/version.h.in
+index 1ad1dcc..cc499f8 100644
+--- a/MagickCore/version.h.in
++++ b/MagickCore/version.h.in
+@@ -44,7 +44,9 @@ extern "C" {
+ #define MagickAuthoritativeLicense  \
+   "https://imagemagick.org/license/"
+ #define MagickAuthoritativeURL  "https://imagemagick.org"
+-#define MagickHomeURL  "file://@DOCUMENTATION_PATH@/index.html"
++/* cvcpkg: the website, not the build's doc dir, when no index.html is found
++   on the configure path (GetMagickHomeURL). */
++#define MagickHomeURL  MagickAuthoritativeURL
+ #if (MAGICKCORE_QUANTUM_DEPTH == 8)
+ #define MagickQuantumDepth  "Q8"
+ #define MagickQuantumRange  "255"

@@ -134,8 +134,13 @@ for _delegate in FREETYPE FONTCONFIG; do
     fi
 done
 
+# No build directory compiled in (no-build-paths.sh).
+source "${SCRIPT_DIR}/no-build-paths.sh"
+im_drop_path_defines
+
 $MAKE -j "${CVC_JOBS}"
 $MAKE install
+im_scrub_install
 
 # Ensure installed .pc/.cmake files are relocatable.
 cvc_rewrite_install_paths
