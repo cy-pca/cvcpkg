@@ -30,6 +30,11 @@ recipe:
   # libglib (relocatable-module-and-data-dirs.patch), state is /var,
   # translations /usr/share/locale; bin/glib-gettextize and share/gdb are
   # dropped (see build.sh).  See docs/spikes/2027-01-baked-build-paths.md.
+  # Windows' bin/gi-compile-repository.exe also looked for GIR files in the
+  # build's datadir, after GIR_DIR (which GLib already finds beside the .exe);
+  # the pack gate refused cvc.7's first Windows build for it, and the patch
+  # now drops that lookup on Windows.  No other platform's build changes, and
+  # cvc.7 had no Windows bundle, so the revision stays 7.
   cvc_revision: 7
   maintainer: "cvcpkg group"
   maintainer_email: "info@cvcpkg.org"
@@ -57,7 +62,8 @@ patches:
   # changes, and glib was never published for NetBSD: no revision bump.
   - netbsd-cpu-set.patch
   # GIO module dir, gio-launch-desktop, charset.alias, typelib and GIR dirs
-  # relative to the loaded libglib-2.0 (dladdr), not the build's install dir.
+  # relative to the loaded libglib-2.0 (dladdr), not the build's install dir;
+  # on Windows, no GIR lookup in the build's datadir.
   - relocatable-module-and-data-dirs.patch
 
 depends:

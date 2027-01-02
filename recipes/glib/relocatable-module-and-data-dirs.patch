@@ -27,8 +27,16 @@ computed once.  Relative to it:
 libglib links libdl where dladdr is not in libc (glibc < 2.34).
 GLIB_LOCALE_DIR is /usr/share/locale: the package ships no catalogs
 (-Dnls=disabled), and Windows only takes its trailing share/locale.  The
-Windows code paths are otherwise unchanged.  The state dir is a meson option
-(build.sh): --localstatedir=/var, where GLib reads the D-Bus machine-id.
+state dir is a meson option (build.sh): --localstatedir=/var, where GLib
+reads the D-Bus machine-id.
+
+On Windows GLib already finds the GIO module dir, the typelib dir and
+gi-compile-repository's GIR_DIR from the package directory of its DLL or
+executable (g_win32_get_package_installation_directory_of_module).  The GIR
+fallback after GIR_DIR, GOBJECT_INTROSPECTION_DATADIR, is dropped there: it
+was the build's datadir compiled into bin/gi-compile-repository.exe, and in
+the installed package it is GIR_DIR's share/ again.  The Windows code paths
+are otherwise unchanged.
 
 diff --git a/gio/gdesktopappinfo.c b/gio/gdesktopappinfo.c
 index 87db7a9..327eae9 100644
@@ -128,7 +136,7 @@ index 0cf6da1..c383c88 100644
        typelib_dir = g_build_filename (libdir, "girepository-1.0", NULL);
  
 diff --git a/girepository/girparser.c b/girepository/girparser.c
-index c80574f..7e8d95a 100644
+index c80574f..3f544cf 100644
 --- a/girepository/girparser.c
 +++ b/girepository/girparser.c
 @@ -62,6 +62,11 @@
@@ -143,26 +151,31 @@ index c80574f..7e8d95a 100644
  struct _GIIrParser
  {
    char **includes;
-@@ -358,6 +363,7 @@ locate_gir (GIIrParser *parser,
+@@ -358,17 +363,25 @@ locate_gir (GIIrParser *parser,
        g_clear_pointer (&path, g_free);
      }
  
 +#ifdef G_OS_WIN32
++  /* cvcpkg: GIR_DIR is <package dir>/share/gir-1.0 of the running executable
++   * here (g_win32_get_package_installation_directory_of_module, above).
++   * GOBJECT_INTROSPECTION_DATADIR, the build's datadir, is not tried: in the
++   * installed package it is that same share/ directory. */
    path = g_build_filename (GIR_DIR, girname, NULL);
    g_debug ("Trying %s from GIR_DIR", path);
    if (g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
-@@ -369,6 +375,15 @@ locate_gir (GIIrParser *parser,
-   if (g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
      return g_steal_pointer (&path);
    g_clear_pointer (&path, g_free);
+-
+-  path = g_build_filename (GOBJECT_INTROSPECTION_DATADIR, GIR_SUFFIX, girname, NULL);
+-  g_debug ("Trying %s from DATADIR", path);
 +#else
 +  /* cvcpkg: <libdir>/../share/gir-1.0 beside the loaded libglib-2.0, not
 +   * GIR_DIR or GOBJECT_INTROSPECTION_DATADIR, the build's datadir. */
 +  path = g_build_filename (_glib_cvc_libdir (), "..", "share", GIR_SUFFIX, girname, NULL);
 +  g_debug ("Trying %s beside libglib-2.0", path);
-+  if (g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
-+    return g_steal_pointer (&path);
-+  g_clear_pointer (&path, g_free);
+   if (g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
+     return g_steal_pointer (&path);
+   g_clear_pointer (&path, g_free);
 +#endif
  
  #ifdef G_OS_UNIX
