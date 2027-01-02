@@ -2,7 +2,7 @@
 # recipes/alsa-lib/test.sh — check the installed libasound names no directory of
 # the build and falls back only to the system's:
 #   - no byte of any packaged file (any ELF section, debug info included) names
-#     /tmp/cvcpkg-builder, the install dir or the job's work dir around it; the
+#     the builders' /tmp scratch root, the install dir or the job's work dir; the
 #     compiled-in fallbacks are /usr/share/alsa and /usr/lib/alsa-lib;
 #   - alsa.pc is version 1.2.16 and names no absolute install directory;
 #   - from a moved copy of the prefix, snd_config_topdir() is the copy's
@@ -49,8 +49,10 @@ ok "headers, alsa.pc (${VERSION}), share/alsa/alsa.conf and the ${link} library 
 # dir around it when that is a cvcpkg scratch dir (it holds the source tree),
 # and the dependency prefixes when they are scratch dirs too.  Every packaged
 # file is read whole, as grep -a reads it, not only the sections the pack gate
-# counts: a copied libasound.so.2 is refused for any such byte.
-needles=(/tmp/cvcpkg-builder/ cvcpkg-job- "${P}")
+# counts: a copied libasound.so.2 is refused for any such byte.  The first two
+# are spelled in pieces because the bundle carries this script too
+# (share/libcvc-deps/alsa-lib/recipe/), and it must not match them either.
+needles=("/tmp/cvcpkg""-builder/" "cvcpkg""-job-" "${P}")
 _work="${P%/*}"
 case "${_work##*/}" in cvcpkg-*) needles+=("${_work}") ;; esac
 for d in "${CVC_DEPS_PREFIX:-}" "${CVC_BUILD_PREFIX:-}"; do
