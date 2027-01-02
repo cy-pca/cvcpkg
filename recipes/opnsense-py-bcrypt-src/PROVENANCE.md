@@ -1,0 +1,55 @@
+# opnsense-py-bcrypt-src: provenance
+
+The upstream source files of `security/py-bcrypt` as OPNsense 26.7 builds it: [opnsense/ports](https://github.com/opnsense/ports/tree/77a853b157a3afb62db0d28200894f072d0f7c95/security/py-bcrypt) at `77a853b157a3afb62db0d28200894f072d0f7c95`, whose `distinfo` pins each file below by sha256 and size. The files are unmodified; the build fetched each from the first URL in distfiles.tsv that gave those exact bytes.
+
+| File | sha256 | Bytes |
+|---|---|---|
+| `bcrypt-5.0.0.tar.gz` | `f748f7c2d6fd375cc93d3fba7ef4a9e3a092421b8dbf34d8d4dc06be9492dfdd` | 25,386 |
+| `rust/crates/autocfg-1.5.0.crate` | `c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8` | 18,729 |
+| `rust/crates/base64-0.22.1.crate` | `72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6` | 81,597 |
+| `rust/crates/bcrypt-0.17.1.crate` | `abaf6da45c74385272ddf00e1ac074c7d8a6c1a1dda376902bd6a427522a8b2c` | 12,542 |
+| `rust/crates/bcrypt-pbkdf-0.10.0.crate` | `6aeac2e1fe888769f34f05ac343bbef98b14d1ffb292ab69d4608b3abc86f2a2` | 11,032 |
+| `rust/crates/block-buffer-0.10.4.crate` | `3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71` | 10,538 |
+| `rust/crates/blowfish-0.9.1.crate` | `e412e2cd0f2b2d93e02543ceae7917b3c70331573df19ee046bcbc35e45e87d7` | 16,734 |
+| `rust/crates/byteorder-1.5.0.crate` | `1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b` | 23,288 |
+| `rust/crates/cfg-if-1.0.3.crate` | `2fd1289c04a9ea8cb22300a459a72a385d7c73d3259e2ed7dcb2af674838cfa9` | 8,719 |
+| `rust/crates/cipher-0.4.4.crate` | `773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad` | 19,073 |
+| `rust/crates/cpufeatures-0.2.17.crate` | `59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280` | 13,466 |
+| `rust/crates/crypto-common-0.1.6.crate` | `1bfb12502f3fc46cca1bb51ac28df9d618d813cdc3d2f25b9fe775a34af26bb3` | 8,760 |
+| `rust/crates/digest-0.10.7.crate` | `9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292` | 19,557 |
+| `rust/crates/generic-array-0.14.7.crate` | `85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a` | 15,950 |
+| `rust/crates/getrandom-0.3.3.crate` | `26145e563e54f2cadc477553f1ec5ee650b00862f0a58bcd12cbdc5f0ea2d2f4` | 49,493 |
+| `rust/crates/heck-0.5.0.crate` | `2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea` | 11,517 |
+| `rust/crates/indoc-2.0.6.crate` | `f4c7245a08504955605670dbf141fceab975f15ca21570696aebe9d2e71576bd` | 17,164 |
+| `rust/crates/inout-0.1.4.crate` | `879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01` | 11,280 |
+| `rust/crates/libc-0.2.176.crate` | `58f929b4d672ea937a23a1ab494143d968337a5f47e56d0815df1e0890ddf174` | 790,040 |
+| `rust/crates/memoffset-0.9.1.crate` | `488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a` | 9,032 |
+| `rust/crates/once_cell-1.21.3.crate` | `42f5e15c9953c5e4ccceeb2e7382a716482c34515315f7b03532b8b4e8393d2d` | 34,534 |
+| `rust/crates/pbkdf2-0.12.2.crate` | `f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2` | 13,906 |
+| `rust/crates/portable-atomic-1.11.1.crate` | `f84267b20a16ea918e43c6a88433c2d54fa145c92a811b5b047ccbe153674483` | 185,506 |
+| `rust/crates/proc-macro2-1.0.101.crate` | `89ae43fd86e4158d6db51ad8e2b80f313af9cc74f5c0e03ccb87de09998732de` | 53,886 |
+| `rust/crates/pyo3-0.26.0.crate` | `7ba0117f4212101ee6544044dae45abe1083d30ce7b29c4b5cbdfa2354e07383` | 1,151,579 |
+| `rust/crates/pyo3-build-config-0.26.0.crate` | `4fc6ddaf24947d12a9aa31ac65431fb1b851b8f4365426e182901eabfb87df5f` | 34,309 |
+| `rust/crates/pyo3-ffi-0.26.0.crate` | `025474d3928738efb38ac36d4744a74a400c901c7596199e20e45d98eb194105` | 78,247 |
+| `rust/crates/pyo3-macros-0.26.0.crate` | `2e64eb489f22fe1c95911b77c44cc41e7c19f3082fc81cce90f657cdc42ffded` | 8,906 |
+| `rust/crates/pyo3-macros-backend-0.26.0.crate` | `100246c0ecf400b475341b8455a9213344569af29a3c841d29270e53102e0fcf` | 81,809 |
+| `rust/crates/quote-1.0.40.crate` | `1885c039570dc00dcb4ff087a89e185fd56bae234ddc7f056a945bf36467248d` | 31,063 |
+| `rust/crates/r-efi-5.3.0.crate` | `69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f` | 64,532 |
+| `rust/crates/sha2-0.10.9.crate` | `a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283` | 29,271 |
+| `rust/crates/subtle-2.6.1.crate` | `13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292` | 14,562 |
+| `rust/crates/syn-2.0.106.crate` | `ede7c438028d4436d71104916910f5bb611972c5cfd7f89b8300a8186e6fada6` | 301,514 |
+| `rust/crates/target-lexicon-0.13.3.crate` | `df7f62577c25e07834649fc3b39fafdc597c0a3527dc1c60129201ccfcbaa50c` | 28,498 |
+| `rust/crates/typenum-1.18.0.crate` | `1dccffe3ce07af9386bfd29e80c0ab1a8205a2fc34e4bcd40364df902cfa8f3f` | 74,871 |
+| `rust/crates/unicode-ident-1.0.19.crate` | `f63a545481291138910575129486daeaf8ac54aee4387fe7906919f7830c7d9d` | 47,480 |
+| `rust/crates/unindent-0.2.4.crate` | `7264e107f553ccae879d21fbea1d6724ac785e8c3bfc762137959b5802826ef3` | 7,422 |
+| `rust/crates/version_check-0.9.5.crate` | `0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a` | 15,554 |
+| `rust/crates/wasi-0.14.7+wasi-0.2.4.crate` | `883478de20367e224c0090af9cf5f9fa85bed63a95c1abf3afc5c083ebc06e8c` | 18,219 |
+| `rust/crates/wasip2-1.0.1+wasi-0.2.4.crate` | `0562428422c63773dad2c345a1882263bbf4d65cf3f42e90921f787ef5ad58e7` | 132,087 |
+| `rust/crates/wit-bindgen-0.46.0.crate` | `f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59` | 60,508 |
+| `rust/crates/zeroize-1.8.1.crate` | `ced3678a2879b30306d323f4542626697a464a97c0a07c9aebf7ebca65cd4dde` | 20,029 |
+
+Ports built from these files: `security/py-bcrypt`.
+
+Packages: py313-bcrypt 5.0.0_6. In the OPNsense 26.7 nano image: none; build-only.
+
+Check them: `sha256sum` each file against the table, or against the port's distinfo at that commit. The port's Makefile and the patches it applies are in opnsense-ports-src.

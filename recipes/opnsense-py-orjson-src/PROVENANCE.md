@@ -1,0 +1,53 @@
+# opnsense-py-orjson-src: provenance
+
+The upstream source files of `devel/py-orjson` as OPNsense 26.7 builds it: [opnsense/ports](https://github.com/opnsense/ports/tree/77a853b157a3afb62db0d28200894f072d0f7c95/devel/py-orjson) at `77a853b157a3afb62db0d28200894f072d0f7c95`, whose `distinfo` pins each file below by sha256 and size. The files are unmodified; the build fetched each from the first URL in distfiles.tsv that gave those exact bytes.
+
+| File | sha256 | Bytes |
+|---|---|---|
+| `orjson-3.11.4.tar.gz` | `39485f4ab4c9b30a3943cfe99e1a213c4776fb69e8abd68f66b83d5a0b0fdc6d` | 5,945,188 |
+| `rust/crates/associative-cache-2.0.0.crate` | `b993cd767a2bc7307dd87622311ca22c44329cc7a21366206bfa0896827b2bad` | 13,960 |
+| `rust/crates/bytecount-0.6.9.crate` | `175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e` | 18,695 |
+| `rust/crates/bytes-1.10.1.crate` | `d71b6127be86fdcfddb610f7182ac57211d4b18a3e9c82eb2d17662f2227ad6a` | 76,779 |
+| `rust/crates/cc-1.2.41.crate` | `ac9fe6cdbb24b6ade63616c0a0688e45bb56732262c158df3c0c4bea4ca47cb7` | 91,154 |
+| `rust/crates/cfg-if-1.0.4.crate` | `9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801` | 9,360 |
+| `rust/crates/crunchy-0.2.4.crate` | `460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5` | 3,887 |
+| `rust/crates/encoding_rs-0.8.35.crate` | `75030f3c4f45dafd7586dd6780965a8c7e8e285a5ecb86713e63a79c5b2766f3` | 1,381,050 |
+| `rust/crates/find-msvc-tools-0.1.4.crate` | `52051878f80a721bb68ebfbc930e07b65ba72f2da88968ea5c06fd6ca3d3a127` | 30,817 |
+| `rust/crates/gimli-0.32.3.crate` | `e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7` | 289,789 |
+| `rust/crates/half-2.7.1.crate` | `6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b` | 61,040 |
+| `rust/crates/itoa-1.0.15.crate` | `4a5f13b858c8d314ee3e8f639011f7ccefe71f97f96e50151fb991f267928e2c` | 11,231 |
+| `rust/crates/itoap-1.0.1.crate` | `9028f49264629065d057f340a86acb84867925865f73bbf8d47b4d149a7e88b8` | 83,316 |
+| `rust/crates/jiff-0.2.15.crate` | `be1f93b8b1eb69c77f24bbb0afdf66f54b632ee39af40ca21c4365a1d7347e49` | 712,996 |
+| `rust/crates/jiff-static-0.2.15.crate` | `03343451ff899767262ec32146f6d559dd759fdadf42ff0e227c7c48f72594b4` | 76,146 |
+| `rust/crates/libc-0.2.177.crate` | `2874a2af47a2325c2001a6e6fad9b16a53b802102b528163885171cf92b15976` | 792,045 |
+| `rust/crates/memchr-2.7.6.crate` | `f52b00d39961fc5b2736ea853c9cc86238e165017a493d1d5c8eac6bdc4cc273` | 97,616 |
+| `rust/crates/once_cell-1.21.3.crate` | `42f5e15c9953c5e4ccceeb2e7382a716482c34515315f7b03532b8b4e8393d2d` | 34,534 |
+| `rust/crates/portable-atomic-1.11.1.crate` | `f84267b20a16ea918e43c6a88433c2d54fa145c92a811b5b047ccbe153674483` | 185,506 |
+| `rust/crates/portable-atomic-util-0.2.4.crate` | `d8a2f0d8d040d7848a709caf78912debcc3f33ee4b3cac47d73d1e1069e83507` | 47,043 |
+| `rust/crates/proc-macro2-1.0.103.crate` | `5ee95bc4ef87b8d5ba32e8b7714ccc834865276eab0aed5c9958d00ec45f49e8` | 60,024 |
+| `rust/crates/pyo3-build-config-0.27.1.crate` | `f77d387774f6f6eec64a004eac0ed525aab7fa1966d94b42f743797b3e395afb` | 35,565 |
+| `rust/crates/pyo3-ffi-0.27.1.crate` | `2dd13844a4242793e02df3e2ec093f540d948299a6a77ea9ce7afd8623f542be` | 78,517 |
+| `rust/crates/quote-1.0.41.crate` | `ce25767e7b499d1b604768e7cde645d14cc8584231ea6b295e9c9eb22c02e1d1` | 31,408 |
+| `rust/crates/ryu-1.0.20.crate` | `28d3b2b1366ec20994f1fd18c3c594f05c5dd4bc44d8bb0c1c632c8d6829481f` | 48,738 |
+| `rust/crates/serde-1.0.228.crate` | `9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e` | 83,652 |
+| `rust/crates/serde_core-1.0.228.crate` | `41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad` | 63,111 |
+| `rust/crates/serde_derive-1.0.228.crate` | `d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79` | 59,605 |
+| `rust/crates/serde_json-1.0.145.crate` | `402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c` | 155,748 |
+| `rust/crates/shlex-1.3.0.crate` | `0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64` | 18,713 |
+| `rust/crates/simdutf8-0.1.5.crate` | `e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e` | 28,488 |
+| `rust/crates/smallvec-1.15.1.crate` | `67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03` | 38,116 |
+| `rust/crates/syn-2.0.108.crate` | `da58917d35242480a05c2897064da0a80589a2a0476c9a3f2fdc83b53502e917` | 301,754 |
+| `rust/crates/target-lexicon-0.13.3.crate` | `df7f62577c25e07834649fc3b39fafdc597c0a3527dc1c60129201ccfcbaa50c` | 28,498 |
+| `rust/crates/unicode-ident-1.0.20.crate` | `462eeb75aeb73aea900253ce739c8e18a67423fadf006037cd3ff27e82748a06` | 47,416 |
+| `rust/crates/unwinding-0.2.8.crate` | `60612c845ef41699f39dc8c5391f252942c0a88b7d15da672eff0d14101bbd6d` | 27,968 |
+| `rust/crates/uuid-1.18.1.crate` | `2f87b8aa10b915a06587d0dec516c282ff295b475d94abf425d62b57710070a2` | 60,468 |
+| `rust/crates/version_check-0.9.5.crate` | `0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a` | 15,554 |
+| `rust/crates/xxhash-rust-0.8.15.crate` | `fdd20c5420375476fbd4394763288da7eb0cc0b8c11deed431a91562af7335d3` | 21,515 |
+| `rust/crates/zerocopy-0.8.27.crate` | `0894878a5fa3edfd6da3f88c4805f4c8558e2b996227a3d864f47fe11e38282c` | 252,663 |
+| `rust/crates/zerocopy-derive-0.8.27.crate` | `88d2b8d9c68ad2b9e4340d7832716a4d21a22a1154777ad56ea55c51a9cf3831` | 89,827 |
+
+Ports built from these files: `devel/py-orjson`.
+
+Packages: py313-orjson 3.11.4_6. In the OPNsense 26.7 nano image: none; build-only.
+
+Check them: `sha256sum` each file against the table, or against the port's distinfo at that commit. The port's Makefile and the patches it applies are in opnsense-ports-src.
